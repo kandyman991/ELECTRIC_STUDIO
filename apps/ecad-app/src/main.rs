@@ -1584,6 +1584,20 @@ impl App {
                         ui.end_row();
                     }
                 });
+                if !r.relabelled.is_empty() {
+                    ui.add_space(6.0);
+                    ui.strong(format!("{} full designations change", r.relabelled.len()));
+                    egui::Grid::new("renumbering-relabelled").striped(true).show(ui, |ui| {
+                        for (tag, from, to) in &r.relabelled {
+                            ui.label(tag);
+                            ui.label(format!("{from} → {to}"));
+                            ui.end_row();
+                        }
+                    });
+                }
+                for s in &r.safety {
+                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Safety: {s}"));
+                }
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {

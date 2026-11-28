@@ -785,7 +785,9 @@ mod queries {
     }
 
     pub fn device_details(p: &Project, tag: &str) -> Result<Value, String> {
-        if p.device_by_tag(tag).is_none() && p.functions.values().any(|f| f.node.is_some() && p.label_of(f) == tag) {
+        if crate::script::device_reference(p, tag)?.is_none()
+            && p.functions.values().any(|f| f.node.is_some() && p.label_of(f) == tag)
+        {
             let drawings: Vec<Value> = p
                 .functions
                 .values()

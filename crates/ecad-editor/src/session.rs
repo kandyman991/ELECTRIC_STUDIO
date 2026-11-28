@@ -626,6 +626,10 @@ pub struct RenumberingInfo {
     pub title: String,
     /// What, from, to.
     pub changes: Vec<(String, String, String)>,
+    /// Devices whose full designation changes: tag, before, after (F06).
+    pub relabelled: Vec<(String, String, String)>,
+    /// Safety-related items it touches, directly or indirectly.
+    pub safety: Vec<String>,
 }
 
 /// An action waiting for the unsaved-changes answer.
@@ -663,6 +667,8 @@ pub struct Session {
     task: Option<review::Running>,
     release: Option<ecad_rules::release::Release>,
     structure_change: Option<structure::Pending>,
+    /// What the renumbering being previewed relabels, and its safety effects.
+    renumbering_effects: (Vec<(String, String, String)>, Vec<String>),
 }
 
 mod review;
@@ -747,6 +753,7 @@ impl Session {
             task: None,
             release: None,
             structure_change: None,
+            renumbering_effects: Default::default(),
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -862,10 +869,7 @@ impl Session {
                 let r = self.editor.set_selected_panel_item(length, width, depth, &part);
                 self.report(r);
             }
-            UiEvent::Rename { tag } => {
-                let r = self.editor.rename_selected(tag.trim());
-                self.report(r);
-            }
+            UiEvent::Rename { tag } => self.rename_device(tag.trim()),
             UiEvent::Describe { text } => {
                 let r = self.editor.describe_selected(&text);
                 self.report(r);
@@ -1038,6 +1042,8 @@ impl Session {
                     }
                     Some(Ok(r)) => {
                         self.message = Some(format!("{} changes to confirm", r.changes.len()));
+                        // Computed once per preview: full designations and safety (F06).
+                        self.renumbering_effects = self.renumbering_effects(&r);
                         self.renumbering = Some(r);
                     }
                     Some(Err(e)) => self.report(Err(e)),
@@ -1785,6 +1791,8 @@ impl Session {
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
+                relabelled: self.renumbering_effects.0.clone(),
+                safety: self.renumbering_effects.1.clone(),
                 title: match r.scope {
                     ecad_model::renumber::Scope::Wires => "Renumber all wires".into(),
                     ecad_model::renumber::Scope::Devices => "Renumber all devices".into(),

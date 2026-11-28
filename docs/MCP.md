@@ -79,7 +79,10 @@ Queries:
 
 `list_devices` and `device_details` give each device's full designation
 (`=CONV.DRV+CAB.P-K1`), section, location and safety classification (marked, or through its
-section); a device can also be named by its full designation.
+section). Every tool that takes a device or a point (`REFERENCE:POINT`) accepts the device's
+id (its UUID, the stable selector), its tag or its full designation, so what a query returns
+can be passed straight back; a reference that could mean two devices, or both a device and a
+node, is refused.
 
 Proposals. Each `prepare_<operation>` tool prepares a change set of one operation; it also
 takes an optional `title` and `rationale`. The operations are:

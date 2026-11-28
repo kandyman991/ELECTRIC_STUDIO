@@ -113,6 +113,11 @@ pub const RULES: &[(&str, Severity, &str)] = &[
     ),
     ("unassigned-device", Severity::Warning, "The project has sections or locations, but a drawn device is in none"),
     (
+        "ambiguous-designation",
+        Severity::Error,
+        "Two devices are named alike by tag or full designation (only in a project damaged outside Electric Studio)",
+    ),
+    (
         "tag-embeds-structure",
         Severity::Warning,
         "A device in a section or location also carries `=` or `+` in its tag, so its designation prints them twice",
@@ -245,6 +250,15 @@ fn ambiguities(out: &mut Out) {
 /// Machine structure (M8): devices against the boxes they are drawn in, and against the tree.
 fn structure(out: &mut Out) {
     let p = out.project;
+    if let Err(ecad_model::ModelError::AmbiguousDesignation(name, a, b)) = p.check_designations() {
+        // Reported at the first drawing of either device.
+        let at =
+            [b, a].iter().filter_map(|t| p.device_by_tag(t)).find_map(|d| p.functions_of(d.id).min_by_key(|f| f.id));
+        if let Some(f) = at {
+            let id = f.id;
+            out.at_function("ambiguous-designation", id, format!("`{name}` names two devices"));
+        }
+    }
     let mut devices: Vec<&ecad_model::Device> = p.devices.values().collect();
     devices.sort_by(|a, b| a.tag.cmp(&b.tag));
     for d in devices {
@@ -693,6 +707,7 @@ mod tests {
                 "wire-not-drawn",
                 "location-box-mismatch",
                 "unassigned-device",
+                "ambiguous-designation",
                 "tag-embeds-structure",
             ];
             if !elsewhere.contains(rule) {

@@ -187,6 +187,9 @@ struct StructureFile {
     sections: Vec<ecad_model::structure::Section>,
     #[serde(default)]
     locations: Vec<ecad_model::structure::Location>,
+    /// Ids of removed sections and locations, never given again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    retired: std::collections::BTreeSet<uuid::Uuid>,
 }
 
 fn is_default_convention(c: &ecad_model::structure::Convention) -> bool {
@@ -407,11 +410,16 @@ pub(crate) fn render(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
     });
     files.push(("terminals.json".to_owned(), render_json(Path::new("terminals.json"), &terminals)?));
 
+    // What load would refuse is never written (F01, F02): every committed project reopens.
+    project
+        .check_designations()
+        .map_err(|source| ProjectError::Model { path: PathBuf::from("devices.json"), source })?;
     if !project.structure.is_empty() {
         let file = StructureFile {
             convention: project.structure.convention.clone(),
             sections: project.sections_in_order().into_iter().map(|(_, s)| s.clone()).collect(),
             locations: project.locations_in_order().into_iter().map(|(_, l)| l.clone()).collect(),
+            retired: project.structure.retired.clone(),
         };
         if file.sections.len() != project.structure.sections.len()
             || file.locations.len() != project.structure.locations.len()
@@ -731,6 +739,9 @@ fn load_structure(project: &mut Project, path: &Path, file: StructureFile) -> Re
             project.apply(Command::AddLocation(l)).map_err(model(path))?;
         }
         pending = rest;
+    }
+    if !file.retired.is_empty() {
+        project.apply(Command::SetRetiredStructure(file.retired)).map_err(model(path))?;
     }
     Ok(())
 }
@@ -1422,6 +1433,49 @@ mod tests {
             assert_eq!(load(dir.path()).unwrap(), new);
         }
         assert!(saw_old && saw_new, "failures before and after the journal were both tried");
+    }
+
+    #[test]
+    fn an_interrupted_removal_of_structure_json_is_one_generation_or_the_other() {
+        // M8 review: a save that drops `structure.json` (the structure undone) is transactional
+        // with the manifest and the retained objects: at every injected failure the folder
+        // reopens at the old generation (the file there, listed, its object retained) or the
+        // new one (gone, unlisted), and verifies clean either way.
+        let plain = ecad_model::sample::start_circuit().unwrap();
+        let mut structured = plain.clone();
+        let id = ecad_model::SectionId::new();
+        structured.apply(Command::AddSection(ecad_model::structure::Section::new(id, "A", None))).unwrap();
+        let (mut saw_old, mut saw_new) = (false, false);
+        for n in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            save(&structured, dir.path()).unwrap();
+            let old = state::committed(dir.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(n)));
+            let result = save(&plain, dir.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            let back = load(dir.path()).unwrap_or_else(|e| panic!("step {n}: {e}"));
+            let v = state::verify(dir.path(), &state::Quiet).unwrap();
+            assert!(v.clean(), "step {n}: {}", v.summary());
+            let manifest = state::read_manifest(dir.path()).unwrap().unwrap();
+            let present = dir.path().join("structure.json").exists();
+            if state::committed(dir.path()).unwrap() == old {
+                assert!(result.is_err(), "step {n}");
+                assert_eq!(back, structured, "step {n}");
+                assert!(present && manifest.files.contains_key("structure.json"), "step {n}");
+                let object = dir.path().join(state::OBJECTS).join(&manifest.files["structure.json"].sha256);
+                assert!(object.exists(), "step {n}: the committed file is retained");
+                saw_old = true;
+            } else {
+                assert_eq!(back, plain, "step {n}");
+                assert!(!present && !manifest.files.contains_key("structure.json"), "step {n}");
+                saw_new = true;
+            }
+            if result.is_ok() {
+                break;
+            }
+            assert!(n < 500);
+        }
+        assert!(saw_old && saw_new);
     }
 
     #[test]

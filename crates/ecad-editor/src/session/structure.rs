@@ -2,9 +2,9 @@
 //! them, and a person's structure edits through the shared registry.
 //!
 //! An edit that relabels installed equipment (renaming or moving a section or location,
-//! reassigning a device, changing the convention), a proposal from tag prefixes, a global
-//! operation and anything that takes something out of safety is previewed first and changes
-//! nothing until confirmed (D3). Other edits apply at once, as one undo step each.
+//! reassigning a device, changing the convention, renaming a device), a proposal from tag
+//! prefixes, a global operation and anything with a safety impact is previewed first and
+//! changes nothing until confirmed (D3). Other edits apply at once, as one undo step each.
 
 use super::Session;
 use crate::change;
@@ -127,16 +127,42 @@ impl Session {
             return;
         }
         let Some(def) = registry::find(op) else { return };
-        let project = self.editor.project();
-        let lowered = match registry::lower(project, op, args) {
+        let lowered = match registry::lower(self.editor.project(), op, args) {
             Ok(l) => l,
             Err(e) => {
                 self.message = Some(e);
                 return;
             }
         };
+        let notes: Vec<String> = lowered.result["skipped"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| format!("Left as it is: {s}"))).collect())
+            .unwrap_or_default();
+        let always = def.class == registry::Class::Global || op == "propose_structure";
+        self.stage_edit(def.title, lowered.commands, notes, always);
+    }
+
+    /// Rename the selected device: a change of its printed designation, so always previewed
+    /// with every designation and safety effect, and applied only when confirmed (D3, F06).
+    /// A node's rename is not a device relabelling and applies at once.
+    pub(super) fn rename_device(&mut self, tag: &str) {
+        self.structure_change = None;
+        match self.editor.rename_commands(tag) {
+            Ok(Some((label, commands))) => self.stage_edit(&label, commands, Vec::new(), true),
+            Ok(None) => {
+                let r = self.editor.rename_selected(tag);
+                self.report(r);
+            }
+            Err(e) => self.report(Err(e)),
+        }
+    }
+
+    /// Preview `commands` against the project; apply them at once (one undo step) unless they
+    /// relabel devices, touch safety, or `always` asks for the preview.
+    fn stage_edit(&mut self, title: &str, commands: Vec<Command>, mut notes: Vec<String>, always: bool) {
+        let project = self.editor.project();
         let mut after = project.clone();
-        if let Err(e) = after.apply(Command::Batch(lowered.commands.clone())) {
+        if let Err(e) = after.apply(Command::Batch(commands.clone())) {
             self.message = Some(e.to_string());
             return;
         }
@@ -148,15 +174,11 @@ impl Session {
             }
         };
         let weakened = change::weakened(project, &after);
-        let preview = impact.relabelling()
-            || def.class == registry::Class::Global
-            || op == "propose_structure"
-            || weakened.is_some();
-        if !preview {
-            let r = self.editor.run(def.title, lowered.commands);
+        if !(always || impact.relabelling() || impact.safety() || weakened.is_some()) {
+            let r = self.editor.run(title, commands);
             self.report(r);
             if self.message.is_none() {
-                self.message = Some(def.title.to_owned());
+                self.message = Some(title.to_owned());
             }
             return;
         }
@@ -173,15 +195,11 @@ impl Session {
                 .map(|d| d.tag.clone())
                 .unwrap_or_default()
         };
-        let mut notes: Vec<String> = lowered.result["skipped"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| format!("Left as it is: {s}"))).collect())
-            .unwrap_or_default();
         if let Some(w) = weakened {
             notes.push(format!("Safety: {w}"));
         }
         let info = StructureChangeInfo {
-            title: def.title.to_owned(),
+            title: title.to_owned(),
             relabelled: impact.relabelled.iter().map(|i| (tag(&i.id), i.before.clone(), i.after.clone())).collect(),
             structure: impact.structure.iter().map(|i| (i.change.clone(), i.before.clone(), i.after.clone())).collect(),
             renamed,
@@ -191,16 +209,38 @@ impl Session {
         };
         let count = info.relabelled.len();
         self.message = Some(if count > 0 {
-            format!("{}: {count} devices relabelled; confirm to apply", def.title)
+            format!("{title}: {count} devices relabelled; confirm to apply")
         } else {
-            format!("{}: confirm to apply", def.title)
+            format!("{title}: confirm to apply")
         });
-        self.structure_change = Some(Pending {
-            title: def.title.to_owned(),
-            commands: lowered.commands,
-            revision: self.editor.revision(),
-            info,
-        });
+        self.structure_change =
+            Some(Pending { title: title.to_owned(), commands, revision: self.editor.revision(), info });
+    }
+
+    /// What a renumbering preview relabels and which safety-related items it touches: the
+    /// renumbering panel shows full designations, not only tags (F06).
+    pub(super) fn renumbering_effects(
+        &self,
+        r: &ecad_model::renumber::Renumbering,
+    ) -> (Vec<(String, String, String)>, Vec<String>) {
+        let project = self.editor.project();
+        let Ok(command) = project.renumbering_command(r) else { return Default::default() };
+        let mut after = project.clone();
+        if after.apply(command).is_err() {
+            return Default::default();
+        }
+        let Ok(impact) = change::compare(project, &after, &Quiet) else { return Default::default() };
+        let tag = |id: &str| {
+            uuid::Uuid::parse_str(id)
+                .ok()
+                .and_then(|u| project.device(ecad_model::DeviceId(u)).ok())
+                .map(|d| d.tag.clone())
+                .unwrap_or_default()
+        };
+        (
+            impact.relabelled.iter().map(|i| (tag(&i.id), i.before.clone(), i.after.clone())).collect(),
+            impact.safety_direct.iter().chain(&impact.safety_indirect).cloned().collect(),
+        )
     }
 
     /// Apply the previewed structure edit, as one undo step, if nothing changed since.

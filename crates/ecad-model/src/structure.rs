@@ -160,14 +160,33 @@ pub struct Structure {
     pub locations: BTreeMap<LocationId, Location>,
     #[serde(default)]
     pub convention: Convention,
+    /// Ids of removed sections and locations: never given to another one (an undo restores
+    /// the one it belonged to).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired: BTreeSet<Uuid>,
 }
 
 impl Structure {
-    /// No sections, no locations and the default convention: nothing to save.
+    /// No sections, no locations, no retired ids and the default convention: nothing to save.
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty() && self.locations.is_empty() && self.convention == Convention::default()
+        self.sections.is_empty()
+            && self.locations.is_empty()
+            && self.retired.is_empty()
+            && self.convention == Convention::default()
+    }
+
+    /// The id is a section's, a location's or a retired one: one namespace for both aspects.
+    pub fn uses(&self, id: Uuid) -> bool {
+        self.sections.contains_key(&SectionId(id))
+            || self.locations.contains_key(&LocationId(id))
+            || self.retired.contains(&id)
     }
 }
+
+/// The deepest a section or location tree may go (levels, counting the top).
+pub const MAX_DEPTH: usize = 16;
+/// The most sections, and the most locations, a project may have.
+pub const MAX_ENTRIES: usize = 10_000;
 
 /// A level name: letters, digits and `_`, at most 32.
 pub fn check_name(name: &str) -> Result<String> {
@@ -185,13 +204,40 @@ const PROPOSED: Uuid = Uuid::from_u128(0x6563_6164_2d73_7472_7563_7475_7265_0001
 impl SectionId {
     /// The id a proposal gives the section at `path` (`["CONV", "DRV"]`).
     pub fn for_path(path: &[String]) -> Self {
-        SectionId(Uuid::new_v5(&PROPOSED, format!("section/{}", path.join(".").to_uppercase()).as_bytes()))
+        Self::for_path_n(path, 0)
+    }
+    /// The `n`th candidate (from 0), for when an earlier one is taken: a section renamed or
+    /// moved away from `path` keeps its id, and a removed one's id is retired.
+    pub fn for_path_n(path: &[String], n: u32) -> Self {
+        SectionId(Uuid::new_v5(&PROPOSED, candidate("section", path, n).as_bytes()))
     }
 }
 
 impl LocationId {
     pub fn for_path(path: &[String]) -> Self {
-        LocationId(Uuid::new_v5(&PROPOSED, format!("location/{}", path.join(".").to_uppercase()).as_bytes()))
+        Self::for_path_n(path, 0)
+    }
+    pub fn for_path_n(path: &[String], n: u32) -> Self {
+        LocationId(Uuid::new_v5(&PROPOSED, candidate("location", path, n).as_bytes()))
+    }
+}
+
+fn candidate(kind: &str, path: &[String], n: u32) -> String {
+    let path = path.join(".").to_uppercase();
+    if n == 0 { format!("{kind}/{path}") } else { format!("{kind}/{path}#{n}") }
+}
+
+/// The first candidate id nobody has: not a section, location or retired id, nor one this
+/// proposal already gave.
+fn fresh(s: &Structure, used: &mut BTreeSet<Uuid>, id: impl Fn(u32) -> Uuid) -> Uuid {
+    let mut n = 0;
+    loop {
+        let c = id(n);
+        if !s.uses(c) && !used.contains(&c) {
+            used.insert(c);
+            return c;
+        }
+        n += 1;
     }
 }
 
@@ -333,41 +379,91 @@ impl Project {
     }
 
     /// Sections in tree order (parents before children, siblings by order then name), with
-    /// their depth.
+    /// their depth. Iterative, over a children map built once; a damaged tree's unreachable
+    /// entries are left out.
     pub fn sections_in_order(&self) -> Vec<(usize, &Section)> {
+        let mut children: BTreeMap<Option<SectionId>, Vec<&Section>> = BTreeMap::new();
+        for s in self.structure.sections.values() {
+            children.entry(s.parent).or_default().push(s);
+        }
+        for v in children.values_mut() {
+            v.sort_by(|a, b| (a.order, &a.name, a.id).cmp(&(b.order, &b.name, b.id)));
+        }
         let mut out = Vec::new();
-        self.walk_sections(None, 0, &mut out);
-        out
-    }
-
-    fn walk_sections<'a>(&'a self, parent: Option<SectionId>, depth: usize, out: &mut Vec<(usize, &'a Section)>) {
-        let mut children: Vec<&Section> = self.structure.sections.values().filter(|s| s.parent == parent).collect();
-        children.sort_by(|a, b| (a.order, &a.name, a.id).cmp(&(b.order, &b.name, b.id)));
-        for s in children {
-            if depth > self.structure.sections.len() {
-                return;
+        let mut stack: Vec<(usize, &Section)> =
+            children.get(&None).into_iter().flatten().rev().map(|s| (0, *s)).collect();
+        while let Some((depth, s)) = stack.pop() {
+            if out.len() > self.structure.sections.len() {
+                break;
             }
             out.push((depth, s));
-            self.walk_sections(Some(s.id), depth + 1, out);
+            stack.extend(children.get(&Some(s.id)).into_iter().flatten().rev().map(|c| (depth + 1, *c)));
         }
+        out
     }
 
     pub fn locations_in_order(&self) -> Vec<(usize, &Location)> {
+        let mut children: BTreeMap<Option<LocationId>, Vec<&Location>> = BTreeMap::new();
+        for l in self.structure.locations.values() {
+            children.entry(l.parent).or_default().push(l);
+        }
+        for v in children.values_mut() {
+            v.sort_by(|a, b| (a.order, &a.name, a.id).cmp(&(b.order, &b.name, b.id)));
+        }
         let mut out = Vec::new();
-        self.walk_locations(None, 0, &mut out);
+        let mut stack: Vec<(usize, &Location)> =
+            children.get(&None).into_iter().flatten().rev().map(|l| (0, *l)).collect();
+        while let Some((depth, l)) = stack.pop() {
+            if out.len() > self.structure.locations.len() {
+                break;
+            }
+            out.push((depth, l));
+            stack.extend(children.get(&Some(l.id)).into_iter().flatten().rev().map(|c| (depth + 1, *c)));
+        }
         out
     }
 
-    fn walk_locations<'a>(&'a self, parent: Option<LocationId>, depth: usize, out: &mut Vec<(usize, &'a Location)>) {
-        let mut children: Vec<&Location> = self.structure.locations.values().filter(|l| l.parent == parent).collect();
-        children.sort_by(|a, b| (a.order, &a.name, a.id).cmp(&(b.order, &b.name, b.id)));
-        for l in children {
-            if depth > self.structure.locations.len() {
-                return;
+    /// Levels below `id` (0 for a leaf), iteratively.
+    fn section_height(&self, id: SectionId) -> usize {
+        let mut height = 0;
+        let mut level = vec![id];
+        while !level.is_empty() && height <= MAX_DEPTH {
+            level = self
+                .structure
+                .sections
+                .values()
+                .filter(|s| s.parent.is_some_and(|p| level.contains(&p)))
+                .map(|s| s.id)
+                .collect();
+            if !level.is_empty() {
+                height += 1;
             }
-            out.push((depth, l));
-            self.walk_locations(Some(l.id), depth + 1, out);
         }
+        height
+    }
+
+    fn location_height(&self, id: LocationId) -> usize {
+        let mut height = 0;
+        let mut level = vec![id];
+        while !level.is_empty() && height <= MAX_DEPTH {
+            level = self
+                .structure
+                .locations
+                .values()
+                .filter(|l| l.parent.is_some_and(|p| level.contains(&p)))
+                .map(|l| l.id)
+                .collect();
+            if !level.is_empty() {
+                height += 1;
+            }
+        }
+        height
+    }
+
+    /// Every section that is safety-related, marked or below a marked one: independent of
+    /// what is in them (F03).
+    pub fn safety_sections(&self) -> BTreeSet<SectionId> {
+        self.structure.sections.keys().copied().filter(|s| self.section_safety_related(*s)).collect()
     }
 
     /// `ancestor` is `section` or above it.
@@ -397,7 +493,15 @@ impl Project {
 
     /// The section, or one above it, is marked safety-related.
     pub fn section_safety_related(&self, id: SectionId) -> bool {
-        self.structure.sections.values().any(|s| s.safety_related && self.section_within(id, s.id))
+        let mut at = Some(id);
+        for _ in 0..=self.structure.sections.len() {
+            match at.and_then(|s| self.structure.sections.get(&s)) {
+                Some(s) if s.safety_related => return true,
+                Some(s) => at = s.parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// A device is safety-related when a person marked it or when it is in a section marked
@@ -410,6 +514,73 @@ impl Project {
     /// Every safety-related device, by marking or by section.
     pub fn safety_devices(&self) -> BTreeSet<DeviceId> {
         self.devices.keys().copied().filter(|d| self.is_safety_related(*d)).collect()
+    }
+
+    /// No two devices share a name: a tag or a full designation of one is never a tag or
+    /// full designation of another (F01). Without sections and locations every full
+    /// designation is its tag, which is unique already.
+    pub fn check_designations(&self) -> Result<()> {
+        if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
+            return Ok(());
+        }
+        let mut names: std::collections::HashMap<String, DeviceId> = std::collections::HashMap::new();
+        let mut devices: Vec<&crate::Device> = self.devices.values().collect();
+        devices.sort_by(|a, b| a.tag.cmp(&b.tag));
+        for d in devices {
+            for name in [d.tag.clone(), self.full_designation(d.id)] {
+                match names.get(&name) {
+                    Some(other) if *other != d.id => {
+                        let other = self.devices.get(other).map(|o| o.tag.clone()).unwrap_or_default();
+                        return Err(ModelError::AmbiguousDesignation(name, other, d.tag.clone()));
+                    }
+                    _ => {
+                        names.insert(name, d.id);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Project::check_designations`] for one device against the others. A full designation
+    /// ends with its tag, so only devices in a section or location whose tag ends one of this
+    /// device's names need their designation computed.
+    pub fn check_device_names(&self, id: DeviceId) -> Result<()> {
+        if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
+            return Ok(());
+        }
+        let Some(d) = self.devices.get(&id) else { return Ok(()) };
+        let full = self.full_designation(id);
+        for o in self.devices.values().filter(|o| o.id != id) {
+            let clash = if o.tag == d.tag || o.tag == full {
+                Some(o.tag.clone())
+            } else if (o.section.is_some() || o.location.is_some())
+                && (d.tag.ends_with(&o.tag) || full.ends_with(&o.tag))
+            {
+                let theirs = self.full_designation(o.id);
+                (theirs == d.tag || theirs == full).then_some(theirs)
+            } else {
+                None
+            };
+            if let Some(name) = clash {
+                return Err(ModelError::AmbiguousDesignation(name, o.tag.clone(), d.tag.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The devices a reference names: by tag or by full designation (normally one; more only
+    /// in a project loaded from a damaged file, which callers refuse as ambiguous).
+    pub fn devices_named(&self, name: &str) -> Vec<DeviceId> {
+        let mut out: Vec<DeviceId> = self
+            .devices
+            .values()
+            .filter(|d| d.tag == name || (!self.structure.is_empty() && self.full_designation(d.id) == name))
+            .map(|d| d.id)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     pub(crate) fn check_assignment(&self, section: Option<SectionId>, location: Option<LocationId>) -> Result<()> {
@@ -425,13 +596,14 @@ impl Project {
     pub(crate) fn apply_structure(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
             Command::AddSection(s) => {
-                if self.structure.sections.contains_key(&s.id) {
-                    return Err(ModelError::DuplicateId(s.id.0));
+                self.check_new_id(s.id.0)?;
+                if self.structure.sections.len() >= MAX_ENTRIES {
+                    return Err(ModelError::StructureTooLarge(MAX_ENTRIES));
                 }
                 let s = self.checked_section(s)?;
                 let id = s.id;
                 self.structure.sections.insert(id, s);
-                Ok(Command::RemoveSection(id))
+                Ok(Command::DiscardSection(id))
             }
             Command::UpdateSection(s) => {
                 self.section(s.id)?;
@@ -439,7 +611,8 @@ impl Project {
                 let old = self.structure.sections.insert(s.id, s).ok_or(ModelError::NoSection(SectionId::new()))?;
                 Ok(Command::UpdateSection(old))
             }
-            Command::RemoveSection(id) => {
+            Command::RemoveSection(id) | Command::DiscardSection(id) => {
+                let retire = matches!(cmd, Command::RemoveSection(_));
                 let designation = self.section_designation(id);
                 self.section(id)?;
                 if let Some(child) = self.structure.sections.values().find(|s| s.parent == Some(id)) {
@@ -450,16 +623,31 @@ impl Project {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
                 }
                 let s = self.structure.sections.remove(&id).ok_or(ModelError::NoSection(id))?;
-                Ok(Command::AddSection(s))
+                if !retire {
+                    return Ok(Command::AddSection(s));
+                }
+                self.structure.retired.insert(id.0);
+                Ok(Command::RestoreSection(s))
+            }
+            Command::RestoreSection(s) => {
+                if !self.structure.retired.contains(&s.id.0) || self.structure.sections.contains_key(&s.id) {
+                    return Err(ModelError::DuplicateId(s.id.0));
+                }
+                let s = self.checked_section(s)?;
+                let id = s.id;
+                self.structure.retired.remove(&id.0);
+                self.structure.sections.insert(id, s);
+                Ok(Command::RemoveSection(id))
             }
             Command::AddLocation(l) => {
-                if self.structure.locations.contains_key(&l.id) {
-                    return Err(ModelError::DuplicateId(l.id.0));
+                self.check_new_id(l.id.0)?;
+                if self.structure.locations.len() >= MAX_ENTRIES {
+                    return Err(ModelError::StructureTooLarge(MAX_ENTRIES));
                 }
                 let l = self.checked_location(l)?;
                 let id = l.id;
                 self.structure.locations.insert(id, l);
-                Ok(Command::RemoveLocation(id))
+                Ok(Command::DiscardLocation(id))
             }
             Command::UpdateLocation(l) => {
                 self.location_entry(l.id)?;
@@ -467,7 +655,8 @@ impl Project {
                 let old = self.structure.locations.insert(l.id, l).ok_or(ModelError::NoLocation(LocationId::new()))?;
                 Ok(Command::UpdateLocation(old))
             }
-            Command::RemoveLocation(id) => {
+            Command::RemoveLocation(id) | Command::DiscardLocation(id) => {
+                let retire = matches!(cmd, Command::RemoveLocation(_));
                 let designation = self.location_designation(id);
                 self.location_entry(id)?;
                 if let Some(child) = self.structure.locations.values().find(|l| l.parent == Some(id)) {
@@ -481,7 +670,31 @@ impl Project {
                     return Err(ModelError::StructureInUse(designation, "a location box shows it".into()));
                 }
                 let l = self.structure.locations.remove(&id).ok_or(ModelError::NoLocation(id))?;
-                Ok(Command::AddLocation(l))
+                if !retire {
+                    return Ok(Command::AddLocation(l));
+                }
+                self.structure.retired.insert(id.0);
+                Ok(Command::RestoreLocation(l))
+            }
+            Command::RestoreLocation(l) => {
+                if !self.structure.retired.contains(&l.id.0) || self.structure.locations.contains_key(&l.id) {
+                    return Err(ModelError::DuplicateId(l.id.0));
+                }
+                let l = self.checked_location(l)?;
+                let id = l.id;
+                self.structure.retired.remove(&id.0);
+                self.structure.locations.insert(id, l);
+                Ok(Command::RemoveLocation(id))
+            }
+            Command::SetRetiredStructure(ids) => {
+                if let Some(live) = ids.iter().find(|u| {
+                    u.is_nil()
+                        || self.structure.sections.contains_key(&SectionId(**u))
+                        || self.structure.locations.contains_key(&LocationId(**u))
+                }) {
+                    return Err(ModelError::DuplicateId(*live));
+                }
+                Ok(Command::SetRetiredStructure(std::mem::replace(&mut self.structure.retired, ids)))
             }
             Command::AssignDevice { device, section, location } => {
                 self.check_assignment(section, location)?;
@@ -498,12 +711,27 @@ impl Project {
         }
     }
 
+    /// A new section or location id: not nil, and not anyone's (either aspect, or retired).
+    fn check_new_id(&self, id: Uuid) -> Result<()> {
+        if id.is_nil() {
+            return Err(ModelError::NilStructureId);
+        }
+        if self.structure.uses(id) {
+            return Err(ModelError::DuplicateId(id));
+        }
+        Ok(())
+    }
+
     fn checked_section(&self, s: Section) -> Result<Section> {
         let name = check_name(&s.name)?;
         if let Some(parent) = s.parent {
             self.section(parent)?;
             if self.section_within(parent, s.id) {
                 return Err(ModelError::CircularStructure(self.section_designation(s.id)));
+            }
+            let depth = self.section_path(parent).len() + 1 + self.section_height(s.id);
+            if depth > MAX_DEPTH {
+                return Err(ModelError::StructureTooDeep(MAX_DEPTH));
             }
         }
         let s = Section { name, description: s.description.trim().to_owned(), ..s };
@@ -524,6 +752,10 @@ impl Project {
             self.location_entry(parent)?;
             if self.location_within(parent, l.id) {
                 return Err(ModelError::CircularStructure(self.location_designation(l.id)));
+            }
+            let depth = self.location_path(parent).len() + 1 + self.location_height(l.id);
+            if depth > MAX_DEPTH {
+                return Err(ModelError::StructureTooDeep(MAX_DEPTH));
             }
         }
         let l = Location { name, description: l.description.trim().to_owned(), ..l };
@@ -557,6 +789,7 @@ impl Project {
         }
         let mut new_sections = Vec::new();
         let mut new_locations = Vec::new();
+        let mut used: BTreeSet<Uuid> = BTreeSet::new();
         let mut assigns = Vec::new();
         let mut taken: BTreeSet<String> = self.devices.values().map(|d| d.tag.clone()).collect();
         let mut devices: Vec<&crate::Device> = self.devices.values().collect();
@@ -584,7 +817,7 @@ impl Project {
                 let key = upper(&path);
                 let parent = section;
                 let id = *sections.entry(key).or_insert_with(|| {
-                    let id = SectionId::for_path(&path);
+                    let id = SectionId(fresh(&self.structure, &mut used, |n| SectionId::for_path_n(&path, n).0));
                     new_sections.push(Section::new(id, &path[depth - 1], parent));
                     id
                 });
@@ -596,7 +829,7 @@ impl Project {
                 let key = upper(&path);
                 let parent = location;
                 let id = *locations.entry(key).or_insert_with(|| {
-                    let id = LocationId::for_path(&path);
+                    let id = LocationId(fresh(&self.structure, &mut used, |n| LocationId::for_path_n(&path, n).0));
                     new_locations.push(Location::new(id, &path[depth - 1], parent, LocationKind::Other));
                     id
                 });

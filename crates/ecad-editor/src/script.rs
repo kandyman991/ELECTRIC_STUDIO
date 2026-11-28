@@ -25,24 +25,53 @@ pub fn find_page(project: &Project, page: &str) -> Result<PageId, String> {
     }
 }
 
-/// A device by its tag.
-pub fn find_device(project: &Project, tag: &str) -> Result<DeviceId, String> {
-    // By tag (`-K1`), or by full designation (`=CONV.DRV+CAB.P-K1`, M8).
-    project
-        .device_by_tag(tag)
-        .map(|d| d.id)
-        .or_else(|| project.devices.keys().copied().find(|d| project.full_designation(*d) == tag))
-        .ok_or_else(|| format!("no device `{tag}`"))
+/// A device by reference: its id (a UUID, the stable selector), its tag (`-K1`) or its full
+/// designation (`=CONV.DRV+CAB.P-K1`, as queries and reports print it). The one resolver for
+/// queries, operations, the CLI and MCP (F05): a reference that could mean two devices is
+/// refused, never resolved to one of them (F01).
+pub fn find_device(project: &Project, reference: &str) -> Result<DeviceId, String> {
+    match device_reference(project, reference)? {
+        Some(d) => Ok(d),
+        None => Err(format!("no device `{reference}`")),
+    }
+}
+
+/// [`find_device`], with `None` for a reference no device has.
+pub fn device_reference(project: &Project, reference: &str) -> Result<Option<DeviceId>, String> {
+    let r = reference.trim();
+    if let Ok(u) = uuid::Uuid::parse_str(r)
+        && project.devices.contains_key(&DeviceId(u))
+    {
+        return Ok(Some(DeviceId(u)));
+    }
+    let named = project.devices_named(r);
+    match named.as_slice() {
+        [] => Ok(None),
+        [d] => Ok(Some(*d)),
+        many => {
+            let which: Vec<String> = many
+                .iter()
+                .map(|d| format!("{} (id {})", project.device(*d).map(|d| d.tag.as_str()).unwrap_or(""), d.0))
+                .collect();
+            Err(format!("`{r}` names {} devices: {}; name one by its id", many.len(), which.join(", ")))
+        }
+    }
 }
 
 /// A connection point written `TAG:POINT` as drawn (`-K1:A1`, `-X1:3`, `-Q1:2`): the point is
 /// the designation printed beside it. The tag may itself contain `:` only before the last one.
 pub fn find_point(project: &Project, spec: &str) -> Result<ConnectionRef, String> {
     let (tag, point) = spec.rsplit_once(':').ok_or_else(|| format!("`{spec}` isn't TAG:POINT (like -K1:A1)"))?;
-    // A device by its tag, or a node (a potential, interruption or junction) by its name.
-    let drawings: Vec<&ecad_model::Function> = match project.device_by_tag(tag) {
-        Some(d) => project.functions_of(d.id).collect(),
-        None => project.functions.values().filter(|f| f.node.is_some() && project.label_of(f) == tag).collect(),
+    // A device by any reference `find_device` takes, or a node (a potential, interruption or
+    // junction) by its name; a name that is both is refused.
+    let nodes: Vec<&ecad_model::Function> =
+        project.functions.values().filter(|f| f.node.is_some() && project.label_of(f) == tag).collect();
+    let drawings: Vec<&ecad_model::Function> = match device_reference(project, tag)? {
+        Some(_) if !nodes.is_empty() => {
+            return Err(format!("`{tag}` names both a device and a node: can't tell which"));
+        }
+        Some(d) => project.functions_of(d).collect(),
+        None => nodes,
     };
     if drawings.is_empty() {
         return Err(format!("no device `{tag}`"));

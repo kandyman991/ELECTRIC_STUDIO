@@ -1,6 +1,7 @@
 # Machine-centric platform: architecture proposal
 
-**Status: all architectural decisions D1–D43 resolved with conditions (27 Nov 2026); final
+**Status: all architectural decisions D1–D44 resolved with conditions (27 Nov 2026; D44 on
+28 Nov 2026, during the M8 review); final
 revision for independent architecture review.** Nothing here is implemented. No implementation work (including the component library
 in draft PR #32) starts until this revision is approved. The decision record, with each
 decision's approved conditions, is at the end: [Decision record](#decision-record). Where an
@@ -1189,6 +1190,13 @@ How it is enforced:
   - The page order is a sparse key, so an insertion writes only the new page. Today's
     `ReorderPages`, which writes every page, becomes the explicit reorder operation.
 - **Stored in `numbering.json`:** the policies, reservations and the retired list.
+- **Uniqueness scope (D44).** Product-aspect tags (`-K1`) are unique across the project by
+  default, and a tag never equals another device's full designation (M8). An optional
+  section-scoped policy (two `-K1` in different sections, told apart by their full
+  designations) comes in its own milestone (ROADMAP S2) with scoped allocation, reservation
+  and retirement, references refused when ambiguous, unambiguous drawing labels or context,
+  template compatibility, and an explicit, previewed, confirmed migration that renumbers
+  nothing unrelated. A project changes policy only when its user explicitly chooses to.
 
 ### 12.3 Incremental generation
 
@@ -1721,6 +1729,7 @@ Reviewed by the owner with an independent technical reviewer on 27 Nov 2026: D1�
 | D41 | Controlled benchmarks | **The Legion development machine** (Ryzen 7 5800H, 32 GB, RTX 3070 8 GB, SSD) as the controlled platform, no extra hardware; idle machine, conditions recorded, no concurrent builds, emulators or AI inference; cold and warm times, peak memory, graphical workloads; CI correctness and performance smoke tests kept; Windows responsiveness a separate acceptance requirement; a reference, not the minimum hardware | 13 |
 | D42 | CLI automation | Read-only, **scoped trusted automation,** and AI/MCP proposal-only kept distinct; setting and `--apply` express configuration and intent, **not a complete security boundary;** batch, import and test automation supported; **exact reviewed change sets applied against an expected revision;** actor, scope and results recorded; no AI or MCP bypass through other interfaces; unrestricted agents outside the boundary; no enterprise authentication yet | 11.8 |
 | D43 | Outside-change detection | Content manifests and hashes; added, removed and modified files and assets detected; **verified at open, preview, apply, save, baseline verification and restoration, archive and restore;** manifests updated transactionally; stale change sets rejected; no silent overwrite; controlled reconciliation and revalidation; missing, damaged and unexpected files, path safety, object integrity defined; **not actor identity, not protection against an attacker who rewrites the manifest, not authentication or tamper-proof audit** | 11.8 |
+| D44 | Device numbering scope | **Project-wide uniqueness of product-aspect tags stays the default,** preserving existing projects and S0's guarantees; **section-scoped uniqueness becomes an optional project-level policy** in its own milestone (ROADMAP S2) before M11/M12, not in M8. Existing projects keep project-wide uniqueness unless the user explicitly changes the policy. The scoped milestone must give: stable UUID device identity; section-scoped allocation, reservation and retirement; unambiguous full reference designations; explicit refusal of ambiguous device references; drawing labels or explicit drawing context that stay unambiguous; compatibility with reusable circuit templates; an explicit, previewed and confirmed migration between policies; existing labels, connectivity and drawings preserved; no automatic renumbering of unrelated equipment | 3, 12.2, ROADMAP S2 |
 
 Also confirmed as foundational: **minimal-impact changes** across all workspaces, generators,
 library updates and AI operations, for unreleased projects too (section 12).
@@ -1733,5 +1742,5 @@ The approved conditions of D1–D29 stand, in particular:
 
 ### Open
 
-**None.** Every architectural decision raised so far (D1–D43) is resolved with conditions.
+**None.** Every architectural decision raised so far (D1–D44) is resolved with conditions.
 Details left to the milestones are listed in section 16.

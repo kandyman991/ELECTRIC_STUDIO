@@ -566,6 +566,25 @@ impl Editor {
     /// Rename the selected symbol's device, or its node (a potential, interruption or junction).
     /// A node takes a name another node of its kind already has in its scope only through
     /// [`Editor::bind_selected`]: matching a label never joins networks (D33).
+    /// The step that renames the selected drawing's device to `tag`: its label and commands,
+    /// for a preview (`None` when the selection isn't a device's drawing, a node's for
+    /// instance, which [`Editor::rename_selected`] renames at once).
+    pub fn rename_commands(&self, tag: &str) -> Result<Option<(String, Vec<Command>)>, ModelError> {
+        let Some(Selected::Function(f)) = self.selection else { return Ok(None) };
+        let func = self.project.function(f)?;
+        if func.node.is_some() {
+            return Ok(None);
+        }
+        let old = self.project.device(func.device)?.tag.clone();
+        let tag = tag.trim();
+        let mut scratch = self.project.clone();
+        scratch.apply(Command::RenameDevice { id: func.device, tag: tag.to_owned() })?;
+        Ok(Some((
+            format!("Rename {old} to {tag}"),
+            vec![Command::RenameDevice { id: func.device, tag: tag.to_owned() }],
+        )))
+    }
+
     pub fn rename_selected(&mut self, tag: &str) -> Result<(), ModelError> {
         let Some(Selected::Function(f)) = self.selection else { return Ok(()) };
         if let Some(n) = self.project.function(f)?.node {
@@ -1469,7 +1488,7 @@ impl Editor {
         let tag = tag.trim();
         let func = self.project.function(f)?.clone();
         let target =
-            self.project.device_by_tag(tag).map(|d| d.id).ok_or_else(|| ModelError::UnknownTag(tag.to_owned()))?;
+            crate::script::find_device(&self.project, tag).map_err(|_| ModelError::UnknownTag(tag.to_owned()))?;
         if target == func.device {
             return Ok(());
         }

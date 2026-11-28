@@ -581,13 +581,21 @@ fn a_project_without_structure_saves_and_prints_as_before() {
     // The format 1 conveyor (saved by M7) loads with no structure.
     let f1 = ecad_project::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("conveyor/format1")).unwrap();
     assert!(f1.structure.is_empty() && f1.devices.values().all(|d| d.section.is_none() && d.location.is_none()));
-    // A section appears with its file; removing the last one takes the file away again.
+    // A section appears with its file. Removing it keeps its id retired (never given again),
+    // so the file stays with that id only; undoing both takes the file away again, byte for
+    // byte, through the journal and the manifest.
     let before = files(dir);
     let mut s = Session::open(dir).unwrap();
     structure(&mut s, "add_section", json!({ "designation": "=A" }));
     s.handle(UiEvent::Save);
     assert_eq!(changed(&before, &files(dir)), ["structure.json"]);
+    let id = s.editor().project().section_by_designation("=A").unwrap();
     structure(&mut s, "remove_section", json!({ "section": "=A" }));
+    s.handle(UiEvent::Save);
+    let left: Value = serde_json::from_slice(&std::fs::read(dir.join("structure.json")).unwrap()).unwrap();
+    assert_eq!(left, json!({ "sections": [], "locations": [], "retired": [id.0.to_string()] }));
+    s.handle(UiEvent::Key { key: ecad_editor::KeyName::Undo });
+    s.handle(UiEvent::Key { key: ecad_editor::KeyName::Undo });
     s.handle(UiEvent::Save);
     assert_eq!(files(dir), before);
     assert!(state::verify(dir, &Quiet).unwrap().clean());

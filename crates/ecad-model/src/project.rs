@@ -742,6 +742,14 @@ pub enum Command {
     AddLocation(crate::structure::Location),
     UpdateLocation(crate::structure::Location),
     RemoveLocation(LocationId),
+    /// Undo of a removal: the section or location back with its retired id.
+    RestoreSection(crate::structure::Section),
+    RestoreLocation(crate::structure::Location),
+    /// Undo of an addition: the id was never used, so it isn't retired.
+    DiscardSection(SectionId),
+    DiscardLocation(LocationId),
+    /// The retired section and location ids (loading `structure.json`).
+    SetRetiredStructure(std::collections::BTreeSet<uuid::Uuid>),
     /// Put a device in a section and a location (`None`: in none).
     AssignDevice {
         device: DeviceId,
@@ -794,6 +802,14 @@ pub enum ModelError {
     CircularStructure(String),
     #[error("{0} is in use: {1}")]
     StructureInUse(String, String),
+    #[error("a section or location can't have the nil id")]
+    NilStructureId,
+    #[error("a section or location tree can't be deeper than {0} levels")]
+    StructureTooDeep(usize),
+    #[error("a project can't have more than {0} sections or locations")]
+    StructureTooLarge(usize),
+    #[error("`{0}` would name two devices ({1} and {2}): rename one, or change its section or location")]
+    AmbiguousDesignation(String, String, String),
     #[error("{0}: a terminal group is renamed whole or not at all")]
     InvalidReconciliation(String),
     #[error("no page {0:?}")]
@@ -1788,6 +1804,34 @@ impl Project {
 
     /// Apply a command; returns the command that undoes it. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<Command> {
+        // Commands that can change what a device is called keep every tag and full
+        // designation naming one device (F01); a step that would break it is undone.
+        // One device: checked against the others; a structure or convention change: all.
+        let one = match &cmd {
+            Command::AddDevice(d) => Some(Some(d.id)),
+            Command::RenameDevice { id, .. } => Some(Some(*id)),
+            Command::AssignDevice { device, .. } => Some(Some(*device)),
+            Command::UpdateSection(_)
+            | Command::UpdateLocation(_)
+            | Command::RestoreSection(_)
+            | Command::RestoreLocation(_)
+            | Command::SetConvention(_) => Some(None),
+            _ => None,
+        };
+        let inverse = self.apply_step(cmd)?;
+        let checked = match one {
+            Some(Some(id)) => self.check_device_names(id),
+            Some(None) => self.check_designations(),
+            None => Ok(()),
+        };
+        if let Err(e) = checked {
+            let _ = self.apply_step(inverse);
+            return Err(e);
+        }
+        Ok(inverse)
+    }
+
+    fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
             Command::AddDevice(d) => {
                 if self.devices.contains_key(&d.id) {
@@ -2497,6 +2541,11 @@ impl Project {
             | Command::AddLocation(_)
             | Command::UpdateLocation(_)
             | Command::RemoveLocation(_)
+            | Command::RestoreSection(_)
+            | Command::RestoreLocation(_)
+            | Command::DiscardSection(_)
+            | Command::DiscardLocation(_)
+            | Command::SetRetiredStructure(_)
             | Command::AssignDevice { .. }
             | Command::SetConvention(_)) => self.apply_structure(cmd),
             Command::Batch(cmds) => {

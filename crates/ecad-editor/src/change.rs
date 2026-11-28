@@ -180,17 +180,21 @@ pub fn prepare(
         if actor.is_assistant() && !def.mcp {
             return Err(format!("`{}` is not offered to assistants", call.op));
         }
-        let lowered = registry::lower(&scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
-        let before = actor.is_assistant().then(|| scratch.clone());
-        scratch.apply(Command::Batch(lowered.commands.clone())).map_err(|e| e.to_string())?;
-        // Step by step, so a weakening undone by a later operation is refused too.
-        if let Some(before) = before
-            && let Some(why) = weakened(&before, &scratch)
+        // Unmarking a section is a person's act, even when it changes nothing (F03).
+        if actor.is_assistant()
+            && call.op == "mark_section_safety"
+            && call.args.get("related").and_then(Value::as_str) == Some("no")
         {
-            return Err(format!(
-                "{}: an assistant can't remove or weaken a safety classification (D19): {why}",
-                call.op
-            ));
+            return Err(format!("{}: an assistant can't remove or weaken a safety classification (D19)", call.op));
+        }
+        let lowered = registry::lower(&scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
+        if actor.is_assistant() {
+            // Every step, nested ones included, so a weakening undone later is refused too.
+            scratch = replay_guarded(&scratch, &lowered.commands).map_err(|why| {
+                format!("{}: an assistant can't remove or weaken a safety classification (D19): {why}", call.op)
+            })?;
+        } else {
+            scratch.apply(Command::Batch(lowered.commands.clone())).map_err(|e| e.to_string())?;
         }
         commands.extend(lowered.commands);
         scope.classes.insert(def.class);
@@ -216,9 +220,52 @@ pub fn prepare(
     })
 }
 
+/// Apply `commands` to a copy of `project` one leaf at a time (batches opened), checking after
+/// every step that can touch a safety classification that nothing was taken out of safety:
+/// the assistants' rule, at prepare and again when a stored proposal is replayed (F03).
+pub fn replay_guarded(project: &Project, commands: &[Command]) -> Result<Project, String> {
+    fn leaves(cmds: &[Command], out: &mut Vec<Command>) {
+        for c in cmds {
+            match c {
+                Command::Batch(inner) => leaves(inner, out),
+                other => out.push(other.clone()),
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    leaves(commands, &mut steps);
+    let mut p = project.clone();
+    for step in steps {
+        let relevant = matches!(
+            step,
+            Command::SetSafetyRelated { .. }
+                | Command::AssignDevice { .. }
+                | Command::RemoveDevice(_)
+                | Command::AddSection(_)
+                | Command::UpdateSection(_)
+                | Command::RemoveSection(_)
+                | Command::DiscardSection(_)
+                | Command::RestoreSection(_)
+        );
+        if matches!(step, Command::SetSafetyRelated { related: false, .. }) {
+            return Err("unmarking a device is a person's act".into());
+        }
+        let before = relevant.then(|| p.clone());
+        p.apply(step).map_err(|e| e.to_string())?;
+        if let Some(before) = before
+            && let Some(why) = weakened(&before, &p)
+        {
+            return Err(why);
+        }
+    }
+    Ok(p)
+}
+
 /// What going from `before` to `after` takes out of safety: a device that was safety-related
 /// and isn't any more (unmarked, moved out of a safety-related section, its section moved or
-/// unmarked) or is removed, or a section that was marked and isn't (D19).
+/// unmarked) or is removed, or a safety-related section (marked, or below a marked one,
+/// whatever is in it) that is removed or no longer safety-related, or a mark taken off (D19,
+/// F03).
 pub fn weakened(before: &Project, after: &Project) -> Option<String> {
     let safe = before.safety_devices();
     let removed: Vec<String> =
@@ -239,6 +286,16 @@ pub fn weakened(before: &Project, after: &Project) -> Option<String> {
         .collect();
     if !unmarked.is_empty() {
         return Some(format!("{} would no longer be marked safety-related", unmarked.join(", ")));
+    }
+    let after_safe = after.safety_sections();
+    let sections: Vec<String> = before
+        .safety_sections()
+        .into_iter()
+        .filter(|s| !after_safe.contains(s))
+        .map(|s| before.section_designation(s))
+        .collect();
+    if !sections.is_empty() {
+        return Some(format!("section {} would no longer be safety-related", sections.join(", ")));
     }
     None
 }
@@ -437,6 +494,15 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             }
         }
     }
+    // Sections, locations and relabelled devices first: a device relabelled by its section,
+    // location or the convention is a changed device for its pages and its safety impact even
+    // though its own record is the same (F04).
+    structure_items(before, after, &mut i);
+    for item in &i.relabelled {
+        if let Ok(u) = uuid::Uuid::parse_str(&item.id) {
+            changed_devices.insert(ecad_model::DeviceId(u));
+        }
+    }
     // A renamed device's tag is drawn on every page that shows it.
     for d in &changed_devices {
         for p in [before, after] {
@@ -467,7 +533,6 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             pages.insert(location.page);
         }
     }
-    structure_items(before, after, &mut i);
     let mut names: Vec<String> = pages
         .iter()
         .filter_map(|id| after.page(*id).or_else(|_| before.page(*id)).ok().map(|p| p.name.clone()))
@@ -554,9 +619,16 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             i.safety_indirect.push("bridge on a safety-related potential changed".into());
         }
     }
+    // A device by its tag; one being renamed by both (`-S9 → -S1`), so a renumbering's
+    // safety lines say which device they mean.
     let label = |d: &ecad_model::DeviceId| {
-        let t = tag_of(after, *d);
-        if t.is_empty() { tag_of(before, *d) } else { t }
+        let (b, a) = (tag_of(before, *d), tag_of(after, *d));
+        match (b.is_empty(), a.is_empty()) {
+            (_, true) => b,
+            (true, _) => a,
+            _ if a == b => a,
+            _ => format!("{b} → {a}"),
+        }
     };
     for d in &changed_devices {
         if marked.contains(d) {
@@ -580,6 +652,17 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         {
             i.safety_direct.push(format!("{} (relabelled {})", label(&ecad_model::DeviceId(u)), item.after));
         }
+    }
+    // Sections whose classification changes, whatever is in them: added or removed while
+    // safety-related, marked, unmarked, moved under or out from under a marked one (F03).
+    let (sb, sa) = (before.safety_sections(), after.safety_sections());
+    for s in sb.symmetric_difference(&sa) {
+        let name = if after.structure.sections.contains_key(s) {
+            after.section_designation(*s)
+        } else {
+            before.section_designation(*s)
+        };
+        i.safety_direct.push(format!("{name} (section classification changed)"));
     }
     for item in i.structure.iter().filter(|s| s.change == "safety marking") {
         let name = if item.after.is_empty() { &item.before } else { &item.after };
@@ -663,10 +746,13 @@ pub fn preview(project: &Project, cs: &ChangeSet, progress: &dyn Progress) -> Re
     let mut after = project.clone();
     after.underlays = project.underlays.clone();
     after.apply(Command::Batch(cs.commands.clone())).map_err(|e| format!("it no longer applies: {e}"))?;
-    if cs.actor.is_assistant()
-        && let Some(why) = weakened(project, &after)
-    {
-        return Err(format!("an assistant can't remove or weaken a safety classification (D19): {why}"));
+    if cs.actor.is_assistant() {
+        if let Some(why) = weakened(project, &after) {
+            return Err(format!("an assistant can't remove or weaken a safety classification (D19): {why}"));
+        }
+        // The stored commands, step by step: no transient weakening either (F03).
+        replay_guarded(project, &cs.commands)
+            .map_err(|why| format!("an assistant can't remove or weaken a safety classification (D19): {why}"))?;
     }
     compare(project, &after, progress)
 }
@@ -1099,7 +1185,16 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
         Err(e) => return Err(refuse(&e)),
     };
     if impact.digest != approval.impact {
-        return Err(refuse("it no longer previews as it was reviewed"));
+        // The project or the preview changed since (an approval issued by an earlier version
+        // has a preview of its own, too): the approval is revoked, so the proposal is pending
+        // again and a person reviews it once more. Nothing else changes.
+        let reason = "it no longer previews as it was reviewed (the project changed, or the approval was issued by an earlier version of Electric Studio): review it again";
+        let mut revoked = approval.clone();
+        revoked.state = ApprovalState::Revoked { reason: reason.into(), at: now() };
+        let r = ChangeRecord::new(actor.clone(), RecordKind::Refusal, &cs.title, &format!("refused: {reason}"))
+            .for_proposal(&cs);
+        let _ = state::commit_workflow_locked(dir, vec![r.file(), approval_file(&revoked)]);
+        return Err(format!("refused: {reason}"));
     }
     if let Err(e) = check_confirmations(&cs, &impact, approval.confirmations) {
         return Err(refuse(&e));
