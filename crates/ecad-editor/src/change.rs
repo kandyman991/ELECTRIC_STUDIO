@@ -573,6 +573,14 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             }
         }
     }
+    // Relabelling safety-related equipment changes how it is documented: a safety impact.
+    for item in &i.relabelled {
+        if let Ok(u) = uuid::Uuid::parse_str(&item.id)
+            && marked.contains(&ecad_model::DeviceId(u))
+        {
+            i.safety_direct.push(format!("{} (relabelled {})", label(&ecad_model::DeviceId(u)), item.after));
+        }
+    }
     for item in i.structure.iter().filter(|s| s.change == "safety marking") {
         let name = if item.after.is_empty() { &item.before } else { &item.after };
         i.safety_direct.push(format!("{name} (section classification changed)"));

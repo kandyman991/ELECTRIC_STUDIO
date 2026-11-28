@@ -67,6 +67,21 @@ struct App {
     confirm_safety: bool,
     confirm_global: bool,
     acknowledge_incomplete: bool,
+    /// The structure window (M8) and its edit buffers.
+    show_structure: bool,
+    structure_fields: StructureFields,
+}
+
+/// The structure window's buffers: the new section's and location's designations, and the
+/// rename field per row (by designation).
+#[derive(Default)]
+struct StructureFields {
+    new_section: String,
+    new_section_description: String,
+    new_location: String,
+    new_location_description: String,
+    new_location_kind: String,
+    renames: std::collections::BTreeMap<String, String>,
 }
 
 /// Edit buffers for the current page's number and content.
@@ -292,6 +307,13 @@ impl App {
             if ui.selectable_label(self.show_cables, "Cables").on_hover_text("Cables and their types").clicked() {
                 self.show_cables = !self.show_cables;
             }
+            if ui
+                .selectable_label(self.show_structure, "Structure")
+                .on_hover_text("Sections (=) and locations (+): the machine's structure and full designations")
+                .clicked()
+            {
+                self.show_structure = !self.show_structure;
+            }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
             let label = if pending > 0 { format!("Proposals ({pending})") } else { "Proposals".to_owned() };
             if ui
@@ -374,7 +396,7 @@ impl App {
             SelectionInfo::Wire { number, from, to, cross_section, colour, cable, core, .. } => {
                 format!("wire {from} {to} {number:?} {cross_section} {colour} {cable} {core}")
             }
-            SelectionInfo::Box { label, devices } => format!("box {label} {devices:?}"),
+            SelectionInfo::Box { label, devices, location, .. } => format!("box {label} {location} {devices:?}"),
             SelectionInfo::PanelItem { kind, tag, length, width, depth, part, vertical, .. } => {
                 format!("panel {kind} {tag} {length} {width} {depth} {part} {vertical}")
             }
@@ -424,6 +446,10 @@ impl App {
                 plc,
                 location,
                 safety_related,
+                section_safety_related,
+                designation,
+                section,
+                installed_at,
             }) => {
                 let mut marked = *safety_related;
                 if ui
@@ -432,6 +458,26 @@ impl App {
                     .changed()
                 {
                     events.push(UiEvent::SetSafetyRelated { related: marked });
+                }
+                if *section_safety_related {
+                    ui.small(format!("Safety-related through its section {section}"));
+                }
+                if !frame.structure.sections.is_empty() || !frame.structure.locations.is_empty() {
+                    ui.small(format!("Designation: {designation}"));
+                    let assign = |key: &str, value: &str| UiEvent::Structure {
+                        op: "assign_device".into(),
+                        args: serde_json::json!({ "tag": tag, key: value }),
+                    };
+                    if let Some(chosen) =
+                        structure_choice(ui, "device-section", "Section", section, &frame.structure.sections)
+                    {
+                        events.push(assign("section", &chosen));
+                    }
+                    if let Some(chosen) =
+                        structure_choice(ui, "device-location", "Location", installed_at, &frame.structure.locations)
+                    {
+                        events.push(assign("location", &chosen));
+                    }
                 }
                 if self.fields.owner.is_empty() {
                     self.fields.owner = tag.clone();
@@ -753,7 +799,19 @@ impl App {
                 ui.add_space(8.0);
                 ui.label("Delete removes the wire.");
             }
-            Some(SelectionInfo::Box { label, devices }) => {
+            Some(SelectionInfo::Box { id, label, location, devices }) => {
+                if !frame.structure.locations.is_empty()
+                    && let Some(chosen) =
+                        structure_choice(ui, "box-location", "Shows", location, &frame.structure.locations)
+                {
+                    events.push(UiEvent::Structure {
+                        op: "link_location_box".into(),
+                        args: serde_json::json!({ "box": id, "location": chosen }),
+                    });
+                }
+                if !location.is_empty() {
+                    ui.small("Labelled with its location: renaming the location relabels the box.");
+                }
                 ui.label("Box label");
                 let edit = ui.add(egui::TextEdit::singleline(&mut self.fields.tag).hint_text("+A101, EXT, -XCPR1"));
                 if edit.lost_focus() && self.fields.tag.trim() != label {
@@ -1542,6 +1600,194 @@ impl App {
         }
     }
 
+    /// The preview of a structure edit that relabels devices, proposes structure from tags or
+    /// takes something out of safety (M8): every change, then confirm or cancel (D3).
+    fn structure_change(&mut self, ctx: &egui::Context, c: &ecad_editor::session::StructureChangeInfo) {
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("structure-change")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading(&c.title);
+            ui.label("Nothing changes until you confirm. Identities, wires and drawings stay as they are.");
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                if !c.relabelled.is_empty() {
+                    ui.strong(format!("{} devices relabelled", c.relabelled.len()));
+                    egui::Grid::new("structure-relabelled").striped(true).show(ui, |ui| {
+                        for (tag, from, to) in &c.relabelled {
+                            ui.label(tag);
+                            ui.label(format!("{from} → {to}"));
+                            ui.end_row();
+                        }
+                    });
+                }
+                if !c.structure.is_empty() {
+                    ui.add_space(6.0);
+                    ui.strong("Sections and locations");
+                    for (what, from, to) in &c.structure {
+                        ui.label(match (from.is_empty(), to.is_empty()) {
+                            (true, _) => format!("{what}: {to}"),
+                            (_, true) => format!("{what}: {from}"),
+                            _ if from == to => format!("{what}: {to}"),
+                            _ => format!("{what}: {from} → {to}"),
+                        });
+                    }
+                }
+                if !c.renamed.is_empty() {
+                    ui.add_space(6.0);
+                    ui.strong("Tags (printed designations stay the same)");
+                    for (from, to) in &c.renamed {
+                        ui.label(format!("{from} → {to}"));
+                    }
+                }
+                if !c.pages.is_empty() {
+                    ui.small(format!("Pages redrawn: {}", c.pages.join(", ")));
+                }
+                for s in &c.safety {
+                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Safety: {s}"));
+                }
+                for n in &c.notes {
+                    ui.small(n);
+                }
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    answer = Some(UiEvent::ConfirmStructureChange);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer = Some(UiEvent::CancelStructureChange);
+                }
+            });
+        });
+        if let Some(event) = answer {
+            self.send(event);
+        }
+    }
+
+    /// Sections and locations: add, describe, rename, move, mark and remove them; the
+    /// convention; structure from tag prefixes (M8). Every edit goes through the registry.
+    fn structure_window(&mut self, ctx: &egui::Context, frame: &Frame) {
+        let mut open = self.show_structure;
+        let mut events = Vec::new();
+        let op = |name: &str, args: serde_json::Value| UiEvent::Structure { op: name.into(), args };
+        egui::Window::new("Structure").open(&mut open).default_size([620.0, 520.0]).show(ctx, |ui| {
+            let f = &mut self.structure_fields;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (title, rows, entity) in
+                    [("Sections (=)", &frame.structure.sections, "section"), ("Locations (+)", &frame.structure.locations, "location")]
+                {
+                    ui.heading(title);
+                    let parents = rows.clone();
+                    egui::Grid::new(format!("structure-{entity}")).striped(true).num_columns(6).show(ui, |ui| {
+                        for row in rows {
+                            ui.label(format!("{}{}", "   ".repeat(row.depth), row.designation))
+                                .on_hover_text(format!("{} device(s): {}", row.devices.len(), row.devices.join(" ")));
+                            ui.label(if entity == "location" { row.kind.clone() } else { row.description.clone() });
+                            if entity == "section" {
+                                let mut marked = row.marked_safety_related;
+                                let label = if row.safety_related && !marked { "Safety (above)" } else { "Safety" };
+                                if ui.checkbox(&mut marked, label).changed() {
+                                    events.push(op(
+                                        "mark_section_safety",
+                                        serde_json::json!({ "section": row.designation, "related": if marked { "yes" } else { "no" } }),
+                                    ));
+                                }
+                            } else {
+                                ui.label("");
+                            }
+                            let name = f.renames.entry(row.designation.clone()).or_insert_with(|| row.name.clone());
+                            let edit = ui.add(egui::TextEdit::singleline(name).desired_width(70.0));
+                            if edit.lost_focus() && name.trim() != row.name && !name.trim().is_empty() {
+                                events.push(op(
+                                    &format!("rename_{entity}"),
+                                    serde_json::json!({ entity: row.designation, "name": name.trim() }),
+                                ));
+                            }
+                            let current = parent_of(&row.designation);
+                            if let Some(chosen) =
+                                structure_choice(ui, &format!("move-{}", row.designation), "", &current, &parents)
+                                && chosen != current
+                            {
+                                events.push(op(
+                                    &format!("move_{entity}"),
+                                    serde_json::json!({ entity: row.designation, "parent": chosen }),
+                                ));
+                            }
+                            if ui.add_enabled(row.devices.is_empty(), egui::Button::new("Remove")).clicked() {
+                                events.push(op(&format!("remove_{entity}"), serde_json::json!({ entity: row.designation })));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if entity == "section" {
+                            ui.add(egui::TextEdit::singleline(&mut f.new_section).hint_text("=CONV.DRV").desired_width(120.0));
+                            ui.add(egui::TextEdit::singleline(&mut f.new_section_description).hint_text("What it does"));
+                            if ui.add_enabled(!f.new_section.trim().is_empty(), egui::Button::new("Add section")).clicked() {
+                                events.push(op(
+                                    "add_section",
+                                    serde_json::json!({ "designation": f.new_section.trim(), "description": f.new_section_description.trim() }),
+                                ));
+                                f.new_section.clear();
+                                f.new_section_description.clear();
+                            }
+                        } else {
+                            ui.add(egui::TextEdit::singleline(&mut f.new_location).hint_text("+CAB.P").desired_width(120.0));
+                            egui::ComboBox::from_id_salt("new-location-kind")
+                                .selected_text(if f.new_location_kind.is_empty() { "other" } else { &f.new_location_kind })
+                                .show_ui(ui, |ui| {
+                                    for k in ecad_model::structure::LocationKind::NAMES {
+                                        ui.selectable_value(&mut f.new_location_kind, k.to_owned(), k);
+                                    }
+                                });
+                            ui.add(egui::TextEdit::singleline(&mut f.new_location_description).hint_text("What it is"));
+                            if ui.add_enabled(!f.new_location.trim().is_empty(), egui::Button::new("Add location")).clicked() {
+                                let kind = if f.new_location_kind.is_empty() { "other" } else { &f.new_location_kind };
+                                events.push(op(
+                                    "add_location",
+                                    serde_json::json!({ "designation": f.new_location.trim(), "kind": kind, "description": f.new_location_description.trim() }),
+                                ));
+                                f.new_location.clear();
+                                f.new_location_description.clear();
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+                ui.heading("Designations");
+                let c = &frame.structure.convention;
+                ui.horizontal(|ui| {
+                    let dot = c.levels == ecad_model::structure::Levels::Dot;
+                    if ui.selectable_label(dot, "=CONV.DRV").clicked() && !dot {
+                        events.push(op("set_designation_convention", serde_json::json!({ "levels": "dot" })));
+                    }
+                    if ui.selectable_label(!dot, "=CONV=DRV").clicked() && dot {
+                        events.push(op("set_designation_convention", serde_json::json!({ "levels": "prefix" })));
+                    }
+                    let first = c.order == ecad_model::structure::Order::FunctionFirst;
+                    if ui.selectable_label(first, "=…+…-K1").clicked() && !first {
+                        events.push(op("set_designation_convention", serde_json::json!({ "order": "function-first" })));
+                    }
+                    if ui.selectable_label(!first, "+…=…-K1").clicked() && first {
+                        events.push(op("set_designation_convention", serde_json::json!({ "order": "location-first" })));
+                    }
+                });
+                ui.small("Changing the convention relabels every assigned device: you see each one before it applies.");
+                ui.add_space(10.0);
+                if ui
+                    .button("Structure from tags")
+                    .on_hover_text("Make sections, locations and assignments from tags written like =CONV.DRV+CAB.P-K1; nothing printed changes")
+                    .clicked()
+                {
+                    events.push(op("propose_structure", serde_json::json!({})));
+                }
+            });
+        });
+        self.show_structure = open;
+        for ev in events {
+            self.send(ev);
+        }
+    }
+
     /// The review panel (AI0): the trusted, application-controlled interface where a person
     /// approves the exact proposal they reviewed (D32).
     fn proposals_window(&mut self, ctx: &egui::Context, frame: &Frame) {
@@ -1611,7 +1857,7 @@ impl App {
                 ui.checkbox(&mut self.confirm_safety, "I confirm the safety impact separately (Electric Studio documents safety circuits; it doesn't validate them)");
             }
             if r.needs_global_confirmation {
-                ui.checkbox(&mut self.confirm_global, "I authorise this global operation (renumbering) separately");
+                ui.checkbox(&mut self.confirm_global, "I authorise this global operation (renumbering or relabelling) separately");
             }
             ui.horizontal(|ui| {
                 let can = r.stale.is_none() && r.status == ecad_editor::change::Status::Pending;
@@ -1886,6 +2132,12 @@ impl eframe::App for App {
             if let Some(r) = &frame.renumbering {
                 self.renumbering(&ctx, r);
             }
+            if let Some(c) = &frame.structure_change {
+                self.structure_change(&ctx, c);
+            }
+            if self.show_structure {
+                self.structure_window(&ctx, &frame);
+            }
             if self.show_proposals {
                 self.proposals_window(&ctx, &frame);
             }
@@ -1950,7 +2202,48 @@ fn main() -> eframe::Result {
                 confirm_safety: false,
                 confirm_global: false,
                 acknowledge_incomplete: false,
+                show_structure: false,
+                structure_fields: StructureFields::default(),
             }))
         }),
     )
+}
+
+/// A drop-down of sections or locations (and none); the designation picked, if one was.
+fn structure_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    current: &str,
+    rows: &[ecad_editor::session::StructureRow],
+) -> Option<String> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        egui::ComboBox::from_id_salt(id).selected_text(if current.is_empty() { "(none)" } else { current }).show_ui(
+            ui,
+            |ui| {
+                if ui.selectable_label(current.is_empty(), "(none)").clicked() && !current.is_empty() {
+                    chosen = Some(String::new());
+                }
+                for r in rows {
+                    let text = format!("{}{}", "  ".repeat(r.depth), r.designation);
+                    if ui.selectable_label(r.designation == current, text).clicked() && r.designation != current {
+                        chosen = Some(r.designation.clone());
+                    }
+                }
+            },
+        );
+    });
+    chosen
+}
+
+/// `=CONV` for `=CONV.DRV`, empty at the top.
+fn parent_of(designation: &str) -> String {
+    match designation.rfind('.') {
+        Some(i) => designation[..i].to_owned(),
+        None => String::new(),
+    }
 }

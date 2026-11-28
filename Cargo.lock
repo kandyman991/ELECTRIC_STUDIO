@@ -1269,6 +1269,7 @@ dependencies = [
  "ecad-view",
  "eframe",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]

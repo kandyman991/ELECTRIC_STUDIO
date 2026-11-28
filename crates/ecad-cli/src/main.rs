@@ -51,6 +51,12 @@ usage:
       with `ecad apply`.
   ecad run <project-dir> <operation> [name=value...] [--apply] [--json]
       Run any operation of the engineering registry (`ecad operations` lists them).
+  ecad structure <project-dir> [--json]
+      List the machine structure (M8): sections (=) and locations (+) with their devices,
+      the designation convention, and every device's full designation. Structure edits are
+      registry operations (add_section, assign_device, rename_section, ...); one that
+      relabels installed devices is never applied by --apply: prepare it, have it approved
+      in the app, then `ecad apply`.
 
   Engineering interface (AI0). Command-line use falls into three classes (D42):
   - read-only: check, export, report, numbering, renumber previews, operations, proposals,
@@ -191,6 +197,9 @@ fn automate(dir: &str, op: &str, v: serde_json::Value, a: &Args, args: &[String]
                 println!("{done} {}", names.join(", "));
             }
         }
+        for item in &done.impact.relabelled {
+            println!("relabels {} → {}", item.before, item.after);
+        }
         println!("{}", done.impact.summary());
         match &done.record {
             Some(r) => println!("applied; change record {}", r.id),
@@ -220,6 +229,41 @@ fn op_args(op: &str, kv: &[&str]) -> Result<serde_json::Value, String> {
         map.insert(k.to_owned(), value);
     }
     Ok(serde_json::Value::Object(map))
+}
+
+/// `ecad structure`: the trees, the convention and every device's designation (read-only).
+fn structure(dir: &str, json: bool) -> Result<ExitCode, String> {
+    let p = ecad_project::load(Path::new(dir)).map_err(|e| e.to_string())?;
+    let mut tree = ecad_editor::registry::query(&p, "list_structure", &serde_json::json!({}))?;
+    let mut devices: Vec<(String, String)> =
+        p.devices.values().map(|d| (d.tag.clone(), p.full_designation(d.id))).collect();
+    devices.sort();
+    if json {
+        tree["designations"] = serde_json::json!(
+            devices.iter().map(|(t, d)| serde_json::json!({ "tag": t, "designation": d })).collect::<Vec<_>>()
+        );
+        println!("{tree}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (heading, key) in [("sections", "sections"), ("locations", "locations")] {
+        println!("{heading}:");
+        for row in tree[key].as_array().into_iter().flatten() {
+            let depth = row["depth"].as_u64().unwrap_or(0) as usize;
+            let mut line = format!("  {}{}", "  ".repeat(depth), row["designation"].as_str().unwrap_or_default());
+            if row["safety_related"].as_bool() == Some(true) {
+                line.push_str(" [safety-related]");
+            }
+            if let Some(d) = row["description"].as_str().filter(|d| !d.is_empty()) {
+                line.push_str(&format!("  {d}"));
+            }
+            println!("{line}");
+        }
+    }
+    println!("devices:");
+    for (tag, designation) in devices {
+        println!("  {tag}  {designation}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn operations(json: bool) -> Result<ExitCode, String> {
@@ -571,6 +615,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&["--json"])?;
             operations(a.json)
         }
+        ["structure", dir] => {
+            flags(&["--json"])?;
+            structure(dir, a.json)
+        }
         ["prepare", dir, op, kv @ ..] => {
             flags(&["--title", "--rationale", "--json"])?;
             let v = op_args(op, kv)?;
@@ -713,6 +761,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 "reclaim",
                 "renumber",
                 "run",
+                "structure",
                 "operations",
                 "prepare",
                 "proposals",

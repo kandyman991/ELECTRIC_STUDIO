@@ -221,6 +221,17 @@ pub enum UiEvent {
     SetSafetyRelated {
         related: bool,
     },
+    /// A machine structure edit (M8), named as the registry names it (`add_section`,
+    /// `rename_section`, `assign_device`, …) with its arguments. One that relabels devices, a
+    /// proposal from tags and one that takes something out of safety are previewed first.
+    Structure {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Apply the structure edit being previewed, as one undo step.
+    ConfirmStructureChange,
+    CancelStructureChange,
     /// Apply the renumbering being previewed, as one undo step.
     ConfirmRenumbering,
     CancelRenumbering,
@@ -402,6 +413,13 @@ pub enum SelectionInfo {
         location: String,
         /// Marked safety-related (D19).
         safety_related: bool,
+        /// Safety-related because its section is (M8).
+        section_safety_related: bool,
+        /// Its full designation (`=CONV.DRV+CAB.P-K1`).
+        designation: String,
+        /// Its section's and location's designations, empty for none (M8).
+        section: String,
+        installed_at: String,
     },
     Wire {
         number: Option<String>,
@@ -422,8 +440,9 @@ pub enum SelectionInfo {
         /// on a plate.
         length: Option<String>,
     },
-    /// A location box: its label and the devices drawn inside it.
-    Box { label: String, devices: Vec<String> },
+    /// A location box: its label, the location it shows (empty if none, M8), and the devices
+    /// drawn inside it.
+    Box { id: String, label: String, location: String, devices: Vec<String> },
     /// A rail, duct or device footprint on a layout page.
     PanelItem {
         /// `rail`, `duct` or `device`.
@@ -568,6 +587,10 @@ pub struct Frame {
     pub prompt: Option<String>,
     /// A renumbering previewed and waiting to be confirmed or cancelled.
     pub renumbering: Option<RenumberingInfo>,
+    /// Sections, locations and the convention (M8).
+    pub structure: structure::StructureInfo,
+    /// A structure edit previewed and waiting to be confirmed or cancelled.
+    pub structure_change: Option<structure::StructureChangeInfo>,
     /// Proposals in the folder (AI0).
     pub proposals: Vec<review::ProposalRow>,
     /// The proposal open in the review panel.
@@ -639,10 +662,13 @@ pub struct Session {
     reconcile: Option<review::Reconcile>,
     task: Option<review::Running>,
     release: Option<ecad_rules::release::Release>,
+    structure_change: Option<structure::Pending>,
 }
 
 mod review;
+mod structure;
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
+pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
 fn first_page_editor(project: Project) -> Result<Editor, String> {
     let page = *project.pages.keys().next().ok_or("the project has no pages")?;
@@ -720,6 +746,7 @@ impl Session {
             reconcile: None,
             task: None,
             release: None,
+            structure_change: None,
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -1028,6 +1055,12 @@ impl Session {
                 }
             }
             UiEvent::CancelRenumbering => self.renumbering = None,
+            UiEvent::Structure { op, args } => {
+                let args = if args.is_null() { serde_json::json!({}) } else { args };
+                self.structure_edit(&op, &args);
+            }
+            UiEvent::ConfirmStructureChange => self.confirm_structure_change(),
+            UiEvent::CancelStructureChange => self.structure_change = None,
             UiEvent::SheetGrid { columns, first_column, rows } => {
                 let r = self.editor.set_sheet_grid(columns, first_column, rows);
                 self.report(r);
@@ -1486,6 +1519,10 @@ impl Session {
                 };
                 Some(SelectionInfo::Device {
                     safety_related: project.safety_related.contains(&d.id),
+                    section_safety_related: d.section.is_some_and(|s| project.section_safety_related(s)),
+                    designation: project.full_designation(d.id),
+                    section: d.section.map(|s| project.section_designation(s)).unwrap_or_default(),
+                    installed_at: d.location.map(|l| project.location_designation(l)).unwrap_or_default(),
                     tag: d.tag.clone(),
                     description: d.description.clone(),
                     symbol: f.symbol.0.clone(),
@@ -1554,7 +1591,12 @@ impl Session {
                     .collect();
                 devices.sort();
                 devices.dedup();
-                Some(SelectionInfo::Box { label: b.label.clone(), devices })
+                Some(SelectionInfo::Box {
+                    id: b.id.0.to_string(),
+                    label: project.box_label(b),
+                    location: b.location.map(|l| project.location_designation(l)).unwrap_or_default(),
+                    devices,
+                })
             }
             Selected::Connection(c) => {
                 let c = project.connection(c).ok()?;
@@ -1738,6 +1780,8 @@ impl Session {
             reconcile: self.reconcile_info(),
             task: self.task_info(),
             release: self.release.clone(),
+            structure: self.structure_info(),
+            structure_change: self.structure_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {

@@ -380,6 +380,11 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
     CORE.iter().chain(structure::DEFS)
 }
 
+/// A machine structure entry (M8): the structure panel's and the inspector's operations.
+pub fn structure_operation(name: &str) -> bool {
+    structure::DEFS.iter().any(|d| d.name == name)
+}
+
 pub fn find(name: &str) -> Option<&'static Def> {
     defs().find(|d| d.name == name)
 }

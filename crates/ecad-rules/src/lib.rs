@@ -250,10 +250,13 @@ fn structure(out: &mut Out) {
     for d in devices {
         let Some(first) = p.functions_of(d.id).min_by_key(|f| f.id) else { continue };
         let first = first.id;
-        if !p.structure.sections.is_empty() && d.section.is_none() {
+        // A tag that writes its structure as text (`=M2-K1`) says where it belongs: a
+        // proposal from tags assigns it; it isn't reported as unassigned.
+        let textual = d.tag.starts_with(['=', '+']);
+        if !p.structure.sections.is_empty() && d.section.is_none() && !textual {
             out.at_function("unassigned-device", first, format!("{} is in no section", d.tag));
         }
-        if !p.structure.locations.is_empty() && d.location.is_none() {
+        if !p.structure.locations.is_empty() && d.location.is_none() && !textual {
             out.at_function("unassigned-device", first, format!("{} has no location", d.tag));
         }
         if (d.section.is_some() && d.tag.contains('=')) || (d.location.is_some() && d.tag.contains('+')) {

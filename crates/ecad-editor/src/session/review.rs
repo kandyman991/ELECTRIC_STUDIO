@@ -97,7 +97,13 @@ pub(super) struct Reconcile {
 
 fn affected(i: &Impact) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    for (kind, items) in [("device", &i.devices), ("terminal", &i.terminals), ("wire", &i.wires)] {
+    for (kind, items) in [
+        ("section or location", &i.structure),
+        ("designation", &i.relabelled),
+        ("device", &i.devices),
+        ("terminal", &i.terminals),
+        ("wire", &i.wires),
+    ] {
         for it in items {
             out.push((
                 format!("{kind} {} ({})", if it.before.is_empty() { &it.after } else { &it.before }, it.change),
@@ -289,7 +295,8 @@ impl Session {
             safety_direct: direct,
             safety_indirect: indirect,
             needs_safety_confirmation: safety,
-            needs_global_confirmation: cs.scope.global(),
+            // A global operation, or a relabelling of installed devices (D3, M8).
+            needs_global_confirmation: cs.scope.global() || impact.as_ref().is_ok_and(|i| i.relabelling()),
             cli: matches!(cs.actor, Actor::Cli { .. }),
         };
         self.review = Some(Review { info, change_set: cs, impact: impact.ok() });
