@@ -74,9 +74,11 @@ At `main` (06b34fb, after M6) the workspace is about 22 000 lines of Rust in ten
 1. **Connectivity lives in the drawing.** `ConnectionRef` names a function and a symbol
    point, so a wire can't exist until both ends are drawn. That blocks steps 3 and 4.
 2. **Location is graphical.** A location box's label decides where devices are. That breaks
-   "the model is the source of truth" (AGENTS.md rule 1).
+   "the model is the source of truth" (AGENTS.md rule 1). *(Addressed in M8: locations are
+   model entities, devices refer to them, boxes show them by id and a check compares the two.)*
 3. **Structure is in tag text.** `=A1+B2-K1` is a string, so nothing can be grouped, filtered
-   or validated by section or location.
+   or validated by section or location. *(Addressed in M8: sections and assignments by id;
+   tags with prefixes keep working as text and can be turned into structure by a proposal.)*
 4. **PLC channel data is stringly typed** (`Function.properties`).
 5. **Terminal identity is implicit.** A strip terminal is a function whose number is the
    designation of its first point; its two sides are the symbol's points `1` and `2`.

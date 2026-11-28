@@ -17,7 +17,7 @@ potentials, cross-references, terminals, PLC channels, cables, parts, checks and
 
 | Step | Needs | Today | Gap | Closed by |
 | --- | --- | --- | --- | --- |
-| 1. Machine architecture | Sections (=) and locations (+) as model entities; devices assigned to them | Structure only as text in tags; locations only as box labels on pages | No structure model at all | M8 |
+| 1. Machine architecture | Sections (=) and locations (+) as model entities; devices assigned to them | M8: sections and locations with identities, device assignments, computed full designations with a convention, section safety marking, linked location boxes, proposals from tag prefixes, `structure.json` | Device tags are unique project-wide, not per section; requirements (M11) and modules (M16) | M8 (in review), M11, M16 |
 | 2. Equipment requirements | Maker-independent requirements per section, with parameters | Nothing | Whole layer missing | M11 |
 | 3. Product selection | Shared library; generic, commercial and custom products; design generic and select later; selection against requirements; provenance and revisions | Per-project catalogue; shared library and import in draft #32, without revisions or matching | Library not merged; no revisions, numeric data, terminal patterns or symbol mapping; no matching | M9, M11 |
 | 4. Electrical system | Devices, persistent terminals, logical nodes and wires without drawings; circuit templates | Wires exist only between drawn symbols; terminals implicit; junctions and potentials are devices; no templates | Connectivity bound to drawings; no terminal or node entities; no template library | M7, M10, M12 |

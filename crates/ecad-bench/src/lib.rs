@@ -100,7 +100,8 @@ pub fn project(name: &str, size: Size, underlay: Option<&Path>) -> Result<Projec
 }
 
 /// The conveyor `copies` times over, as one project: a line of identical machines. Copy `k`
-/// (from 1) gets new ids, tags prefixed `=M<k+1>`, its pages numbered `<k+1>.<page>`, its wire
+/// (from 1) gets new ids, tags prefixed `=M<k+1>` (no section or location of its own: the
+/// copies are schematic-first, the first machine has the conveyor's structure), its pages numbered `<k+1>.<page>`, its wire
 /// numbers prefixed, its PLC addresses moved up by two bytes per copy and its PLC symbols
 /// suffixed. Built through commands, so it is as valid as the conveyor.
 pub fn synthetic(copies: usize) -> Result<Project> {
@@ -148,6 +149,9 @@ fn copy_commands(base: &Project, k: usize) -> Result<Vec<Command>> {
         let mut d = d.clone();
         d.id = device_id(d.id);
         d.tag = format!("{machine}{}", d.tag);
+        // The copies are schematic-first: their machine is in their tags, as text, and they
+        // are in no section or location (M8).
+        (d.section, d.location) = (None, None);
         out.push(Command::AddDevice(d));
     }
     // Each machine's potentials keep their names in a scope of their own (D33): one line of
@@ -199,6 +203,7 @@ fn copy_commands(base: &Project, k: usize) -> Result<Vec<Command>> {
         let mut b = b.clone();
         b.id = BoxId(remap(k, b.id.0));
         b.page = page_id(b.page);
+        b.location = None;
         out.push(Command::AddBox(b));
     }
     for (page, panel) in &base.panels {

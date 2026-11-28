@@ -75,6 +75,11 @@ Queries:
 | `report` | A report as CSV |
 | `list_symbols` | Symbols that can be placed, with their points |
 | `numbering` | Numbering policies, capacities, reserved and retired identifiers |
+| `list_structure` | Sections (=) and locations (+) as trees, with designations, safety marking, devices and boxes; the designation convention; devices in neither (M8) |
+
+`list_devices` and `device_details` give each device's full designation
+(`=CONV.DRV+CAB.P-K1`), section, location and safety classification (marked, or through its
+section); a device can also be named by its full designation.
 
 Proposals. Each `prepare_<operation>` tool prepares a change set of one operation; it also
 takes an optional `title` and `rationale`. The operations are:
@@ -84,7 +89,16 @@ takes an optional `title` and `rationale`. The operations are:
   `set_plc_channel` and `add_page`;
 - `reserve`, `unreserve`, `retire` and `reclaim`;
 - `mark_safety_related`. An assistant can mark a device safety-related, but only a person can
-  unmark one.
+  unmark one;
+- machine structure (M8): `add_section`, `edit_section`, `rename_section`, `move_section`,
+  `remove_section`, `mark_section_safety`, `add_location`, `edit_location`,
+  `rename_location`, `move_location`, `remove_location`, `assign_device`,
+  `link_location_box`, `set_designation_convention` and `propose_structure`. Renaming and
+  moving a section or location and changing the convention are global; any change to a
+  device's printed designation is listed as a relabelling in the preview and needs the same
+  separate authorisation in the app. An assistant can't take anything out of safety through
+  the structure: moving a device out of a safety-related section, moving or unmarking such a
+  section, or removing a device that is safety-related through it, is refused.
 
 | Tool | What it does |
 |---|---|
@@ -96,6 +110,7 @@ takes an optional `title` and `rationale`. The operations are:
 A preview lists:
 
 - the affected devices, terminals and wires, with their old and new identifiers;
+- sections and locations changed, and devices relabelled (old and new full designation);
 - the pages and other changes;
 - the check result before and after;
 - the direct and indirect safety impact.

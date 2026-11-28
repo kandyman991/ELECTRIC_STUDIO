@@ -9,6 +9,13 @@ terminal strip, and a cabinet layout. It is built in code with today's commands,
 
 Everything in it is fictitious: the maker is `Example`, part numbers start with `EX-`.
 
+Since M8 its machine structure comes first: the sections and locations of docs/ROADMAP.md
+(`conveyor::SECTIONS`, `LOCATIONS`), every device assigned as it is made (`ASSIGNMENTS`), the
+location boxes showing their locations, and `=SAF` marked safety-related. The reports print full
+designations (`=CONV.DRV+CAB.P-K1`); the drawings are as before. `conveyor::schematic_first()`
+is the same project with the designations written into the tags and no structure, for the
+proposal from tags (`tests/acceptance/tests/structure.rs`).
+
 ## What the tests prove (`tests/acceptance/tests/conveyor.rs`)
 
 - The checks find no errors and no warnings.
