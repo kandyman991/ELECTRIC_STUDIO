@@ -440,8 +440,13 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
             placer.add_edge(side[0], side[1]);
         }
     }
-    for b in project.boxes_on(page).filter(|b| !b.label.is_empty()) {
-        for t in placer.choose(box_label_candidates(b.min, b.max, &b.label), None) {
+    for b in project.boxes_on(page) {
+        // A linked box is labelled with its location's designation (M8).
+        let label = project.box_label(b);
+        if label.is_empty() {
+            continue;
+        }
+        for t in placer.choose(box_label_candidates(b.min, b.max, &label), None) {
             d.add(&Space::Model, on(LAYER_BOXES), EntityKind::Text(t)).map_err(err)?;
         }
     }

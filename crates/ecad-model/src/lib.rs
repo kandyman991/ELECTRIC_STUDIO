@@ -26,6 +26,7 @@ pub mod renumber;
 mod replace;
 pub mod sample;
 pub mod sheet;
+pub mod structure;
 pub mod symbol;
 pub mod underlay;
 
@@ -537,6 +538,7 @@ mod tests {
             min: Point::new(-104.0, -64.0),
             max: Point::new(-76.0, -40.0),
             label: " -XCPR1 ".into(),
+            location: None,
         };
         p.apply(Command::AddBox(inner.clone())).unwrap();
         assert_eq!(p.box_labels(motor), ["EXT", "-XCPR1"]);
@@ -551,6 +553,7 @@ mod tests {
             min: Point::ZERO,
             max: Point::new(8.0, 8.0),
             label: String::new(),
+            location: None,
         };
         p.apply(Command::AddBox(b)).unwrap();
         assert_eq!(p.apply(Command::RemovePage(nine)).unwrap_err(), ModelError::PageNotEmpty("9".into()));

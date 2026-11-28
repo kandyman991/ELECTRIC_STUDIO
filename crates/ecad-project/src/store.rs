@@ -155,6 +155,10 @@ fn names_in(dir: &Path) -> Result<Vec<String>> {
 /// format 1's `parts.json` (now `products.json`).
 pub const RETIRED: [&str; 1] = ["parts.json"];
 
+/// Project files written only when there is something in them: a save without it deletes the
+/// file (`structure.json` once the last section and location are gone, M8).
+pub const OPTIONAL: [&str; 1] = ["structure.json"];
+
 pub fn project_files(dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for sub in std::iter::once("").chain(SUBDIRS) {
@@ -213,7 +217,10 @@ fn validate_replace(dir: &Path, name: &str) -> Result<()> {
 
 fn validate_delete(dir: &Path, name: &str) -> Result<()> {
     validate_replace(dir, name)?;
-    if RETIRED.contains(&name) || SUBDIRS.iter().any(|sub| name.starts_with(&format!("{sub}/"))) {
+    if RETIRED.contains(&name)
+        || OPTIONAL.contains(&name)
+        || SUBDIRS.iter().any(|sub| name.starts_with(&format!("{sub}/")))
+    {
         Ok(())
     } else {
         Err(ProjectError::Canonical { path: dir.join(name), reason: "unmanaged journal deletion".into() })
@@ -227,7 +234,9 @@ pub(crate) fn commit(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
     let delete: Vec<String> = project_files(dir)?
         .into_iter()
         .filter(|n| {
-            (SUBDIRS.iter().any(|s| n.starts_with(&format!("{s}/"))) || RETIRED.contains(&n.as_str()))
+            (SUBDIRS.iter().any(|s| n.starts_with(&format!("{s}/")))
+                || RETIRED.contains(&n.as_str())
+                || OPTIONAL.contains(&n.as_str()))
                 && !keep.contains(n.as_str())
         })
         .collect();

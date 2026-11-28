@@ -18,6 +18,7 @@ use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
 mod records;
+mod structure;
 
 /// What an entry does, for authority (who may apply it) and for clients' hints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -90,8 +91,8 @@ pub struct Def {
 
 const IDENTIFIERS: &str = "Identifiers separated by spaces: tag:-K10, tag:-K10..-K19, cable:-W9, wire:W5, terminal:-X3:7..9, address:I1.0..I1.3, core:-W1:3, page:3a";
 
-/// The registry.
-pub const DEFS: &[Def] = &[
+/// The registry's own entries; [`defs`] lists them all, structure's (M8) included.
+const CORE: &[Def] = &[
     // Queries.
     Def {
         name: "project_overview",
@@ -374,8 +375,13 @@ pub const DEFS: &[Def] = &[
     },
 ];
 
+/// Every query and operation.
+pub fn defs() -> impl Iterator<Item = &'static Def> {
+    CORE.iter().chain(structure::DEFS)
+}
+
 pub fn find(name: &str) -> Option<&'static Def> {
-    DEFS.iter().find(|d| d.name == name)
+    defs().find(|d| d.name == name)
 }
 
 /// The JSON schema of an entry's arguments (MCP's `inputSchema`).
@@ -435,6 +441,17 @@ fn req<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 fn num(args: &Value, key: &str) -> Result<f64, String> {
     args.get(key).and_then(Value::as_f64).ok_or_else(|| format!("`{key}` must be a number"))
 }
+/// An optional whole, non-negative number (a sort key).
+fn num_opt(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < 1e15)
+            .map(|n| Some(n as u64))
+            .ok_or_else(|| format!("`{key}` must be a whole number, 0 or more")),
+    }
+}
 
 /// Run a query.
 pub fn query(p: &Project, name: &str, args: &Value) -> Result<Value, String> {
@@ -457,6 +474,7 @@ pub fn query(p: &Project, name: &str, args: &Value) -> Result<Value, String> {
         }
         "list_symbols" => Ok(queries::list_symbols(p, s(args, "search"))),
         "numbering" => Ok(queries::numbering(p)),
+        "list_structure" => Ok(structure::list(p)),
         other => Err(format!("unknown query `{other}`")),
     }
 }
@@ -483,6 +501,15 @@ pub fn lower(p: &Project, name: &str, args: &Value) -> Result<Lowered, String> {
         let mut scratch = p.clone();
         scratch.apply(command.clone()).map_err(|e| e.to_string())?;
         return Ok(Lowered { label: def.title.to_owned(), commands: vec![command], result: json!({}) });
+    }
+    if structure::DEFS.iter().any(|d| d.name == name) {
+        let (command, result) = structure::command(p, name, args)?;
+        let mut scratch = p.clone();
+        scratch.apply(command.clone()).map_err(|e| e.to_string())?;
+        if scratch == *p {
+            return Err(format!("{}: nothing to change", def.title));
+        }
+        return Ok(Lowered { label: def.title.to_owned(), commands: vec![command], result });
     }
     let page = p.pages_in_order().first().map(|pg| pg.id).ok_or("the project has no pages")?;
     let mut e = Editor::new(p.clone(), page).map_err(|e| e.to_string())?;
@@ -658,7 +685,9 @@ mod queries {
             "wires": p.connections.len(),
             "errors": errors,
             "warnings": checks.len() - errors,
-            "safety_related": p.safety_related.iter().filter_map(|d| p.device(*d).ok().map(|d| d.tag.clone())).collect::<Vec<_>>(),
+            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| d.tag.clone())).collect::<Vec<_>>(),
+            "sections": p.structure.sections.len(),
+            "locations": p.structure.locations.len(),
         })
     }
 
@@ -703,7 +732,9 @@ mod queries {
                     .map(|f| json!({ "symbol": f.symbol.0, "page": page_name(p, f.page), "x": f.position.x, "y": f.position.y }))
                     .collect();
                 let parts: Vec<Value> = d.parts.iter().map(|r| part_json(p, r)).collect();
-                json!({ "id": d.id.0.to_string(), "tag": d.tag, "description": d.description, "parts": parts, "drawings": drawings, "safety_related": p.safety_related.contains(&d.id) })
+                let mut v = json!({ "id": d.id.0.to_string(), "tag": d.tag, "description": d.description, "parts": parts, "drawings": drawings });
+                structure_fields(p, d, &mut v);
+                v
             })
             .collect();
         let nodes: Vec<Value> = p
@@ -774,19 +805,26 @@ mod queries {
             })
             .collect();
         let parts: Vec<Value> = d.parts.iter().map(|r| part_json(p, r)).collect();
-        Ok(
-            json!({ "id": d.id.0.to_string(), "tag": d.tag, "description": d.description, "parts": parts, "drawings": drawings, "safety_related": p.safety_related.contains(&id) }),
-        )
+        let mut v = json!({ "id": d.id.0.to_string(), "tag": d.tag, "description": d.description, "parts": parts, "drawings": drawings });
+        structure_fields(p, d, &mut v);
+        Ok(v)
+    }
+
+    /// A device's full designation, section, location and safety classification (M8).
+    fn structure_fields(p: &Project, d: &ecad_model::Device, v: &mut Value) {
+        v["designation"] = json!(p.full_designation(d.id));
+        v["section"] = json!(d.section.map(|s| p.section_designation(s)));
+        v["location"] = json!(d.location.map(|l| p.location_designation(l)));
+        v["safety_related"] = json!(p.is_safety_related(d.id));
+        v["marked_safety_related"] = json!(p.safety_related.contains(&d.id));
     }
 
     pub fn list_wires(p: &Project, device: Option<&str>) -> Result<Value, String> {
-        if let Some(tag) = device {
-            find_device(p, tag)?;
-        }
+        let device = device.map(|tag| find_device(p, tag).map(|d| p.full_designation(d))).transpose()?;
         let rows = ecad_reports::wire_list(p).map_err(|e| e.to_string())?;
         let wires: Vec<Value> = rows
             .iter()
-            .filter(|r| device.is_none_or(|t| r.from_tag == t || r.to_tag == t))
+            .filter(|r| device.as_deref().is_none_or(|t| r.from_tag == t || r.to_tag == t))
             .map(|r| {
                 json!({
                     "wire": r.wire,

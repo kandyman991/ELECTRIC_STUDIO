@@ -53,6 +53,21 @@ fn operations(command: &Command, target: &Project, out: &mut Vec<Value>) {
             let related = if *related { "yes" } else { "no" };
             json!({ "op": "mark_safety_related", "args": { "tag": tag, "related": related } })
         }
+        // M8: the machine structure, by designation, with the fixture's ids.
+        Command::AddSection(section) => json!({ "op": "add_section", "args": {
+            "id": section.id.0.to_string(),
+            "designation": target.section_designation(section.id),
+            "description": section.description,
+            "safety_related": if section.safety_related { "yes" } else { "no" },
+            "order": section.order,
+        } }),
+        Command::AddLocation(location) => json!({ "op": "add_location", "args": {
+            "id": location.id.0.to_string(),
+            "designation": target.location_designation(location.id),
+            "description": location.description,
+            "kind": location.kind.label(),
+            "order": location.order,
+        } }),
         Command::Batch(commands) => {
             for step in commands {
                 operations(step, target, out);

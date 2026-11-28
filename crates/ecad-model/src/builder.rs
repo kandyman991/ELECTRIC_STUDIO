@@ -13,6 +13,8 @@ pub(crate) struct Builder {
     pub(crate) page: PageId,
     pub(crate) next: u128,
     pub(crate) trace: Option<Vec<Command>>,
+    /// Where each new device goes, by tag (the machine-centric conveyor, M8).
+    pub(crate) assign: BTreeMap<String, (Option<SectionId>, Option<LocationId>)>,
 }
 
 pub(crate) type F = FunctionId;
@@ -52,7 +54,8 @@ impl Builder {
             return Ok(d.id);
         }
         let id = DeviceId::from_u128(self.id());
-        self.apply(Command::AddDevice(Device::new(id, tag, "")))?;
+        let (section, location) = self.assign.get(tag).copied().unwrap_or_default();
+        self.apply(Command::AddDevice(Device { section, location, ..Device::new(id, tag, "") }))?;
         Ok(id)
     }
 
@@ -276,8 +279,16 @@ impl Builder {
     pub(crate) fn boxed(&mut self, label: &str, min: (f64, f64), max: (f64, f64)) -> Result<()> {
         let id = BoxId::from_u128(self.id());
         let page = self.page;
-        let b =
-            LocationBox { id, page, min: Point::new(min.0, min.1), max: Point::new(max.0, max.1), label: label.into() };
+        // A box labelled with a location of the structure shows it (M8).
+        let location = if label.starts_with('+') { self.p.location_by_designation(label) } else { None };
+        let b = LocationBox {
+            id,
+            page,
+            min: Point::new(min.0, min.1),
+            max: Point::new(max.0, max.1),
+            label: label.into(),
+            location,
+        };
         self.apply(Command::AddBox(b)).map(drop)
     }
 

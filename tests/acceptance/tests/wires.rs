@@ -99,7 +99,7 @@ fn a_wire_need_not_be_drawn() {
     let row = rows.iter().find(|r| r.wire == "W200").unwrap();
     assert_eq!(
         (row.from_tag.as_str(), row.from_point.as_str(), row.to_tag.as_str(), row.route.as_str()),
-        ("-H1", "X2", "M", "not drawn")
+        ("=CONV.OP+CAB.D-H1", "X2", "M", "not drawn")
     );
     let checks = ecad_rules::check(&p);
     assert!(checks.iter().any(|c| c.rule == "wire-not-drawn" && c.message.contains("W200")), "{checks:#?}");

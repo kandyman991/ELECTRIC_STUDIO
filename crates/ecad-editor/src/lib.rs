@@ -906,7 +906,14 @@ impl Editor {
         if let Some(start) = self.box_start.take() {
             let end = snap(p, self.grid);
             let id = ecad_model::BoxId::new();
-            let b = ecad_model::LocationBox { id, page: self.page, min: start, max: end, label: String::new() };
+            let b = ecad_model::LocationBox {
+                id,
+                page: self.page,
+                min: start,
+                max: end,
+                label: String::new(),
+                location: None,
+            };
             match self.execute("Draw box", Command::AddBox(b)) {
                 Ok(()) => {
                     self.selection = Some(Selected::Box(id));

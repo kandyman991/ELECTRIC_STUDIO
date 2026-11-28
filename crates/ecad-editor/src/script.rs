@@ -27,7 +27,12 @@ pub fn find_page(project: &Project, page: &str) -> Result<PageId, String> {
 
 /// A device by its tag.
 pub fn find_device(project: &Project, tag: &str) -> Result<DeviceId, String> {
-    project.device_by_tag(tag).map(|d| d.id).ok_or_else(|| format!("no device `{tag}`"))
+    // By tag (`-K1`), or by full designation (`=CONV.DRV+CAB.P-K1`, M8).
+    project
+        .device_by_tag(tag)
+        .map(|d| d.id)
+        .or_else(|| project.devices.keys().copied().find(|d| project.full_designation(*d) == tag))
+        .ok_or_else(|| format!("no device `{tag}`"))
 }
 
 /// A connection point written `TAG:POINT` as drawn (`-K1:A1`, `-X1:3`, `-Q1:2`): the point is

@@ -460,6 +460,7 @@ pub fn with_power() -> Result<Project> {
         min: Point::new(-112.0, -68.0),
         max: Point::new(-72.0, -38.0),
         label: "EXT".into(),
+        location: None,
     }))?;
     // Number every wire as the reference project does: one number per potential, named
     // potentials by their name, the others by page (101, 401…).

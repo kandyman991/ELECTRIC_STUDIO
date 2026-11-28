@@ -223,7 +223,7 @@ fn op_args(op: &str, kv: &[&str]) -> Result<serde_json::Value, String> {
 }
 
 fn operations(json: bool) -> Result<ExitCode, String> {
-    let defs = ecad_editor::registry::DEFS;
+    let defs: Vec<&ecad_editor::registry::Def> = ecad_editor::registry::defs().collect();
     if json {
         let list: Vec<serde_json::Value> = defs
             .iter()

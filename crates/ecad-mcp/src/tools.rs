@@ -30,7 +30,7 @@ fn with_proposal_fields(mut schema: Value) -> Value {
 /// The tool list.
 pub fn list() -> Vec<Value> {
     let mut tools = Vec::new();
-    for d in registry::DEFS.iter().filter(|d| d.mcp) {
+    for d in registry::defs().filter(|d| d.mcp) {
         if d.class == Class::Query {
             tools.push(json!({
                 "name": d.name, "title": d.title, "description": d.description,
@@ -46,7 +46,7 @@ pub fn list() -> Vec<Value> {
             }));
         }
     }
-    let ops: Vec<&str> = registry::DEFS.iter().filter(|d| d.mcp && d.class != Class::Query).map(|d| d.name).collect();
+    let ops: Vec<&str> = registry::defs().filter(|d| d.mcp && d.class != Class::Query).map(|d| d.name).collect();
     tools.push(json!({
         "name": "prepare_change",
         "title": "Prepare a change set",
