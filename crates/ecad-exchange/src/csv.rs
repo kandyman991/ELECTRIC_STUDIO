@@ -44,9 +44,8 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<(String, Vec<String>), Cs
         if body.len() % 2 == 1 {
             notes.push("UTF-16 text with an odd last byte: the byte was dropped".to_owned());
         }
-        let units = body
-            .chunks_exact(2)
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) });
+        let units =
+            body.as_chunks::<2>().0.iter().map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) });
         let mut replaced = 0usize;
         let text: String = char::decode_utf16(units)
             .map(|r| {
