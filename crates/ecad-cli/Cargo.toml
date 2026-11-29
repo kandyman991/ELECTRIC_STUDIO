@@ -10,6 +10,13 @@ publish.workspace = true
 name = "ecad"
 path = "src/main.rs"
 
+# The contained workbook worker on its own (F04): only the parser, no drawing or UI code, so
+# the fewest system libraries load in the sandbox. The programs start it from beside
+# themselves.
+[[bin]]
+name = "ecad-table-worker"
+path = "src/table_worker.rs"
+
 [dependencies]
 ecad-model = { workspace = true }
 ecad-view = { workspace = true }

@@ -14,6 +14,11 @@ jobs:
       - run: cargo clippy -p ecad-isolation --all-targets --no-deps --locked -- -D warnings
       - run: cargo test -p ecad-isolation -p ecad-exchange --locked
       - run: cargo test -p ecad-cli --test worker_modes --locked -- --nocapture
+      - shell: pwsh
+        run: |
+          $d = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*Hostx64\x64*" } | Select-Object -First 1
+          & $d.FullName /dependents target\debug\ecad.exe
+          & $d.FullName /dependents target\debug\ecad-table-worker.exe
       - run: cargo test -p ecad-cli --test worker --locked -- --nocapture --test-threads=1
       - run: cargo test -p ecad-cli --test worker_leaks --locked -- --nocapture
       - run: whoami /groups /priv
