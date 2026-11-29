@@ -20,7 +20,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
     SetHandleInformation, WAIT_OBJECT_0,
@@ -52,10 +52,15 @@ use windows_sys::Win32::System::Threading::{
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
-    PROCESS_CREATION_CHILD_PROCESS_RESTRICTED, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
 };
+
+/// `PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT` and
+/// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` (winbase.h; in windows-sys's
+/// WindowsProgramming module, not otherwise needed).
+const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
+const CHILD_PROCESS_RESTRICTED: u32 = 1;
 
 /// The AppContainer profile the worker runs in (created once per user, no administrator
 /// rights needed, no capabilities).
@@ -519,9 +524,9 @@ fn create(
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles, std::mem::size_of_val(&handles))?;
     let jobs: [HANDLE; 1] = [job.0];
     attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs, std::mem::size_of_val(&jobs))?;
-    let child_policy: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    let child_policy: u32 = CHILD_PROCESS_RESTRICTED;
     attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy, 4)?;
-    let opt_out: u32 = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+    let opt_out: u32 = ALL_APPLICATION_PACKAGES_OPT_OUT;
     if lpac {
         attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &opt_out, 4)?;
     }
