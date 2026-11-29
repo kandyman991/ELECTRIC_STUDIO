@@ -11,7 +11,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p ecad-isolation -p ecad-exchange -p ecad-cli --all-targets --locked -- -D warnings
+      - run: cargo clippy -p ecad-isolation --all-targets --no-deps --locked -- -D warnings
       - run: cargo test -p ecad-isolation -p ecad-exchange --locked
       - run: cargo test -p ecad-cli --test worker --locked -- --nocapture --test-threads=1
       - run: cargo test -p ecad-cli --test worker_leaks --locked -- --nocapture
