@@ -488,19 +488,13 @@ impl Process {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle};
         let mut dup: HANDLE = null_mut();
+        // SAFETY: GetCurrentProcess returns this process's pseudo-handle; no arguments.
+        let me = unsafe { GetCurrentProcess() };
         // SAFETY: valid process handles (the worker's, and this process's pseudo-handle); the
         // source value is only looked up in the worker's handle table; `dup` receives a new
         // handle in this process, owned by a guard at once.
         let ok = unsafe {
-            DuplicateHandle(
-                self.process.0,
-                value as usize as HANDLE,
-                GetCurrentProcess(),
-                &mut dup,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
+            DuplicateHandle(self.process.0, value as usize as HANDLE, me, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS)
         };
         if ok == 0 {
             return false;
