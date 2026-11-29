@@ -168,7 +168,7 @@ fn f01_references_queries_reports_and_files_refuse_ambiguity() {
     damaged.devices.get_mut(&k99).unwrap().tag = "=CONV.DRV+CAB.P-K1".into();
     let reference = "=CONV.DRV+CAB.P-K1";
     let e = ecad_editor::script::find_device(&damaged, reference).unwrap_err();
-    assert!(e.contains("names 2 devices") && e.contains("by its id"), "{e}");
+    assert!(e.contains("names 2 devices") && e.contains("`id:<UUID>`"), "{e}");
     let e = registry::query(&damaged, "device_details", &json!({ "tag": reference })).unwrap_err();
     assert!(e.contains("names 2 devices"), "{e}");
     let e = registry::lower(&damaged, "edit_device", &json!({ "tag": reference, "description": "x" })).unwrap_err();
@@ -712,4 +712,137 @@ fn structure_json_is_restored_from_the_retained_commit() {
     let mut s = Session::open(dir).unwrap();
     s.handle(UiEvent::RestoreCommitted);
     assert_eq!(std::fs::read(dir.join("structure.json")).unwrap(), committed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// F01.1 / F05.1 (focused review of 477d84e): a UUID can't shadow a tag.
+
+/// Device B gets device A's UUID as its (legal, unassigned) tag.
+fn with_uuid_tag(p: &Project, a_tag: &str) -> (Project, DeviceId, DeviceId, String) {
+    let mut q = p.clone();
+    let a = q.device_by_tag(a_tag).unwrap().id;
+    let u = a.0.to_string();
+    let b = device(&mut q, &u);
+    (q, a, b, u)
+}
+
+#[test]
+fn f01_1_a_device_uuid_that_is_another_device_s_tag_is_refused_never_shadowed() {
+    for (label, p, a_tag) in [
+        ("structured", conveyor().unwrap(), "-K1"),
+        ("schematic-first", schematic_first().unwrap(), "=CONV.DRV+CAB.P-K1"),
+    ] {
+        let (q, a, b, u) = with_uuid_tag(&p, a_tag);
+        let ambiguous = |e: &str| {
+            e.contains("names 2 devices") && e.contains(&format!("id:{}", a.0)) && e.contains(&format!("id:{}", b.0))
+        };
+        // Queries, edits, change sets and endpoint references by that text: refused.
+        let e = ecad_editor::script::find_device(&q, &u).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let e = registry::query(&q, "device_details", &json!({ "tag": u })).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let e = registry::query(&q, "list_wires", &json!({ "device": u })).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let e = registry::lower(&q, "edit_device", &json!({ "tag": u, "description": "x" })).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let e = change::prepare(&q, base(), assistant(), "", "", vec![op("delete_device", json!({ "tag": u }))])
+            .unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let point = q.terminals.values().find(|t| t.device == a).unwrap().designation.clone();
+        let e = ecad_editor::script::find_point(&q, &format!("{u}:{point}")).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        let e = registry::lower(&q, "delete_wire", &json!({ "at": format!("{u}:{point}") })).unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        // The explicit canonical selector names each one, devices and points alike.
+        assert_eq!(ecad_editor::script::find_device(&q, &format!("id:{}", a.0)).unwrap(), a);
+        assert_eq!(ecad_editor::script::find_device(&q, &format!("id:{}", b.0)).unwrap(), b);
+        let by_id = ecad_editor::script::find_point(&q, &format!("id:{}:{point}", a.0)).unwrap();
+        assert_eq!(by_id, ecad_editor::script::find_point(&q, &format!("{a_tag}:{point}")).unwrap());
+        let d = registry::query(&q, "device_details", &json!({ "tag": format!("id:{}", a.0) })).unwrap();
+        assert_eq!(d["tag"], a_tag);
+        let lowered =
+            registry::lower(&q, "edit_device", &json!({ "tag": format!("id:{}", b.0), "description": "B" })).unwrap();
+        let mut edited = q.clone();
+        edited.apply(Command::Batch(lowered.commands)).unwrap();
+        assert_eq!(edited.device(b).unwrap().description, "B");
+        assert_eq!(edited.device(a).unwrap(), q.device(a).unwrap(), "{label}: A untouched");
+        let e = ecad_editor::script::find_device(&q, &format!("id:{}", SectionId::new().0)).unwrap_err();
+        assert!(e.contains("no device has that id"), "{e}");
+        // Through MCP: refused by text, answered by id; nothing stored.
+        let tmp = saved(&q);
+        let dir = tmp.path();
+        let before = files(dir);
+        let mut server = ecad_mcp::Server::open(dir).unwrap();
+        server.handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }));
+        let call = |server: &mut ecad_mcp::Server, name: &str, args: Value| {
+            server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()
+        };
+        let r = call(&mut server, "device_details", json!({ "tag": u }));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let r = call(&mut server, "prepare_edit_device", json!({ "tag": u, "description": "x" }));
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        assert!(change::proposals(dir).unwrap().is_empty());
+        let r = call(&mut server, "device_details", json!({ "tag": format!("id:{}", b.0) }));
+        assert_eq!(r["result"]["structuredContent"]["tag"], u, "{r}");
+        // Trusted automation (`ecad run … --apply`) refuses it too; the folder is unchanged.
+        let mut scoped = q.clone();
+        scoped
+            .apply(Command::SetAutomation(ecad_model::policy::Automation {
+                allowed: [ecad_model::policy::AutomationClass::Edit].into(),
+            }))
+            .unwrap();
+        let tmp2 = saved(&scoped);
+        let before2 = files(tmp2.path());
+        let e = change::automate(tmp2.path(), "edit_device", &json!({ "tag": u, "description": "x" }), true, cli())
+            .unwrap_err();
+        assert!(ambiguous(&e), "{label}: {e}");
+        assert_eq!(ecad_project::load(tmp2.path()).unwrap(), scoped);
+        let after2 = files(tmp2.path());
+        assert!(
+            before2
+                .iter()
+                .all(|(n, b)| n.starts_with("changes/") || n.starts_with(".ecad") || after2.get(n) == Some(b))
+        );
+        // Saved and reopened: the same project, the same answers; nothing renumbered.
+        drop(server);
+        assert_eq!(files(dir), before);
+        let reopened = ecad_project::load(dir).unwrap();
+        assert_eq!(reopened, q);
+        assert_eq!(reopened.device(b).unwrap().tag, u);
+        assert!(ecad_editor::script::find_device(&reopened, &u).is_err());
+        assert_eq!(ecad_editor::script::find_device(&reopened, &format!("id:{}", a.0)).unwrap(), a);
+    }
+}
+
+#[test]
+fn f01_1_references_to_one_device_by_id_and_by_text_are_not_ambiguous() {
+    let p = conveyor().unwrap();
+    let k1 = p.device_by_tag("-K1").unwrap().id;
+    for reference in [
+        "-K1".to_owned(),
+        "=CONV.DRV+CAB.P-K1".to_owned(),
+        k1.0.to_string(),
+        format!("id:{}", k1.0),
+        format!("  id:{}  ", k1.0),
+    ] {
+        assert_eq!(ecad_editor::script::find_device(&p, &reference).unwrap(), k1, "{reference}");
+    }
+    // A device whose tag is its own UUID: id and text name the same device, no ambiguity.
+    let mut q = p.clone();
+    let c = DeviceId::new();
+    q.apply(Command::AddDevice(Device::new(c, &c.0.to_string(), ""))).unwrap();
+    assert_eq!(ecad_editor::script::find_device(&q, &c.0.to_string()).unwrap(), c);
+    assert_eq!(ecad_editor::script::find_device(&q, &format!("id:{}", c.0)).unwrap(), c);
+    // In a structured project, the UUID-tagged device's full designation also names it alone.
+    let (mut r, a, b, u) = with_uuid_tag(&p, "-K1");
+    let ctrl = r.section_by_designation("=CTRL");
+    r.apply(Command::AssignDevice { device: b, section: ctrl, location: None }).unwrap();
+    assert_eq!(ecad_editor::script::find_device(&r, &format!("=CTRL{u}")).unwrap(), b);
+    assert!(ecad_editor::script::find_device(&r, &u).is_err(), "its tag is still A's id");
+    // The explicit selector can't collide silently either: a device tagged `id:<A's UUID>`
+    // makes that selector ambiguous, refused.
+    let mut t = p.clone();
+    device(&mut t, &format!("id:{}", a.0));
+    let e = ecad_editor::script::find_device(&t, &format!("id:{}", a.0)).unwrap_err();
+    assert!(e.contains("names 2 devices"), "{e}");
 }

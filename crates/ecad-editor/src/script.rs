@@ -25,10 +25,13 @@ pub fn find_page(project: &Project, page: &str) -> Result<PageId, String> {
     }
 }
 
-/// A device by reference: its id (a UUID, the stable selector), its tag (`-K1`) or its full
-/// designation (`=CONV.DRV+CAB.P-K1`, as queries and reports print it). The one resolver for
-/// queries, operations, the CLI and MCP (F05): a reference that could mean two devices is
-/// refused, never resolved to one of them (F01).
+/// A device by reference: `id:<UUID>` (the explicit canonical selector), a bare UUID, its tag
+/// (`-K1`) or its full designation (`=CONV.DRV+CAB.P-K1`, as queries and reports print it).
+/// The one resolver for queries, operations, the CLI and MCP (F05). Every reading is collected
+/// and the matches deduplicated by identity: a reference that could mean two devices, a UUID
+/// that is one device's id and another's tag for instance, is refused, never resolved to one of
+/// them (F01). No tag is reinterpreted or forbidden: an older project with UUID-like tags keeps
+/// working, and `id:` tells the devices apart.
 pub fn find_device(project: &Project, reference: &str) -> Result<DeviceId, String> {
     match device_reference(project, reference)? {
         Some(d) => Ok(d),
@@ -36,24 +39,36 @@ pub fn find_device(project: &Project, reference: &str) -> Result<DeviceId, Strin
     }
 }
 
+/// The explicit canonical selector's prefix: `id:<UUID>`.
+pub const ID_SELECTOR: &str = "id:";
+
 /// [`find_device`], with `None` for a reference no device has.
 pub fn device_reference(project: &Project, reference: &str) -> Result<Option<DeviceId>, String> {
     let r = reference.trim();
-    if let Ok(u) = uuid::Uuid::parse_str(r)
-        && project.devices.contains_key(&DeviceId(u))
-    {
-        return Ok(Some(DeviceId(u)));
+    // By identity: the explicit `id:<UUID>` or a bare UUID.
+    let id_text = r.strip_prefix(ID_SELECTOR).unwrap_or(r);
+    let by_id = uuid::Uuid::parse_str(id_text.trim()).ok().map(DeviceId).filter(|d| project.devices.contains_key(d));
+    if r.starts_with(ID_SELECTOR) && by_id.is_none() && project.devices_named(r).is_empty() {
+        return Err(format!("`{r}`: no device has that id"));
     }
-    let named = project.devices_named(r);
-    match named.as_slice() {
+    // By text, always: a tag or full designation equal to the reference, even if it reads as
+    // a UUID or starts with `id:`.
+    let mut matches = project.devices_named(r);
+    matches.extend(by_id);
+    matches.sort();
+    matches.dedup();
+    match matches.as_slice() {
         [] => Ok(None),
         [d] => Ok(Some(*d)),
         many => {
             let which: Vec<String> = many
                 .iter()
-                .map(|d| format!("{} (id {})", project.device(*d).map(|d| d.tag.as_str()).unwrap_or(""), d.0))
+                .map(|d| {
+                    let tag = project.device(*d).map(|d| d.tag.as_str()).unwrap_or("");
+                    format!("{tag} ({ID_SELECTOR}{})", d.0)
+                })
                 .collect();
-            Err(format!("`{r}` names {} devices: {}; name one by its id", many.len(), which.join(", ")))
+            Err(format!("`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`", many.len(), which.join(", ")))
         }
     }
 }

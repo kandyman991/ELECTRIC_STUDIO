@@ -174,8 +174,33 @@ commit. Regressions: `tests/acceptance/tests/structure_review.rs` unless named o
 | **F02** structure identity integrity | Sections and locations share one id namespace with the retired ids; nil ids refused; the same rules at load; nothing load refuses can be saved | `f02_section_and_location_ids_are_one_namespace_and_never_nil` (both orders, registry, one change set, MCP, hand-edited files); `f02_every_committed_project_reopens_through_edits_and_undo` (each save reopens identically, undo back to the original byte for byte) |
 | **F03** safety classification authority | Section safety computed independently of what is in the sections (`Project::safety_sections`); `weakened` covers removed or no longer safety-related sections, marked or inherited; the impact lists every section whose classification changes (added marked, removed, moved under or out); assistants checked after every leaf step at prepare and again when a stored proposal is replayed (`change::replay_guarded`), and an explicit unmark is refused even as a no-op; automation refuses any safety impact; the desktop previews any safety-impact edit | `f03_empty_and_inherited_safety_sections_cant_be_weakened_by_assistants_or_automation` (remove a marked empty section, move an empty inherited subtree out, transient move out and back, no-op unmark, a stored proposal weakening inside one batch; adding a marked section: an assistant may propose, a person confirms, automation is refused) |
 | **F04** indirect safety impact of relabelling | Relabelled devices count as changed for pages and safety, so a device whose record is unchanged but whose designation changes is analysed directly and indirectly | `f04_relabelling_the_supply_protection_is_an_indirect_safety_impact`: renaming `=CTRL` lists -F3 as indirectly safety-related and its pages, and needs both the safety and the global confirmation; isolated by an ancestor location rename and a convention change with -F3's record unchanged; the desktop preview shows it; only `structure.json` is written |
-| **F05** reference resolution | One resolver (`script::find_device`, `device_reference`) for queries, operations, the CLI and MCP: a device by its UUID (the stable selector), tag or full designation; points `REFERENCE:POINT` through it; a name that is both a device and a node is refused | `f05_endpoints_and_devices_returned_by_queries_round_trip_into_operations` (list_wires endpoints into `delete_wire` and `find_point`, equal by designation, tag and id; every designation from list_devices into device_details and edit_device; connect by designations) |
+| **F05** reference resolution | One resolver (`script::find_device`, `device_reference`) for queries, operations, the CLI and MCP: a device by its tag, full designation, `id:<UUID>` or bare UUID, all readings collected (see F01.1/F05.1 below); points `REFERENCE:POINT` through it; a name that is both a device and a node is refused | `f05_endpoints_and_devices_returned_by_queries_round_trip_into_operations` (list_wires endpoints into `delete_wire` and `find_point`, equal by designation, tag and id; every designation from list_devices into device_details and edit_device; connect by designations) |
 | **F06** desktop relabelling confirmation | A device rename in the desktop (`UiEvent::Rename`) is previewed with its full designations and safety effects and applied only when confirmed (one undo step; stale previews refused; a node rename stays immediate); the renumbering preview lists full designations and safety effects | `f06_a_desktop_rename_is_previewed_with_full_designations_and_safety` |
+
+**F01.1 / F05.1** (focused review of `477d84e`,
+[comment](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253363122)): the
+resolver returned a device whose UUID matched a bare-UUID reference before looking at tags, so
+device B tagged with device A's UUID (a legal tag, also in older projects) was shadowed by A.
+Now every reading is collected (the id match, raw tags and full designations), matches are
+deduplicated by identity, and more than one distinct device is refused, with each listed as
+`id:<UUID>`. `id:<UUID>` is the explicit canonical selector. It goes through the same
+collection, so a tag literally `id:<UUID>` makes it ambiguous rather than silently winning, and
+an unknown id is an error. No tag is forbidden, reinterpreted or migrated.
+Regressions: `f01_1_a_device_uuid_that_is_another_device_s_tag_is_refused_never_shadowed`
+covers structured and schematic-first projects:
+
+- query, wire list, edit, change set, endpoint and `delete_wire` all refused;
+- explicit resolution of both devices and their points;
+- MCP refuses by text and answers by id, storing no proposal;
+- trusted automation is refused;
+- the project and files are unchanged, and save and reopen give the same answers.
+
+`f01_1_references_to_one_device_by_id_and_by_text_are_not_ambiguous` covers:
+
+- tag, designation, bare UUID and `id:` all naming one device;
+- a device tagged with its own UUID;
+- a UUID-tagged device's full designation;
+- the `id:` selector colliding with a tag.
 
 Robustness corrections:
 
