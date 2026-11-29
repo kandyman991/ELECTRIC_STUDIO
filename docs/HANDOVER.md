@@ -12,6 +12,8 @@ merged PR.
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
 - **Current milestone:** M9, component library (authorized; implementation not started).
+  PR #32 design/source reconciliation completed; see [M9 reconciliation](M9_RECONCILIATION.md).
+  Start a fresh M9 branch from main; selectively port compatible #32 logic. Do not merge the old draft.
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
   closed. [Independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).

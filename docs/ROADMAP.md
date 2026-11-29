@@ -19,7 +19,7 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | AI0 engineering interface | **Accepted:** corrective PR #50 merged at `8e51bd9` after all six exact-head checks passed at `cb69a20`; full conveyor registry/MCP build, atomic forty-operation transaction, byte-exact undo and -F3 safety tests pass on Linux and Windows. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/50#issuecomment-7241059749). Save profiling #51 and qualified Legion #39 remain pre-release follow-ups. |
 | M8 machine structure | **Accepted:** PR #52 merged at `3efab31` after all six exact-head jobs passed at `e6480c6`. F01–F06 and focused resolver follow-up closed. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876). |
 | S2 section-scoped numbering | **Planned** (D44, approved 28 Nov 2026); not started |
-| M9 component library | **Authorized**, not started. Reconcile draft PR #32 against D37 and current model; reuse compatible parts (D13). |
+| M9 component library | **Authorized**; PR #32 design/source reconciliation complete ([reuse and implementation plan](M9_RECONCILIATION.md)); code port and implementation not started. |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.
