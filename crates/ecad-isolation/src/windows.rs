@@ -62,6 +62,23 @@ use windows_sys::Win32::System::Threading::{
 const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 const CHILD_PROCESS_RESTRICTED: u32 = 1;
 
+/// The variables a contained worker gets: locations of the system and of the user profile
+/// (which Windows redirects into the AppContainer's own folders), nothing else.
+const ENVIRONMENT: [&str; 12] = [
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ALLUSERSPROFILE",
+    "ProgramData",
+    "PUBLIC",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+];
+
 /// The AppContainer profile the worker runs in (created once per user, no administrator
 /// rights needed, no capabilities).
 const PROFILE: &str = "ElectricStudio.TableWorker";
@@ -546,9 +563,21 @@ fn create(
     }
     let mut line = wide(&line);
     let application = wide(program);
-    // An environment of one variable: where the system is.
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let mut env: Vec<u16> = wide(format!("SystemRoot={}", root.to_string_lossy()));
+    // An environment of the system's and the profile's locations only (Windows sets up the
+    // AppContainer's own folders from them; without them creation fails with
+    // ERROR_ENVVAR_NOT_FOUND). No other variable of the parent is passed on.
+    let mut env: Vec<u16> = Vec::new();
+    for key in ENVIRONMENT {
+        if let Some(v) = std::env::var_os(key) {
+            let mut entry = OsStr::new(key).to_os_string();
+            entry.push("=");
+            entry.push(&v);
+            env.extend(wide(&entry));
+        }
+    }
+    if env.is_empty() {
+        env.push(0);
+    }
     env.push(0);
     let cwd = system_directory()?;
     // SAFETY: an all-zero PROCESS_INFORMATION is valid; filled by the call.
