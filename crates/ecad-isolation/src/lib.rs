@@ -105,8 +105,6 @@ pub struct Options {
     /// Debug builds only: fail the parent's containment verification, to test that the
     /// worker is then never resumed (Windows) or refused (elsewhere).
     pub fail_verification_for_test: bool,
-    /// Debug builds only, Windows: force (less privileged, UI-restricted) for diagnostics.
-    pub windows_mode_for_test: Option<(bool, bool)>,
 }
 
 /// A running worker. Dropping it kills it (and, on Windows, anything in its job).

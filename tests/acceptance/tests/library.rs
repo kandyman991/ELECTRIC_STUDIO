@@ -1543,13 +1543,15 @@ fn f04_a_workbook_the_worker_refuses_changes_no_project_and_saves_nothing() {
         records.iter().all(|r| r.kind != change::RecordKind::Import || r.outcome.starts_with("refused")),
         "{records:?}"
     );
-    let after: Vec<String> = files_of(&pdir)
-        .into_iter()
-        .map(|(n, _)| n)
-        .filter(|n| !n.starts_with("changes/") && !n.starts_with(".ecad"))
-        .collect();
-    let was: Vec<String> =
-        before.into_iter().map(|(n, _)| n).filter(|n| !n.starts_with("changes/") && !n.starts_with(".ecad")).collect();
+    let engineering = |files: Vec<(String, Vec<u8>)>| -> Vec<String> {
+        files
+            .into_iter()
+            .map(|(n, _)| n.replace('\\', "/"))
+            .filter(|n| !n.starts_with("changes/") && !n.starts_with(".ecad"))
+            .collect()
+    };
+    let after = engineering(files_of(&pdir));
+    let was = engineering(before);
     assert_eq!(after, was, "no engineering file added or removed");
     assert_eq!(ecad_project::load(&pdir).unwrap().parts.len(), project.len());
 }

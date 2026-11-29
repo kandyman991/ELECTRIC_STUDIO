@@ -341,27 +341,6 @@ fn job(limits: &Limits) -> Result<Handle, String> {
     Ok(job)
 }
 
-#[cfg(debug_assertions)]
-fn job_without_ui(limits: &Limits) -> Result<Handle, String> {
-    let j = job(limits)?;
-    let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS { UIRestrictionsClass: 0 };
-    // SAFETY: a valid structure of the size passed, read during the call only.
-    let ok = unsafe {
-        SetInformationJobObject(
-            j.0,
-            JobObjectBasicUIRestrictions,
-            (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
-            std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-        )
-    };
-    if ok == 0 { Err(last_error("SetInformationJobObject (no UI limits)")) } else { Ok(j) }
-}
-
-#[cfg(not(debug_assertions))]
-fn job_without_ui(limits: &Limits) -> Result<Handle, String> {
-    job(limits)
-}
-
 /// An anonymous pipe: (the child's end, inheritable; the parent's end, not inheritable).
 fn pipe(child_reads: bool) -> Result<(Handle, Handle), String> {
     let sa = SECURITY_ATTRIBUTES {
@@ -528,59 +507,42 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
     let job = job(&limits)?;
     let (child_in, parent_in) = pipe(true)?;
     let (child_out, parent_out) = pipe(false)?;
-    // Less privileged first; a plain AppContainer where the system refuses it.
-    let mut last = String::new();
-    let forced = options.windows_mode_for_test.filter(|_| cfg!(debug_assertions));
-    let modes: Vec<bool> = match forced {
-        Some((lpac, _)) => vec![lpac],
-        None => vec![true, false],
-    };
-    let job = match forced {
-        Some((_, false)) => job_without_ui(&limits)?,
-        _ => job,
-    };
-    for lpac in modes {
-        match create(program, args, &limits, &sid, &job, &child_in, &child_out, lpac) {
-            Ok((process, thread)) => {
-                let verified = verify(&process, &job, options);
-                if let Err(e) = verified {
-                    // SAFETY: the process is ours and still suspended: it never ran.
-                    unsafe { TerminateProcess(process.0, 1) };
-                    return Err(format!("{e}: the worker was never resumed"));
-                }
-                // SAFETY: the thread handle is valid and suspended once by CREATE_SUSPENDED.
-                let r = unsafe { ResumeThread(thread.0) };
-                if r == u32::MAX {
-                    // SAFETY: as above.
-                    unsafe { TerminateProcess(process.0, 1) };
-                    return Err(last_error("ResumeThread"));
-                }
-                drop((child_in, child_out));
-                let mode = if lpac { "less privileged AppContainer" } else { "AppContainer" };
-                return Ok(Spawned {
-                    stdin: Box::new(std::fs::File::from(parent_in.into_owned())),
-                    stdout: Box::new(std::fs::File::from(parent_out.into_owned())),
-                    process: Public {
-                        inner: Process { process, job },
-                        containment: format!(
-                            "Windows: {mode} with no capabilities; job: one process, {} MB, {} s CPU, UI restricted, kill on close; handles: two pipes",
-                            limits.memory >> 20,
-                            limits.cpu.as_secs()
-                        ),
-                    },
-                });
-            }
-            Err(e) => last = e,
-        }
+    // A less privileged AppContainer, always (Windows 10 1703 and later): a plain one keeps
+    // Winsock and the firewall-filtered network stack (sockets open, traffic filtered); a less
+    // privileged one can't start Winsock at all. No fallback: if the system refuses it, the
+    // import is refused.
+    let (process, thread) = create(program, args, &sid, &job, &child_in, &child_out, true)
+        .map_err(|e| format!("the worker couldn't be started contained: {e}"))?;
+    if let Err(e) = verify(&process, &job, options) {
+        // SAFETY: the process is ours and still suspended: it never ran.
+        unsafe { TerminateProcess(process.0, 1) };
+        return Err(format!("{e}: the worker was never resumed"));
     }
-    Err(format!("the worker couldn't be started contained: {last}"))
+    // SAFETY: the thread handle is valid and suspended once by CREATE_SUSPENDED.
+    let r = unsafe { ResumeThread(thread.0) };
+    if r == u32::MAX {
+        // SAFETY: as above.
+        unsafe { TerminateProcess(process.0, 1) };
+        return Err(last_error("ResumeThread"));
+    }
+    drop((child_in, child_out));
+    Ok(Spawned {
+        stdin: Box::new(std::fs::File::from(parent_in.into_owned())),
+        stdout: Box::new(std::fs::File::from(parent_out.into_owned())),
+        process: Public {
+            inner: Process { process, job },
+            containment: format!(
+                "Windows: less privileged AppContainer with no capabilities; job: one process, {} MB, {} s CPU, UI restricted, kill on close; handles: two pipes",
+                limits.memory >> 20,
+                limits.cpu.as_secs()
+            ),
+        },
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create(
     program: &Path,
     args: &[String],
-    _limits: &Limits,
     sid: &Sid,
     job: &Handle,
     child_in: &Handle,
@@ -743,7 +705,7 @@ pub fn verify_self(limits: &Limits) -> Result<String, String> {
     }
     Ok(format!(
         "Windows: {} with no capabilities; job: one process, {} MB, {} s CPU, kill on close (asked: {} MB)",
-        if lpac { "less privileged AppContainer" } else { "AppContainer" },
+        if lpac { "less privileged AppContainer (confirmed by its token)" } else { "AppContainer" },
         info.ProcessMemoryLimit >> 20,
         b.PerProcessUserTimeLimit / 10_000_000,
         limits.memory >> 20
