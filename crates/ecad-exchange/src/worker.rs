@@ -286,7 +286,12 @@ fn misbehave_for_test(kind: &str, contained: &Result<String, String>) -> i32 {
         "probe" => {
             let _ = read_all(&mut input);
             let targets = ecad_isolation::probe::Targets::parse(&String::from_utf8_lossy(&input));
-            let results = ecad_isolation::probe::run(&targets);
+            // Each probe announced on its own line first, so a probe that kills the worker
+            // shows which; the report is the last line.
+            let results = ecad_isolation::probe::run(&targets, &mut |name| {
+                let _ = writeln!(out, "probing {name}");
+                let _ = out.flush();
+            });
             let _ = out.write_all(ecad_isolation::probe::report(contained, &results).as_bytes());
             let _ = out.flush();
             0

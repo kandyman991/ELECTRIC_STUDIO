@@ -172,8 +172,10 @@ fn probe(f: &Fixtures) -> serde_json::Value {
     let b = Bounds { max_reply: 1 << 20, args: vec![format!("{MISBEHAVE_ARG}probe")], ..Bounds::default() };
     let x = worker::exchange(&program(), f.targets.to_text().as_bytes(), &b).unwrap();
     let reply = x.reply.unwrap();
-    assert!(x.exit.as_ref().is_some_and(|e| e.success), "{:?}", x.exit);
-    serde_json::from_slice(&reply).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&reply)))
+    let text = String::from_utf8_lossy(&reply).into_owned();
+    assert!(x.exit.as_ref().is_some_and(|e| e.success), "{:?} after:\n{text}", x.exit);
+    let last = text.lines().last().unwrap_or_default();
+    serde_json::from_str(last).unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
 #[test]
@@ -390,8 +392,9 @@ fn on_windows_the_plain_appcontainer_fallback_is_contained_too() {
     let mut out = Vec::new();
     s.stdout.read_to_end(&mut out).unwrap();
     let exit = s.process.kill(Duration::from_secs(10));
-    assert!(exit.as_ref().is_some_and(|e| e.success), "{exit:?}");
-    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    assert!(exit.as_ref().is_some_and(|e| e.success), "{exit:?} after:\n{text}");
+    let v: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or_default()).unwrap();
     eprintln!("{}", serde_json::to_string_pretty(&v).unwrap());
     assert_eq!(v["contained"], true, "{v}");
     for name in [

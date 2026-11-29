@@ -233,7 +233,7 @@ pub mod probe {
 
     /// Run every probe: `(name, allowed, what happened)`. A probe that panics (the standard
     /// library asserts when, say, the sandbox refuses to start Winsock) was refused.
-    pub fn run(t: &Targets) -> Vec<(String, bool, String)> {
+    pub fn run(t: &Targets, progress: &mut dyn FnMut(&str)) -> Vec<(String, bool, String)> {
         type Probe<'a> = Box<dyn FnOnce() -> Result<String, String> + 'a>;
         let e = |e: std::io::Error| e.to_string();
         let mut probes: Vec<(&str, Probe<'_>)> = vec![
@@ -328,6 +328,7 @@ pub mod probe {
         }
         let mut out = Vec::new();
         for (name, probe) in probes.drain(..) {
+            progress(name);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)).unwrap_or_else(|p| {
                 let why = p
                     .downcast_ref::<String>()
@@ -342,6 +343,8 @@ pub mod probe {
             };
             out.push((name.to_owned(), ok, what));
         }
+        #[cfg(target_os = "linux")]
+        progress("raw system calls");
         #[cfg(target_os = "linux")]
         for (name, r) in crate::linux::raw_probes() {
             let (ok, what) = match r {
