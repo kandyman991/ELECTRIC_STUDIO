@@ -23,7 +23,12 @@ Rules for every contributor, human or AI. Read docs/ARCHITECTURE.md first.
 ## Code rules
 
 - No `unwrap`, `expect` or `panic!` outside tests (enforced by clippy). Return errors.
-- No `unsafe`.
+- No `unsafe`, with one authorised exception (owner decision D48, 29 Nov 2026): the Windows
+  adapter of `crates/ecad-isolation` (`src/windows.rs`), which contains untrusted-file
+  workers with AppContainers and job objects, and that crate's debug-only Linux probes. Every
+  unsafe block there carries a `SAFETY:` comment (`clippy::undocumented_unsafe_blocks`), one
+  operation per block, and owns its handles through guards. Nowhere else: the workspace keeps
+  `unsafe_code = "forbid"`; the parser, model, editor, persistence and UI never get it.
 - `cargo fmt`, `cargo clippy --workspace --all-targets` with no warnings, `cargo test --workspace`.
 - Golden files change only on purpose: `ECAD_UPDATE_GOLDEN=1 cargo test -p ecad-view --test golden`,
   and say why in the PR.

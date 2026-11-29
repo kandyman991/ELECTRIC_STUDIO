@@ -4,29 +4,33 @@
 //! again as a worker ([`serve_if_asked`], first thing in `main`; [`use_own_worker`]); the
 //! parent sends the bytes on stdin and reads one JSON reply, as untrusted data.
 //!
-//! **A subprocess alone is not a sandbox.** The worker contains itself before it reads a byte:
-//! - Linux: resource limits (address space [`MEMORY`], CPU time, no files written, few open
-//!   files, no new processes) and a Landlock ruleset that grants no filesystem access at all (no
-//!   file opened, created or executed) and no TCP bind or connect. Anything short of full
-//!   enforcement (an older kernel, Landlock disabled) and the worker refuses to parse: the import
-//!   fails closed.
-//! - Other systems (Windows, macOS): no containment is available without unsafe code, which the
-//!   workspace forbids, so workbook imports are refused there ([`supported`]); CSV lists, parsed
-//!   by a small bounded reader, still import. An owner decision is open on a Windows sandbox.
+//! **A subprocess alone is not a sandbox.** Containment is [`ecad_isolation`]'s: on Linux the
+//! worker contains itself (resource limits, Landlock, a seccomp allowlist) before it reads a
+//! byte; on Windows the parent creates it suspended in an AppContainer with no capabilities and
+//! a job object, verifies both, then resumes it, and the worker verifies them again. If
+//! containment can't be established or verified the import is refused. macOS isn't supported
+//! (deferred); CSV lists import everywhere.
 //!
-//! The parent admits the archive first without keeping its contents ([`crate::zipsafe::scan`]),
-//! starts the worker with an empty environment in `/`, and gives the whole exchange one
-//! deadline ([`TIMEOUT`]): writing the request, the reply, the exit. On the deadline, an
-//! oversized reply ([`MAX_REPLY`]) or a broken pipe, the worker is killed and reaped before the
-//! pipe threads are joined, and a pipe thread that still doesn't finish is left, never waited
-//! for. The reply is checked against the admission bounds in all ([`check_sheets`]). In
-//! production there is no in-process parse: without a worker an import is refused.
+//! The parent admits the archive first without keeping its contents ([`crate::zipsafe::scan`])
+//! and supervises the worker under one deadline ([`TIMEOUT`]) for everything — writing the
+//! request, the reply, the exit — and a cancellation flag:
+//! - a reply is accepted only if it is complete (the worker closed its output) **and** the
+//!   worker then exited by itself with status 0 within the deadline; a valid-looking reply from
+//!   a worker that fails, is killed, hangs or times out is refused;
+//! - on the deadline, a cancellation, an oversized reply ([`MAX_REPLY`]) or a broken pipe, the
+//!   worker is killed (on Windows its whole job) and reaped, with a bounded wait;
+//! - the pipe threads are joined only once they have finished, waited for a bounded time; one
+//!   that doesn't finish is counted ([`detached_threads`]) and left, never waited on;
+//! - the reply is checked against every admission bound in all ([`check_sheets`]).
+//!
+//! In production there is no in-process parse: without a worker an import is refused.
 
 use crate::products::{HEADER_SEARCH, MAX_CELLS, MAX_COLUMNS, MAX_FILE, MAX_ROWS, Sheet, parse_workbook};
+use ecad_isolation::Limits;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub const WORKER_ARG: &str = "--table-worker";
@@ -36,23 +40,36 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_REPLY: u64 = 320 << 20;
 /// All cell text of a workbook, in all (aggregate decoded data).
 pub const MAX_TEXT: usize = 64 << 20;
-/// The worker's address space.
-pub const MEMORY: u64 = 3 << 30;
+/// The worker's memory: address space on Linux, committed memory on Windows.
+pub const MEMORY: u64 = ecad_isolation::MAX_LIMITS.memory;
+/// After a kill, how long the reaping and each pipe thread may take.
+pub const CLEANUP: Duration = Duration::from_secs(2);
 /// A request that makes the worker stop dead, as a crash would: tests check it costs only the
 /// import.
 pub const CRASH_FOR_TEST: &[u8] = b"\0crash-table-worker";
 
-/// Synthetic worker misbehaviour, for tests of the parent's bounds; honoured only by debug
-/// builds (`--table-worker --misbehave=<kind>`).
+/// Synthetic worker misbehaviour, for tests of the parent's bounds and of containment;
+/// honoured only by debug builds (`--table-worker --misbehave=<kind>`), always after the
+/// worker is contained.
 pub const MISBEHAVE_ARG: &str = "--misbehave=";
+/// Debug builds only: the worker behaves as if its containment failed.
+pub const FAIL_CONTAINMENT_ARG: &str = "--fail-containment-for-test";
 
 static WORKER: Mutex<Option<PathBuf>> = Mutex::new(None);
+static DETACHED: AtomicUsize = AtomicUsize::new(0);
 
-const UNSUPPORTED: &str = "Excel workbooks are imported only on Linux, where their parser runs contained; save the sheet as CSV (owner decision pending on a Windows sandbox)";
+const UNSUPPORTED: &str =
+    "Excel workbooks are imported only on Windows and Linux, where their parser runs contained; save the sheet as CSV";
 
-/// Whether this system can import workbooks: only where the worker is contained (Linux).
+/// Whether this system can import workbooks: where the worker is contained.
 pub fn supported() -> bool {
-    cfg!(target_os = "linux")
+    ecad_isolation::supported()
+}
+
+/// Pipe threads left running because they didn't finish after their worker was killed (zero
+/// unless something outside the worker holds its pipes).
+pub fn detached_threads() -> usize {
+    DETACHED.load(Ordering::Relaxed)
 }
 
 /// Serve one request and return the exit code if this process was started as a table worker.
@@ -61,15 +78,23 @@ pub fn serve_if_asked() -> Option<i32> {
     if args.next()? != WORKER_ARG {
         return None;
     }
-    let misbehave =
-        args.next().and_then(|a| a.into_string().ok()).and_then(|a| a.strip_prefix(MISBEHAVE_ARG).map(str::to_owned));
-    if let Some(kind) = misbehave.filter(|_| cfg!(debug_assertions)) {
-        return Some(misbehave_for_test(&kind));
+    let rest: Vec<String> = args.filter_map(|a| a.into_string().ok()).collect();
+    let limits = Limits::parse(rest.iter().find(|a| a.starts_with(ecad_isolation::LIMITS_ARG)).map(String::as_str));
+    let debug = cfg!(debug_assertions);
+    let misbehave = rest.iter().find_map(|a| a.strip_prefix(MISBEHAVE_ARG)).filter(|_| debug).map(str::to_owned);
+    // Containment first, before a byte of input is read.
+    let contained = if debug && rest.iter().any(|a| a == FAIL_CONTAINMENT_ARG) {
+        Err("containment failed (test)".to_owned())
+    } else {
+        ecad_isolation::contain_self(&limits)
+    };
+    if let Some(kind) = misbehave.filter(|_| contained.is_ok()) {
+        return Some(misbehave_for_test(&kind, &contained));
     }
-    Some(match contain() {
-        Ok(()) => serve(std::io::stdin().lock(), std::io::stdout().lock()),
+    Some(match contained {
+        Ok(_) => serve(std::io::stdin().lock(), std::io::stdout().lock()),
         Err(why) => {
-            let reply = serde_json::json!({ "error": format!("the import worker can't contain itself here ({why}): workbook import refused; save the sheet as CSV") });
+            let reply = serde_json::json!({ "error": format!("the import worker can't be contained here ({why}): workbook import refused; save the sheet as CSV") });
             let mut out = std::io::stdout().lock();
             let _ = serde_json::to_writer(&mut out, &reply);
             let _ = out.flush();
@@ -78,9 +103,17 @@ pub fn serve_if_asked() -> Option<i32> {
     })
 }
 
-/// Start copies of this program as table workers from now on.
+/// The dedicated worker program's name: the parser alone, so the fewest system libraries
+/// load in the sandbox. Shipped beside the programs.
+pub const WORKER_PROGRAM: &str = "ecad-table-worker";
+
+/// Start table workers from now on: the dedicated worker beside this program when there is
+/// one ([`WORKER_PROGRAM`]), otherwise copies of this program.
 pub fn use_own_worker() {
-    if let (Ok(program), Ok(mut w)) = (std::env::current_exe(), WORKER.lock()) {
+    let Ok(me) = std::env::current_exe() else { return };
+    let beside = me.with_file_name(format!("{WORKER_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+    let program = if beside.is_file() { beside } else { me };
+    if let Ok(mut w) = WORKER.lock() {
         *w = Some(program);
     }
 }
@@ -92,7 +125,8 @@ pub fn use_worker(program: Option<PathBuf>) {
     }
 }
 
-fn worker() -> Option<PathBuf> {
+/// The worker in use, if any.
+pub fn worker() -> Option<PathBuf> {
     WORKER.lock().ok().and_then(|w| w.clone())
 }
 
@@ -120,46 +154,27 @@ pub fn read_workbook(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
 pub struct Bounds {
     pub deadline: Duration,
     pub max_reply: u64,
-    /// Extra worker arguments ([`MISBEHAVE_ARG`]).
+    /// The worker's memory and CPU time.
+    pub limits: Limits,
+    /// Extra worker arguments ([`MISBEHAVE_ARG`], [`FAIL_CONTAINMENT_ARG`]).
     pub args: Vec<String>,
+    /// Set to cancel: the worker is killed and the import refused.
+    pub cancel: Option<std::sync::Arc<AtomicBool>>,
+    /// Debug builds only: the parent's containment verification fails.
+    pub fail_verification_for_test: bool,
 }
 
 impl Default for Bounds {
     fn default() -> Self {
-        Bounds { deadline: TIMEOUT, max_reply: MAX_REPLY, args: Vec::new() }
+        Bounds {
+            deadline: TIMEOUT,
+            max_reply: MAX_REPLY,
+            limits: ecad_isolation::MAX_LIMITS,
+            args: Vec::new(),
+            cancel: None,
+            fail_verification_for_test: false,
+        }
     }
-}
-
-/// Contain this process before it reads anything (Linux): resource limits, then Landlock with
-/// no filesystem or network access, fully enforced or refused.
-#[cfg(target_os = "linux")]
-fn contain() -> Result<(), String> {
-    use landlock::{ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetStatus};
-    use rlimit::{Resource, setrlimit};
-    let limit = |r: Resource, n: u64| setrlimit(r, n, n).map_err(|e| format!("{r:?}: {e}"));
-    limit(Resource::AS, MEMORY)?;
-    limit(Resource::CPU, TIMEOUT.as_secs() + 5)?;
-    limit(Resource::FSIZE, 0)?;
-    limit(Resource::CORE, 0)?;
-    limit(Resource::NPROC, 0)?;
-    let abi = ABI::V4;
-    let status = Ruleset::default()
-        .handle_access(AccessFs::from_all(abi))
-        .and_then(|r| r.handle_access(AccessNet::from_all(abi)))
-        .and_then(|r| r.create())
-        .and_then(|r| r.restrict_self())
-        .map_err(|e| format!("Landlock: {e}"))?;
-    if status.ruleset != RulesetStatus::FullyEnforced {
-        return Err(format!("Landlock is {:?} on this kernel, not fully enforced", status.ruleset));
-    }
-    // After the ruleset is made: stdin, stdout and stderr are all it needs.
-    limit(Resource::NOFILE, 8)?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn contain() -> Result<(), String> {
-    Err("no containment on this system".into())
 }
 
 fn serve(mut input: impl Read, mut output: impl Write) -> i32 {
@@ -170,40 +185,41 @@ fn serve(mut input: impl Read, mut output: impl Write) -> i32 {
     if request == CRASH_FOR_TEST {
         std::process::abort();
     }
-    let reply = if request.len() > MAX_FILE {
-        serde_json::json!({ "error": "the file is too big" })
+    let (reply, code) = if request.len() > MAX_FILE {
+        (serde_json::json!({ "error": "the file is too big" }), 4)
     } else {
         // Admitted again here, in full: the worker trusts nothing it is sent.
         match crate::products::admit_workbook(&request)
             .and_then(|_| parse_workbook(&request))
             .and_then(|s| check_sheets(&s).map(|()| s))
         {
-            Ok(sheets) => serde_json::json!({ "ok": sheets }),
-            Err(e) => serde_json::json!({ "error": e }),
+            Ok(sheets) => (serde_json::json!({ "ok": sheets }), 0),
+            // A refusal is still a successful exchange: the parent reports the reason.
+            Err(e) => (serde_json::json!({ "error": e }), 0),
         }
     };
     match serde_json::to_writer(&mut output, &reply).and_then(|()| output.flush().map_err(serde_json::Error::io)) {
-        Ok(()) => 0,
+        Ok(()) => code,
         Err(_) => 2,
     }
 }
 
-/// Debug builds only: behave as a broken or hostile worker would.
-fn misbehave_for_test(kind: &str) -> i32 {
+/// Debug builds only, already contained: behave as a broken or hostile worker would.
+fn misbehave_for_test(kind: &str, contained: &Result<String, String>) -> i32 {
     let mut out = std::io::stdout().lock();
+    let mut input = Vec::new();
+    let read_all = |input: &mut Vec<u8>| std::io::stdin().lock().take(MAX_FILE as u64).read_to_end(input).map(drop);
+    let forever = || loop {
+        std::thread::sleep(Duration::from_secs(1));
+    };
     match kind {
         // Reads its request, then never answers.
         "hang" => {
-            let mut sink = Vec::new();
-            let _ = std::io::stdin().lock().read_to_end(&mut sink);
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
-            }
+            let _ = read_all(&mut input);
+            forever()
         }
         // Never reads its request (the parent's writer blocks on a full pipe).
-        "noread" => loop {
-            std::thread::sleep(Duration::from_secs(1));
-        },
+        "noread" => forever(),
         // Answers without end.
         "flood" => {
             let chunk = vec![b'['; 1 << 16];
@@ -220,27 +236,67 @@ fn misbehave_for_test(kind: &str) -> i32 {
             let _ = serde_json::to_writer(&mut out, &serde_json::json!({ "ok": [Sheet { name: "x".into(), rows }] }));
             0
         }
-        // Reports where it is contained: whether it can open a file or connect.
-        "probe" => {
-            let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
-            let contained = contain();
-            let file = std::fs::File::open("/etc/hostname").is_ok() || std::fs::File::open("/proc/self/status").is_ok();
-            let write = std::fs::write("/tmp/ecad-worker-probe", b"x").is_ok();
-            let net = std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
-                Duration::from_millis(200),
-            );
-            let net = !matches!(&net, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
-            let exec = std::process::Command::new("/bin/true").status().is_ok();
-            let _ = serde_json::to_writer(
-                &mut out,
-                &serde_json::json!({ "contained": contained.is_ok(), "why": contained.err(), "file": file, "write": write, "net": net, "exec": exec }),
-            );
+        // Not a reply at all.
+        "garbage" => {
+            let _ = read_all(&mut input);
+            let _ = out.write_all(b"{\"ok\": [ not json");
             0
         }
-        _ => {
-            std::process::abort();
+        // A valid reply, then a hang with the output still open.
+        "reply-hang" => {
+            let _ = read_all(&mut input);
+            let _ = out.write_all(br#"{"ok":[]}"#);
+            let _ = out.flush();
+            forever()
         }
+        // A valid reply, then an unsuccessful exit.
+        "reply-fail" => {
+            let _ = read_all(&mut input);
+            let _ = out.write_all(br#"{"ok":[]}"#);
+            let _ = out.flush();
+            7
+        }
+        // Allocates until refused: reports how much it got.
+        "memory" => {
+            let _ = read_all(&mut input);
+            let mut held: Vec<Vec<u8>> = Vec::new();
+            let mut total: u64 = 0;
+            loop {
+                let mut v: Vec<u8> = Vec::new();
+                if v.try_reserve_exact(32 << 20).is_err() || total > (16u64 << 30) {
+                    break;
+                }
+                total += 32 << 20;
+                held.push(v);
+            }
+            let _ = write!(out, "{{\"error\":\"allocated {total} bytes\"}}");
+            let _ = out.flush();
+            0
+        }
+        // Spins until its CPU time is used up.
+        "spin" => {
+            let _ = read_all(&mut input);
+            let mut x: u64 = 1;
+            loop {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                std::hint::black_box(x);
+            }
+        }
+        // The containment probes, against fixtures named on stdin.
+        "probe" => {
+            let _ = read_all(&mut input);
+            let targets = ecad_isolation::probe::Targets::parse(&String::from_utf8_lossy(&input));
+            // Each probe announced on its own line first, so a probe that kills the worker
+            // shows which; the report is the last line.
+            let results = ecad_isolation::probe::run(&targets, &mut |name| {
+                let _ = writeln!(out, "probing {name}");
+                let _ = out.flush();
+            });
+            let _ = out.write_all(ecad_isolation::probe::report(contained, &results).as_bytes());
+            let _ = out.flush();
+            0
+        }
+        _ => std::process::abort(),
     }
 }
 
@@ -287,29 +343,50 @@ fn parse_reply(reply: &[u8]) -> Result<Vec<Sheet>, String> {
     }
 }
 
-/// One exchange with the worker `program`, within `bounds`.
-pub fn run(program: &PathBuf, bytes: &[u8], bounds: &Bounds) -> Result<Vec<Sheet>, String> {
-    let start = Instant::now();
-    let mut command = Command::new(program);
-    command.arg(WORKER_ARG).args(&bounds.args).env_clear();
-    // Windows programs need to know where the system is to load at all.
-    if cfg!(windows)
-        && let Some(root) = std::env::var_os("SystemRoot")
-    {
-        command.env("SystemRoot", root);
+/// What one exchange produced, before the reply is parsed: the raw reply and how the worker
+/// ended. For [`run`] and the tests.
+pub struct Exchange {
+    pub reply: Result<Vec<u8>, String>,
+    pub exit: Option<ecad_isolation::Exit>,
+    pub containment: String,
+}
+
+/// One exchange with the worker `program`, within `bounds`: the sheets, or why not.
+pub fn run(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Result<Vec<Sheet>, String> {
+    let x = exchange(program, bytes, bounds)?;
+    let reply = x.reply?;
+    match x.exit {
+        Some(e) if e.success => {}
+        Some(e) => {
+            // The worker's own explanation, when it gave one, for a refusal it reported.
+            if let Err(why) = parse_reply(&reply)
+                && why.contains("can't be contained")
+            {
+                return Err(why);
+            }
+            return Err(format!("the import worker failed ({}); its reply is not used", e.description));
+        }
+        None => return Err("the import worker didn't exit; its reply is not used".into()),
     }
-    let mut child = command
-        .current_dir(std::path::Path::new(if cfg!(windows) { "C:\\" } else { "/" }))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("can't start the import worker: {e}"))?;
-    let (Some(mut to_child), Some(from_child)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("can't talk to the import worker".into());
+    if reply.is_empty() {
+        return Err("the import worker gave no reply".into());
+    }
+    parse_reply(&reply)
+}
+
+/// The supervised exchange: start, write, read, wait, kill, reap, clean up — all bounded.
+pub fn exchange(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Result<Exchange, String> {
+    let start = Instant::now();
+    let mut args = vec![WORKER_ARG.to_owned()];
+    args.extend(bounds.args.iter().cloned());
+    let options = ecad_isolation::Options {
+        limits: bounds.limits,
+        fail_verification_for_test: bounds.fail_verification_for_test,
     };
+    let spawned = ecad_isolation::spawn(program, &args, &options)?;
+    let mut process = spawned.process;
+    let containment = process.containment.clone();
+    let (mut to_child, from_child) = (spawned.stdin, spawned.stdout);
     let request = bytes.to_vec();
     let (wtx, wrx) = std::sync::mpsc::channel();
     let writer = std::thread::spawn(move || {
@@ -324,48 +401,74 @@ pub fn run(program: &PathBuf, bytes: &[u8], bounds: &Bounds) -> Result<Vec<Sheet
         let read = from_child.take(max + 1).read_to_end(&mut reply);
         let _ = tx.send(read.map(|_| reply));
     });
-    // One deadline for everything; the worker is killed and reaped before any thread is joined.
-    let outcome: Result<Vec<u8>, String> = loop {
-        let left = bounds.deadline.saturating_sub(start.elapsed());
-        if left.is_zero() {
+    let cancelled = || bounds.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
+    let left = || bounds.deadline.saturating_sub(start.elapsed());
+    // The reply, read to its end (the worker closed its output), within the deadline.
+    let mut reader_done = false;
+    let mut reply: Result<Vec<u8>, String> = loop {
+        if cancelled() {
+            break Err("the import was cancelled".into());
+        }
+        if left().is_zero() {
             break Err(format!("the workbook took over {} s to read; stopped", bounds.deadline.as_secs()));
         }
-        match rx.recv_timeout(left.min(Duration::from_millis(50))) {
-            Ok(Ok(reply)) if reply.len() as u64 > max => {
-                break Err("the import worker's reply was too big; stopped".into());
-            }
-            Ok(Ok(reply)) => break Ok(reply),
+        let got = rx.recv_timeout(left().min(Duration::from_millis(20)));
+        reader_done |= got.is_ok();
+        match got {
+            Ok(Ok(r)) if r.len() as u64 > max => break Err("the import worker's reply was too big; stopped".into()),
+            Ok(Ok(r)) => break Ok(r),
             Ok(Err(e)) => break Err(format!("the import worker failed: {e}")),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("the import worker failed".into()),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
-    // The reply is complete (end of its output) or abandoned: wait for the exit within what is
-    // left of the deadline, then kill.
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if outcome.is_ok() && start.elapsed() < bounds.deadline => {
-                std::thread::sleep(Duration::from_millis(5))
-            }
-            _ => {
-                let _ = child.kill();
-                break child.wait().ok();
+    // Then its exit, within what is left of the deadline; otherwise it is killed.
+    let mut exit = None;
+    if reply.is_ok() {
+        loop {
+            match process.try_wait() {
+                Ok(Some(e)) => {
+                    exit = Some(e);
+                    break;
+                }
+                Ok(None) if !left().is_zero() && !cancelled() => std::thread::sleep(Duration::from_millis(2)),
+                Ok(None) if cancelled() => {
+                    reply = Err("the import was cancelled".into());
+                    break;
+                }
+                Ok(None) => {
+                    reply =
+                        Err(format!("the import worker didn't exit within {} s; stopped", bounds.deadline.as_secs()));
+                    break;
+                }
+                Err(e) => {
+                    reply = Err(format!("the import worker failed: {e}"));
+                    break;
+                }
             }
         }
-    };
-    // Reaped: the pipes are closed at the worker's end, so the threads finish; one that doesn't
-    // (a pipe held elsewhere) is left behind, never waited for.
-    if wrx.recv_timeout(Duration::from_secs(1)).is_ok() {
+    }
+    if exit.is_none() {
+        // Killed (its whole job on Windows) and reaped, the wait bounded.
+        exit = process.kill(CLEANUP);
+        if exit.is_none() && reply.is_ok() {
+            reply = Err("the import worker couldn't be stopped".into());
+        }
+    }
+    drop(process);
+    // The worker is gone, so its pipes are closed and the threads finish: joined once done,
+    // waited for a bounded time; left (and counted) otherwise.
+    if wrx.recv_timeout(CLEANUP).is_ok() {
         let _ = writer.join();
+    } else {
+        DETACHED.fetch_add(1, Ordering::Relaxed);
     }
-    let _ = reader.join();
-    let reply = outcome?;
-    if reply.is_empty() {
-        let status = status.map(|s| s.to_string()).unwrap_or_else(|| "killed".into());
-        return Err(format!("the workbook stopped the import worker ({status}); it may be too big or damaged"));
+    if reader_done || rx.recv_timeout(CLEANUP).is_ok() {
+        let _ = reader.join();
+    } else {
+        DETACHED.fetch_add(1, Ordering::Relaxed);
     }
-    parse_reply(&reply)
+    Ok(Exchange { reply, exit, containment })
 }
 
 #[cfg(test)]

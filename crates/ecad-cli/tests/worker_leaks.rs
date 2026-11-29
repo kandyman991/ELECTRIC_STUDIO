@@ -1,0 +1,58 @@
+//! Repeated worker failures leave nothing behind (M9, F04): no pipe thread left running, no
+//! worker process, and (Linux, where it can be counted) no extra thread or child. Its own test
+//! binary, so nothing else runs beside it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test-only file
+
+use ecad_exchange::worker::{self, Bounds, MISBEHAVE_ARG};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+fn bounds(kind: &str, deadline: Duration) -> Bounds {
+    Bounds { deadline, max_reply: 1 << 20, args: vec![format!("{MISBEHAVE_ARG}{kind}")], ..Bounds::default() }
+}
+
+#[cfg(target_os = "linux")]
+fn threads() -> usize {
+    std::fs::read_dir("/proc/self/task").unwrap().count()
+}
+
+#[cfg(target_os = "linux")]
+fn children() -> Vec<String> {
+    let me = std::process::id().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter(|stat| stat.rsplit(')').next().and_then(|r| r.split_whitespace().nth(1)) == Some(me.as_str()))
+        .collect()
+}
+
+#[test]
+fn repeated_timeouts_and_cancellations_leak_nothing() {
+    let program: std::path::PathBuf = env!("CARGO_BIN_EXE_ecad").into();
+    #[cfg(target_os = "linux")]
+    let before = threads();
+    for round in 0..4 {
+        for kind in ["hang", "noread", "reply-hang", "flood"] {
+            let request = if kind == "noread" { vec![b'x'; 4 << 20] } else { b"x".to_vec() };
+            assert!(worker::run(&program, &request, &bounds(kind, Duration::from_secs(1))).is_err(), "{kind}");
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            c.store(true, Ordering::Relaxed);
+        });
+        let b = Bounds { cancel: Some(cancel), ..bounds("hang", Duration::from_secs(60)) };
+        assert!(worker::run(&program, b"x", &b).unwrap_err().contains("cancelled"), "round {round}");
+        t.join().unwrap();
+    }
+    assert_eq!(worker::detached_threads(), 0, "every pipe thread finished and was joined");
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(threads(), before, "no thread left running");
+        assert!(children().is_empty(), "no worker left, not even a zombie: {:?}", children());
+    }
+}

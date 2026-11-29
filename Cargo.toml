@@ -16,6 +16,7 @@ ecad-rules = { path = "crates/ecad-rules" }
 ecad-project = { path = "crates/ecad-project" }
 ecad-editor = { path = "crates/ecad-editor" }
 ecad-exchange = { path = "crates/ecad-exchange" }
+ecad-isolation = { path = "crates/ecad-isolation" }
 # float_roundtrip: saved coordinates read back exactly (projects compare equal after a round trip).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 eframe = "0.37"
@@ -36,6 +37,23 @@ zip = { version = "9", default-features = false }
 # (filesystem and network), applied by the worker to itself, no unsafe code of ours.
 rlimit = "0.10"
 landlock = "0.4"
+# The worker's syscall allowlist on Linux (F04), compiled to seccomp-BPF; no unsafe of ours.
+seccompiler = "0.5"
+libc = "0.2"
+# Windows containment (AppContainer, job objects): Microsoft's bindings, used only by
+# ecad-isolation's Windows adapter.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Isolation",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 # CADCraft, used as a library and pinned to one upstream commit (see docs/CADCRAFT.md).
 # Only ecad-view may depend on these crates.

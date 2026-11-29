@@ -110,21 +110,10 @@ library and reused for the source's next file.
   through a small buffer and counted, its XML scanned for DTDs across chunk boundaries,
   nothing kept. The worker admits it again in full, sheet extents included.
 - Workbooks are then parsed in the **contained worker** (`--table-worker`, a copy of the
-  program, F04). A subprocess alone is not a sandbox, so the worker contains itself before it
-  reads a byte:
-  - **Linux:** resource limits (3 GiB address space, CPU time, no file written, no core, no
-    new processes, eight file descriptors) and a Landlock ruleset (ABI 4) handling every
-    filesystem and TCP access with no rule allowing any: no file opened, created or executed,
-    no bind or connect. Anything short of full enforcement and it refuses to parse.
-  - **Windows and macOS:** no containment without unsafe code, which the workspace forbids,
-    so workbook import is refused there (CSV still imports). Open for an owner decision.
-  - The parent starts it with an empty environment in `/`, gives the whole exchange one
-    deadline (120 s), kills and reaps it before joining its pipe threads (a thread that still
-    doesn't finish is left, never waited for), caps the reply (320 MB) and checks it against
-    every bound in all: rows, columns, 5 million cells, 64 MB of cell text. A crash, a hang, a
-    worker that never reads, endless output or an out-of-bounds reply costs that import.
-  - Production has no in-process parse: without a worker an import is refused. Tests use the
-    real worker (`ecad`, or the acceptance crate's `table-worker`).
+  program, F04), contained by `ecad-isolation` before it reads a byte: see "Workbook worker
+  isolation" below. Production has no in-process parse: without a worker, or where it can't
+  be contained, an import is refused. Tests use the real worker (`ecad`, or the acceptance
+  crate's `table-worker`).
 - No formula is evaluated, no macro run, no external link followed. `.xls`, `.xlsb` and
   `.ods` are refused: save as `.xlsx` or `.csv`.
 - No network, no outside file reads.
@@ -245,6 +234,94 @@ packages aren't signed yet.
   product's exact revision bytes and its assets' contents (F05). A generation alone no longer
   binds it.
 
+## Workbook worker isolation (F04, D48)
+
+Supported: **Excel `.xlsx` and `.xlsm` on Windows and Linux**, parsed in a contained worker;
+macros in `.xlsm` are listed as ignored and never run. **CSV on every system.** Refused
+everywhere: `.xls`, `.xlsb`, `.ods`. Refused on macOS: workbooks (deferred; CSV works).
+
+**Threat model.** A manufacturer list is untrusted. A hostile workbook may try to exploit
+the ZIP, XML or spreadsheet parser to read the user's files (projects, libraries, keys),
+write or plant files, reach the network or local services, start programs, signal or
+attach to other processes, exhaust memory or CPU, hang, or feed the editor a crafted reply.
+The aim is that a compromised parser can do none of these, and that whatever it does the
+import fails closed with nothing written. Out of scope: kernel or hypervisor exploits, and an
+attacker who already runs code as the user.
+
+**Linux** (`ecad-isolation/src/linux.rs`, safe Rust over maintained crates: `landlock`,
+`rlimit`, `seccompiler`). The parent starts the worker with an empty environment in `/` and
+three descriptors (stdin and stdout pipes, stderr `/dev/null`); every other descriptor of the
+parent is close-on-exec. The worker, first thing, before reading input:
+
+1. refuses set-uid or set-gid execution, and any inherited descriptor beyond 0, 1 and 2;
+2. sets resource limits (read back): address space (3 GiB, or less if the parent asks), CPU
+   time (125 s), file size 0, core 0, processes 0, locked memory 0, message queues 0;
+3. applies Landlock (ABI 4): every filesystem access and TCP bind/connect handled, none
+   allowed, fully enforced or refused;
+4. limits itself to three descriptors;
+5. applies a seccomp-BPF **allowlist** (`no_new_privs`): read, write, close, `fstat` on an
+   open descriptor, memory management (never executable), futexes, time, sleeping,
+   randomness, its own signal mask and handlers, `tgkill` to itself only, exit. Every other
+   system call returns `EPERM`: all sockets (TCP, UDP, Unix, abstract, netlink, raw), System
+   V and POSIX IPC, `pipe`, `dup`, `memfd`, `fork`/`clone`/threads, `execve`, `ptrace`,
+   `kill`, `ioctl`, `open`/`openat` of any path, `mmap`/`mprotect` with execute.
+
+`RLIMIT_NPROC` is defence in depth only (privileged users are exempt): the filter is what
+refuses process creation. Root is not refused: with the allowlist no privileged system call
+remains. Without Landlock ABI 4 (Linux 6.7+, enabled), seccomp, or on an architecture the
+filter compiler doesn't know, the worker refuses and the import fails.
+
+**Windows** (`ecad-isolation/src/windows.rs`, the workspace's one module with `unsafe`,
+over Microsoft's `windows-sys`). The parent, without administrator rights:
+
+1. creates (once per user) or derives the AppContainer profile `ElectricStudio.TableWorker`,
+   with **no capabilities** (no `internetClient`, no `privateNetworkClientServer`, no
+   library or user-folder capabilities);
+2. grants that AppContainer read and execute on the worker program file (an installed
+   program usually allows app containers already);
+3. creates a job object: one active process, per-process and job memory limit (3 GiB),
+   per-process CPU-time limit (125 s), all UI restrictions (desktop, clipboard, global
+   atoms, user handles, system parameters, exit), kill on close, die on unhandled exception;
+   no breakaway allowed;
+4. creates the worker **suspended** (`CREATE_SUSPENDED`, `DETACHED_PROCESS`: no console,
+   whose host would be a second process) with an extended attribute list: the AppContainer's
+   security capabilities, as a **less privileged AppContainer** (the `ALL_APPLICATION_PACKAGES`
+   opt-out; Windows 10 1703 and later) — no fallback to a plain AppContainer, which keeps
+   Winsock and only filters traffic; the explicit handle list (the worker's two pipe ends
+   only, so no other inheritable handle reaches it); the job list (the job applies from
+   creation); the child-process restriction; an environment of system and profile locations
+   only (Windows derives the AppContainer's own folders from them); its working folder the
+   system folder;
+5. verifies, while it is suspended, that it is in the job and that its token is an
+   AppContainer token with no capabilities; only then resumes it. Any failure terminates
+   the never-run process and refuses the import.
+
+The worker verifies again, before reading, that its token is an AppContainer token without
+capabilities and that its job has the process, memory, CPU-time and kill-on-close limits;
+otherwise it refuses.
+
+The programs start the dedicated worker `ecad-table-worker` shipped beside them (the parser
+alone: it imports only the C runtime, `kernel32`, `advapi32`, `bcryptprimitives`, `ws2_32` and
+`ntdll`), or a copy of themselves when it is absent.
+
+**What a contained worker can still reach** is what the operating system and the runtime need
+to run any program: on Windows the system's own libraries and folders that Windows grants to
+all restricted application packages, and its AppContainer's own profile folder (Winsock
+can't even start); on
+Linux the libraries already mapped at start-up and its three descriptors. It can't reach the
+user's, the project's or the library's files, the network (loopback included), local IPC,
+other processes, or the desktop. The tests show this per platform rather than assuming it.
+
+**Supervision** (`ecad-exchange/src/worker.rs`). One deadline (120 s) covers starting,
+writing the request, the reply and the exit; a cancellation flag is checked throughout. A
+reply counts only if it is complete and the worker then exits by itself with status 0 within
+the deadline: a valid reply followed by a hang, a crash or a non-zero exit is refused. On the
+deadline, a cancellation, an oversized reply (320 MB) or a broken pipe the worker is killed
+(Windows: its whole job) and reaped with a bounded wait; the pipe threads are joined once they
+have finished, waited for a bounded time, and otherwise left and counted (never seen in the
+tests). The reply is untrusted: checked against every bound in all (rows, columns, 5 million
+cells, 64 MB of cell text) before anything uses it.
+
 ## Project format 3 (D45)
 
 A project with M9 data (products beyond the format 2 fields, objects, libraries, selections,
@@ -278,9 +355,7 @@ and matching its hash. History and recovery are unchanged.
   base: every difference from an existing product is a conflict. Repeated imports belong in a
   library.
 - Packages aren't signed; manifests and hashes give integrity, not authentication.
-- Excel workbooks import only on Linux, where the worker is contained (Landlock and resource
-  limits); on Windows and macOS they are refused (no containment without unsafe code), CSV
-  works everywhere. A Windows sandbox (AppContainer or a job object with a restricted token)
-  needs an owner decision on a reviewed unsafe boundary or a vetted crate.
+- Excel workbooks import on Windows and Linux in the contained worker; on macOS they are
+  refused (deferred), CSV works everywhere. Linux needs Landlock ABI 4 (6.7+) and seccomp.
 - Real manufacturer files are not in the public repository; interoperability with them has not
   been validated here.

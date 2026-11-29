@@ -240,8 +240,9 @@ verifications. After the independent review (F01–F09): one product resolver fo
 reference; compatibility from the data (absent ratings are findings) with selections
 re-evaluated on every check; one consequence test (`Project::product_consequences`) that makes
 any terminal-pattern, classification, first-selection or removal effect a person-reviewed
-replacement on every path (D46); a self-containing workbook worker (Landlock and resource
-limits on Linux; workbook import refused elsewhere); library commits bound to the library's
+replacement on every path (D46); a contained workbook worker (D48, `crates/ecad-isolation`: resource limits, Landlock
+and a seccomp allowlist on Linux; a less privileged AppContainer and a job object on Windows;
+macOS deferred); library commits bound to the library's
 id, generation and manifest digest, with every managed path guarded; exact, reported direct
 imports (D47); the content hash over the canonical object closure; desktop library authoring
 and an explicit layout-item migration to product ids. Details: [LIBRARY.md](LIBRARY.md).

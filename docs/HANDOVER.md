@@ -5,7 +5,7 @@ merged PR.
 
 ## Where things stand
 
-- **Architecture:** approved and merged (PR #31). All decisions D1–D47 are resolved (D45–D47
+- **Architecture:** approved and merged (PR #31). All decisions D1–D48 are resolved (D45–D48
   approved by the owner in the M9 review, 29 Nov 2026):
   - docs/PLATFORM-ARCHITECTURE.md holds the architecture and its decision record;
   - docs/ROADMAP.md holds the milestones and acceptance criteria.
@@ -13,8 +13,9 @@ merged PR.
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
 - **Current milestone:** M9, component library: **implemented, independent review corrections
-  F01–F09 made** in PR #53 (branch `m9-component-library`), open for ChatGPT's verification;
-  not accepted, not merged. PR #32 kept unchanged as the historical reference. See "M9
+  F01–F09 made, and the F04 security correction (D48) completed** in PR #53 (branch
+  `m9-component-library`), open for final security and acceptance verification; not accepted,
+  not merged. PR #32 kept unchanged as the historical reference. See "M9
   implementation" and "M9 review corrections" below, [LIBRARY.md](LIBRARY.md) and the
   [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
@@ -744,7 +745,7 @@ stays open for verification; PR #32 stays the historical draft; #39 and #51 stay
 | F01 references | `catalogue::resolve_product` everywhere (project and libraries, query, edit, replace, take, CLI, MCP): every reading collected and deduplicated, ambiguity and `id:` collisions refused, no fall-through past an ambiguous preferred library, `lib:<library>/<ref>`, maker-qualified labels, duplicate library names and unopenable libraries handled | `f01_references_collect_every_reading_and_refuse_ambiguity_everywhere` |
 | F02 compatibility | Missing or unparsed ratings are findings; `Device.selection` records product, definition and accepted findings; `incompatible-selection` check and release blocker, re-evaluated on every check; person's mapping validated (exists, role, unique); wired terminals can't be accepted unmatched | `f02_compatibility_needs_the_data_and_an_accepted_draft_never_releases`, `f02_reconciliation_needs_a_real_target_and_wired_terminals_stay_flagged` |
 | F03 bypasses | `Project::product_consequences`; `refresh_product` → Replace; `revise_product`, `remove_device_product` (Replace); `edit_product`/`add_device_product` refuse consequences; change sets gain Replace from their effect; automation refuses; the Session's old part controls (`AddPart`, `UpdatePart`, `PartSize`, `PartContacts`, `RemovePart`, device part edits) go through `product_commands`: previewed with mapping, findings and safety, `ConfirmProductChange { confirm_safety }`; unmatched terminals computed from patterns | `f03_consequential_product_changes_are_reviewed_on_every_path`, `f03_the_app_s_old_part_controls_preview_consequential_changes_with_their_safety_impact`; existing safety test now uses `revise_product` for a classification change (on purpose) |
-| F04 worker | Rewritten `ecad_exchange::worker`: no production in-process parse; Linux containment (rlimits AS 3 GiB, CPU, FSIZE 0, CORE 0, NPROC 0, NOFILE 8; Landlock ABI 4 over all filesystem and TCP access, fully enforced or refused); empty environment; one deadline; kill and reap before joining; capped reply (320 MB); aggregate bounds (5 M cells, 64 MB text); streaming parent admission (`zipsafe::scan`); debug-only misbehaviour hooks; workbook import refused on Windows and macOS. Acceptance uses a real worker binary (`tests/acceptance/src/bin/table-worker.rs`); MCP starts its own | `crates/ecad-cli/tests/worker.rs` (hang, never reads, flood, out-of-bounds reply, crash, Linux containment probe: no file read or write, no TCP, no exec; hostile sparse sheet and garbage in the worker; refusal elsewhere); `zipsafe` scan test (DTD split across chunks) |
+| F04 worker (completed by "F04 security correction" below) | Rewritten `ecad_exchange::worker`: no production in-process parse; Linux containment (rlimits AS 3 GiB, CPU, FSIZE 0, CORE 0, NPROC 0, NOFILE 8; Landlock ABI 4 over all filesystem and TCP access, fully enforced or refused); empty environment; one deadline; kill and reap before joining; capped reply (320 MB); aggregate bounds (5 M cells, 64 MB text); streaming parent admission (`zipsafe::scan`); debug-only misbehaviour hooks; workbook import refused on Windows and macOS. Acceptance uses a real worker binary (`tests/acceptance/src/bin/table-worker.rs`); MCP starts its own | `crates/ecad-cli/tests/worker.rs` (hang, never reads, flood, out-of-bounds reply, crash, Linux containment probe: no file read or write, no TCP, no exec; hostile sparse sheet and garbage in the worker; refusal elsewhere); `zipsafe` scan test (DTD split across chunks) |
 | F05 storage | Every managed library and object path guarded (links, reparse points, non-plain files refused), exclusive temporary files, quarantine validated; `Change` bound to library id, generation and manifest digest; references, aliases, manufacturers, source keys validated before publishing; `ecad library add --expect` bound to library, product bytes and asset contents | `library::tests::changes_are_bound_to_the_exact_library_and_manifest_reviewed`, `links_and_odd_files_in_a_library_are_refused` (Unix); CLI `a_library_is_created_…` (stale product refused) |
 | F06 imports | `ImportReview`: exact plan, commands, impact, project state, source digest; stale decisions and confirmations refused; safety shown and confirmed; reports (`RecordKind::Import`: applied, unchanged, cancelled, refused) written with the next save | `f06_a_direct_import_applies_exactly_what_was_previewed_and_is_reported` |
 | F07 verification | Used products everywhere; no provenance never verification; safety data always required; `VerificationPolicy` and `set_verification_policy` (Verify, not MCP); completion bound to the definition hash; records and packages bring none | `f07_verification_covers_every_used_product_and_no_record_brings_its_own`; conveyor tests updated on purpose (below) |
@@ -791,8 +792,8 @@ full size (50,000 products): commit 34.2 s (was 37 s), reopen 1.3 s, re-plan 1.9
 
 **Limitations:**
 
-- Excel import is refused on Windows and macOS: no worker containment without unsafe code
-  (owner decision open on a Windows sandbox). CSV imports everywhere.
+- (Superseded by D48 and "F04 security correction" below: Excel imports contained on Windows
+  too.) Excel import was refused on Windows and macOS at `7073842`.
 - Landlock needs Linux 6.7+ (ABI 4) enabled in the kernel; elsewhere on Linux the worker
   refuses and workbook import fails closed.
 - Library authoring in the app is a minimal form (create, edit a field, verify, import), not
@@ -801,4 +802,115 @@ full size (50,000 products): commit 34.2 s (was 37 s), reopen 1.3 s, re-plan 1.9
 - #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
 
 **Final head and CI:** see the PR #53 comment for this cycle (exact head, six job results).
+
+## F04 security correction (D48)
+
+Focused follow-up review of `7073842` ([review](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7257941641)):
+Excel import had to be natively contained on Windows too, Landlock's TCP rules were not
+network isolation on Linux, `RLIMIT_NPROC` doesn't stop privileged process creation, and the
+supervisor could accept a reply from a failed worker or block on a pipe join.
+
+**Owner decision D48** (29 Nov 2026; PLATFORM-ARCHITECTURE decision record, ROADMAP): native,
+isolated Excel import is mandatory on Windows and Linux; a narrowly scoped isolation adapter
+may use `unsafe`; the workspace-wide prohibition stays elsewhere; maintained safe wrappers and
+official OS APIs preferred; macOS native Excel deferred; unsupported formats refused; CSV
+everywhere; no WSL, VM, Windows Sandbox or administrator rights; M9 not acceptable until F04 is
+resolved and validated. AGENTS.md records the one exception.
+
+**Design and threat model:** docs/LIBRARY.md "Workbook worker isolation".
+
+**New crate `crates/ecad-isolation`** (the platform adapter): `spawn`, `contain_self`,
+`Process` (try_wait, bounded kill), `Limits`; safe interface, no raw handle leaves it.
+
+- `linux.rs`, safe Rust over `landlock` 0.4, `rlimit` 0.10 and `seccompiler` 0.5 (rust-vmm,
+  maintained; it sets `no_new_privs` and installs the BPF): set-uid refusal, inherited
+  descriptor refusal, resource limits read back, Landlock ABI 4 fully enforced, three
+  descriptors, a seccomp **allowlist** (default `EPERM`). The only `unsafe` is
+  `raw_probes` (debug builds only): raw system calls with integer arguments to show the
+  filter refuses calls the standard library has no safe wrapper for.
+- `windows.rs`, the workspace's one `unsafe` module, over `windows-sys` 0.61 (Microsoft):
+  AppContainer profile and SID (`CreateAppContainerProfile`,
+  `DeriveAppContainerSidFromAppContainerName`, freed with `FreeSid`), the program's ACL
+  (`GetNamedSecurityInfoW`, `SetEntriesInAclW`, `SetNamedSecurityInfoW`, `LocalFree`), job
+  object (`CreateJobObjectW`, `SetInformationJobObject`, `TerminateJobObject`,
+  `AssignProcessToJobObject`, `IsProcessInJob`, `QueryInformationJobObject`), pipes
+  (`CreatePipe`, `SetHandleInformation`), the attribute list
+  (`Initialize/Update/DeleteProcThreadAttributeList`), `CreateProcessW` suspended,
+  `ResumeThread`, `TerminateProcess`, token checks (`OpenProcessToken`,
+  `GetTokenInformation`), `WaitForSingleObject`, `GetExitCodeProcess`,
+  `GetSystemDirectoryW`, `GetLastError`; test helpers (debug builds) `DuplicateHandle`,
+  `CompareObjectHandles`, `CreateNamedPipeW`. Every block has a `SAFETY:` comment and one
+  operation (`clippy::undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` denied);
+  every handle, SID, ACL and attribute list is owned by a guard (`Handle`, `Sid`, `Local`,
+  `Attributes`) released on every path; every return value checked. The crate's own lint
+  table denies `unsafe_code` and allows it on that module only.
+- `ecad-table-worker`, a dedicated worker program (in `ecad-cli`), shipped beside the
+  programs and preferred by `use_own_worker`; the Windows build artifact includes it.
+- `ecad-exchange/src/worker.rs`: the supervisor rewritten on `ecad-isolation` (one deadline,
+  cancellation, exit-before-accept, bounded kill and reap, bounded joins with a counter of
+  detached threads), and debug-only misbehaviour hooks run **after** containment.
+
+**Regressions (each run on the real OS):** `crates/ecad-cli/tests/worker.rs` and
+`worker_leaks.rs`; acceptance `f04_a_workbook_the_worker_refuses_changes_no_project_and_saves_nothing`
+and the worker-refused workbook in `m9_hostile_files_and_faults_change_nothing`.
+
+| Requirement | Test | Linux | Windows |
+| --- | --- | --- | --- |
+| Legitimate `.xlsx` parses contained | `a_legitimate_workbook_parses_in_the_contained_worker`; acceptance Excel source | pass | pass (less privileged AppContainer) |
+| `.xlsm` parses, macros never run | `a_macro_workbook_parses_and_its_macros_are_never_run` | pass | pass |
+| Containment failure refused (worker side, parent side) | `a_worker_that_cant_be_contained_is_refused_on_both_sides` | pass | pass (never resumed) |
+| No worker configured | `without_a_worker_a_workbook_is_refused` | pass | pass |
+| Reads of controlled files, directory listing, user profile | probe `read-file`, `list-dir`, `user-profile` | EPERM | access denied |
+| Writes | probe `write-file` (and the fixture checked untouched) | EPERM | access denied |
+| TCP, UDP | probes `tcp-connect`, `tcp-listen`, `udp-send`, `udp-socket`; fixtures receive nothing | EPERM | Winsock can't start (10107) |
+| Local IPC | Unix and abstract sockets, System V msg/shm/sem, `pipe`, `memfd`, netlink; named pipe | EPERM | access denied |
+| Child processes | `spawn-process`, `spawn-process-direct`, `fork`, `spawn-thread`; `ptrace`, `kill` parent | EPERM | blocked (error 367, child-process policy) |
+| Inherited descriptors / handles | `on_linux_an_inherited_descriptor_is_refused` (fd 5 via a shell); `dup`; `on_windows_no_handle_beyond_the_pipes_is_inherited` (checked from the parent) | refused | not inherited |
+| Memory exhaustion | `memory_is_limited_by_the_operating_system` (512 MB limit) | 448 MB reserved, then refused | 480 MB, then refused |
+| CPU exhaustion | `cpu_time_is_limited_by_the_operating_system` (1 s limit) | killed at 1.0 s (SIGKILL) | killed at 5–7 s (job time limit, checked periodically; 0xC0000044) |
+| Hung worker, never reads, excessive output | `a_hung_worker…`, `a_worker_that_never_reads…`, `excessive_output…` | killed at the deadline | same |
+| Malformed and out-of-bounds replies | `malformed_and_out_of_bounds_replies_are_refused` | refused | refused |
+| Crash | `a_crash_costs_only_the_import` | refused | refused |
+| Valid reply then hang / then failure | `a_valid_reply_from_a_worker_that_then_hangs_or_fails_is_refused` | refused | refused |
+| Cancellation | `cancelling_stops_the_worker_at_once` | < 1 s | < 1 s |
+| Repeated timeouts and cancellations leak nothing | `repeated_timeouts_and_cancellations_leak_nothing` (20 failures) | 0 detached threads, thread count back, no child or zombie | 0 detached threads |
+| Hostile workbooks in the worker | `hostile_workbooks_are_refused_in_the_worker`; acceptance hostile set | refused | refused |
+| No engineering write after a failed import | acceptance `f04_…`, hostile set | pass | pass |
+
+Windows validation ran on GitHub's hosted Windows Server runner (rustc 1.100.1) on a scratch
+branch, then in the PR's final checks; it isn't available locally (no Windows machine or
+target here) and cross-compilation is not taken as evidence. The hosted runner's account is an
+elevated administrator, so the "no administrator rights" property rests on the APIs used
+(per-user AppContainer profiles, no privilege requested), not on a run as a standard user;
+the AppContainer token is the same either way.
+
+Found on the way and fixed: a console host is a second process (the job's one-process limit
+failed DLL initialisation), so the worker starts without a console (`DETACHED_PROCESS`);
+AppContainer creation needs the profile location variables in the environment block; a plain
+AppContainer keeps Winsock (sockets open, traffic only filtered), so the less privileged one
+is required, with no fallback; the worker's strict handle checks crash on a query of an
+invalid handle, so handle leakage is checked from the parent.
+
+**Supported:** `.xlsx`, `.xlsm` on Windows 10 1703+ and Linux 6.7+ (Landlock ABI 4 enabled)
+on x86-64 and AArch64; CSV everywhere; `.xls`, `.xlsb`, `.ods` refused; workbooks on macOS
+refused.
+
+**Local validation** (rustc 1.97): fmt, clippy `-D warnings`, `cargo test --workspace` (all
+targets), official MCP client check and desktop approval test. Benchmarks are unchanged by
+this correction (the worker isn't on their paths): open 14,028,030, save 32,785,728, check
+29,645,223 instructions locally; smoke counts match.
+
+**Limitations and technical debt:**
+
+- The Windows CPU limit is enforced by the job's periodic accounting (stopped within
+  seconds, not at the exact limit); the deadline (120 s) bounds the rest.
+- The worker-side check can't always tell a less privileged AppContainer from a plain one
+  (older systems don't answer the query); the parent creates the less privileged one or
+  refuses.
+- The AppContainer profile `ElectricStudio.TableWorker` stays registered per user (Windows
+  keeps profiles; no data is in it).
+- The DXF/DWG underlay worker (`ecad-view`, CADCraft) still uses the older, uncontained
+  pattern; moving it onto `ecad-isolation` is follow-on work outside M9.
+- macOS: workbooks refused (deferred by D48).
+- #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
 
