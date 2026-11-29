@@ -289,6 +289,20 @@ pub mod probe {
                         .map_err(e)
                 }),
             ),
+            (
+                // Without opening a null device first: the creation itself must be refused.
+                "spawn-process-direct",
+                Box::new(move || {
+                    std::process::Command::new(if cfg!(windows) { "C:\\Windows\\System32\\cmd.exe" } else { "/bin/sh" })
+                        .args(if cfg!(windows) { ["/c", "exit"] } else { ["-c", "exit"] })
+                        .stdin(std::process::Stdio::inherit())
+                        .stdout(std::process::Stdio::inherit())
+                        .stderr(std::process::Stdio::inherit())
+                        .spawn()
+                        .map(|mut c| format!("started: {:?}", c.wait()))
+                        .map_err(e)
+                }),
+            ),
         ];
         #[cfg(unix)]
         {
