@@ -5,15 +5,17 @@ merged PR.
 
 ## Where things stand
 
-- **Architecture:** approved and merged (PR #31). All decisions D1–D43 are resolved:
+- **Architecture:** approved and merged (PR #31). All decisions D1–D44 are resolved:
   - docs/PLATFORM-ARCHITECTURE.md holds the architecture and its decision record;
   - docs/ROADMAP.md holds the milestones and acceptance criteria.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** M8, machine structure: **implemented in PR #52, independent review
-  findings F01–F06 corrected in the same PR, ready for focused verification** (left open; not
-  accepted; M9 not started). See "M8 plan and state" and "M8 review corrections".
+- **Current milestone:** M9, component library (authorized; implementation not started).
+  M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
+  successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
+  closed. [Independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).
+  See "M8 plan and state" and "M8 review corrections".
 - **D44 (approved 28 Nov 2026):** device tags stay unique project-wide by default;
   section-scoped numbering is an optional project policy in its own milestone, **S2**, before
   M11/M12 (ROADMAP). Not implemented in M8.
@@ -29,7 +31,7 @@ merged PR.
   - **Save scalability:** #51 tracks the explained save overhead and workflow-history profiling before production release.
   - **Outstanding pre-release gate:** qualified D41 Legion benchmark ([#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39)) when access returns;
     retain recorded conditions and cold/warm timing and RSS evidence before first production release.
-- **On hold:** PR #32 (component library, draft), reused in M9 after reconciliation (D13).
+- **M9 input:** PR #32 (component library, draft), to be reconciled against D37 and the current model before reuse (D13); do not merge it unchanged.
 
 ## How to build and test
 
@@ -525,3 +527,9 @@ Known limitations and review points (M10):
   an indexed check belongs with the profiling follow-up below, before projects of thousands
   of terminals. Allocation blocks moved by under 1%. Wall clock remains unqualified until
   the Legion run (#39).
+
+## M8 formal acceptance closure (29 Nov 2026)
+
+PR #52 merged at `3efab31`. All six exact-head checks at `e6480c62fec0c04faf4343bac0c7aad869f50e6f` passed. Both Linux and Windows executed the F01–F06 and F01.1/F05.1 regressions and full conveyor registry acceptance. The resolver collects UUID, tag and full-designation matches, deduplicates identity and refuses conflicts, including conflicting explicit selectors. Legacy tags are unchanged; pathological selector collisions fail closed. [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46245650761), [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46245650818), [independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).
+
+Final benchmark counts match. Save 31,764,900 instructions (+2.24% vs accepted AI0, +0.06% vs prior M8), open 13,152,746; save/open allocations 12,020/13,579 unchanged from prior M8. Hosted timing remains unqualified. #39 is mandatory before production release; #51 remains open. Interactive desktop operation remains untested manually; session tests and Windows build passed. M8 accepted; M9 authorized. D44/S2 remains a separate planned milestone before M11/M12. No production release or electrical safety certification implied.

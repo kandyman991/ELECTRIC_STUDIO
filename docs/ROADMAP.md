@@ -1,10 +1,10 @@
 # Roadmap: machine-centric platform
 
-**Status: architecture approved and merged (PR #31, 27 Nov 2026), all decisions D1–D43
+**Status: architecture approved and merged (PR #31, 27 Nov 2026), all decisions D1–D44
 resolved. M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
-AI0 formally accepted (28 Nov 2026, PR #50); M8 implemented in PR #52 and corrected after its
-independent review (F01–F06), ready for focused verification (not accepted). D44: numbering
+AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
+after independent review and focused resolver verification; M9 authorized. D44: numbering
 stays project-wide by default; section-scoped numbering is the optional S2 milestone.** Pairs with
 [PLATFORM-ARCHITECTURE.md](PLATFORM-ARCHITECTURE.md).
 
@@ -17,9 +17,9 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | M10 format 2 | Implemented: M10a (#37), M10b (#38), M10c (#40), M10b′ and M10d (#41); review findings R1–R8 corrected in #42 (canonical `bridges.json`, fail-closed format 2, undrawn coverage); **Accepted**: #42 merged at `6e223ec`; [final corrective acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/42#issuecomment-7236646425) |
 | S0 stable numbering | Implemented: S0a (#44), S0b (#45), S0c (#46); **accepted on verified corrective merge** (see HANDOVER.md) |
 | AI0 engineering interface | **Accepted:** corrective PR #50 merged at `8e51bd9` after all six exact-head checks passed at `cb69a20`; full conveyor registry/MCP build, atomic forty-operation transaction, byte-exact undo and -F3 safety tests pass on Linux and Windows. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/50#issuecomment-7241059749). Save profiling #51 and qualified Legion #39 remain pre-release follow-ups. |
-| M8 machine structure | **Implemented (PR #52); review findings F01–F06 corrected, ready for focused verification** (left open; not accepted; M9 not started). Evidence: HANDOVER.md "M8 plan and state" and "M8 review corrections" |
+| M8 machine structure | **Accepted:** PR #52 merged at `3efab31` after all six exact-head jobs passed at `e6480c6`. F01–F06 and focused resolver follow-up closed. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876). |
 | S2 section-scoped numbering | **Planned** (D44, approved 28 Nov 2026); not started |
-| Components library (PR #32) | Draft, **on hold** (D13). Its compatible parts are reused in M9 |
+| M9 component library | **Authorized**, not started. Reconcile draft PR #32 against D37 and current model; reuse compatible parts (D13). |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.
