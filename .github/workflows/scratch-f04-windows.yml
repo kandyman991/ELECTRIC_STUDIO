@@ -13,6 +13,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p ecad-isolation --all-targets --no-deps --locked -- -D warnings
       - run: cargo test -p ecad-isolation -p ecad-exchange --locked
+      - run: cargo test -p ecad-cli --test worker_modes --locked -- --nocapture
       - run: cargo test -p ecad-cli --test worker --locked -- --nocapture --test-threads=1
       - run: cargo test -p ecad-cli --test worker_leaks --locked -- --nocapture
       - run: whoami /groups /priv

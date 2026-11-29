@@ -369,6 +369,7 @@ pub fn exchange(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Res
     let options = ecad_isolation::Options {
         limits: bounds.limits,
         fail_verification_for_test: bounds.fail_verification_for_test,
+        windows_mode_for_test: None,
     };
     let spawned = ecad_isolation::spawn(program, &args, &options)?;
     let mut process = spawned.process;

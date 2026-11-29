@@ -341,6 +341,27 @@ fn job(limits: &Limits) -> Result<Handle, String> {
     Ok(job)
 }
 
+#[cfg(debug_assertions)]
+fn job_without_ui(limits: &Limits) -> Result<Handle, String> {
+    let j = job(limits)?;
+    let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS { UIRestrictionsClass: 0 };
+    // SAFETY: a valid structure of the size passed, read during the call only.
+    let ok = unsafe {
+        SetInformationJobObject(
+            j.0,
+            JobObjectBasicUIRestrictions,
+            (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+        )
+    };
+    if ok == 0 { Err(last_error("SetInformationJobObject (no UI limits)")) } else { Ok(j) }
+}
+
+#[cfg(not(debug_assertions))]
+fn job_without_ui(limits: &Limits) -> Result<Handle, String> {
+    job(limits)
+}
+
 /// An anonymous pipe: (the child's end, inheritable; the parent's end, not inheritable).
 fn pipe(child_reads: bool) -> Result<(Handle, Handle), String> {
     let sa = SECURITY_ATTRIBUTES {
@@ -485,7 +506,16 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
     let (child_out, parent_out) = pipe(false)?;
     // Less privileged first; a plain AppContainer where the system refuses it.
     let mut last = String::new();
-    for lpac in [true, false] {
+    let forced = options.windows_mode_for_test.filter(|_| cfg!(debug_assertions));
+    let modes: Vec<bool> = match forced {
+        Some((lpac, _)) => vec![lpac],
+        None => vec![true, false],
+    };
+    let job = match forced {
+        Some((_, false)) => job_without_ui(&limits)?,
+        _ => job,
+    };
+    for lpac in modes {
         match create(program, args, &limits, &sid, &job, &child_in, &child_out, lpac) {
             Ok((process, thread)) => {
                 let verified = verify(&process, &job, options);
