@@ -1,7 +1,7 @@
 # Machine-centric platform: architecture proposal
 
-**Status: all architectural decisions D1–D47 resolved with conditions (27 Nov 2026; D44 on
-28 Nov 2026, during the M8 review; D45–D47 on 29 Nov 2026, during the M9 review); final
+**Status: all architectural decisions D1–D48 resolved with conditions (27 Nov 2026; D44 on
+28 Nov 2026, during the M8 review; D45–D48 on 29 Nov 2026, during the M9 review); final
 revision for independent architecture review.** Nothing here is implemented. No implementation work (including the component library
 in draft PR #32) starts until this revision is approved. The decision record, with each
 decision's approved conditions, is at the end: [Decision record](#decision-record). Where an
@@ -1751,6 +1751,7 @@ Reviewed by the owner with an independent technical reviewer on 27 Nov 2026: D1�
 | D45 | Project format 3 | Projects with M9 component-library data are written in **format 3**; formats 1 and 2 stay readable, identities and content preserved. The upgrade is **explicit, when M9 data is first persisted,** with a migration notice before saving and the original project kept recoverable (`.ecad/backup-before-format-3`). Older versions refuse format 3; **never downgraded silently;** untouched format 2 projects are not rewritten. The migration is transactional and crash-safe; approvals are not reused across it (the committed revision changes) | 4.7, 9 |
 | D46 | Verify and Replace classes | **Person-controlled, with no unattended automation:** only a person verifies data or marks a custom product complete; assistants may prepare replacement proposals but never approve or apply them; a replacement approval includes the actual terminal mapping and the compatibility findings; **an accepted incompatible draft never becomes releasable;** a change whose effect is a replacement (terminal pattern, classification, first selection of a wired, drawn or safety device, removal) takes the Replace class whatever its operations; all AI0 authorisation and safety boundaries stay | 11.3, 11.5, 12.6 |
 | D47 | Direct catalogue imports | **Fail closed:** conflicts with existing data need explicit resolution and existing data is never silently overwritten; the confirmation is bound to the exact reviewed plan and commands (project state, source digest, decisions, impact); the import report and change records persist with the engineering change in one transaction (applied, unchanged, cancelled and refused imports alike); transactional rollback and undo preserved | 5.1, 11.4 |
+| D48 | Workbook import isolation | **Native, securely isolated Excel import is mandatory on Windows and Linux;** macOS native Excel deferred; unsupported workbook formats (`.xls`, `.xlsb`, `.ods`) stay explicitly refused; CSV stays available on every supported platform. **A narrowly scoped platform isolation adapter may use `unsafe`** where necessary (`crates/ecad-isolation`, its Windows module and debug-only Linux probes), preferring maintained safe wrappers and official OS APIs; the workspace-wide prohibition stays everywhere else (parser, model, editor, persistence, UI). Windows: AppContainer (less privileged where accepted) without capabilities and a job object, confined at creation and verified before the worker runs; Linux: resource limits, Landlock and a seccomp allowlist applied before input. No WSL, Hyper-V, virtual machine, Windows Sandbox or administrator rights for ordinary imports. **M9 can't be accepted until F04 is resolved and validated** | 5.1, LIBRARY.md |
 
 Also confirmed as foundational: **minimal-impact changes** across all workspaces, generators,
 library updates and AI operations, for unreleased projects too (section 12).
@@ -1763,8 +1764,6 @@ The approved conditions of D1–D29 stand, in particular:
 
 ### Open
 
-**None.** Every architectural decision raised so far (D1–D47) is resolved with conditions.
-One limitation is recorded for an owner decision, not open as architecture: on Windows (and
-macOS) the workbook worker has no filesystem or network containment without unsafe code, so
-Excel import is refused there and CSV import used (section 5.1, LIBRARY.md).
+**None.** Every architectural decision raised so far (D1–D48) is resolved with conditions.
+Native macOS Excel import is deferred by D48.
 Details left to the milestones are listed in section 16.
