@@ -1,0 +1,18 @@
+name: scratch F04 Windows containment
+on:
+  push:
+    branches: [scratch-f04-windows]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p ecad-isolation -p ecad-exchange -p ecad-cli --all-targets --locked -- -D warnings
+      - run: cargo test -p ecad-isolation -p ecad-exchange --locked
+      - run: cargo test -p ecad-cli --test worker --locked -- --nocapture --test-threads=1
+      - run: cargo test -p ecad-cli --test worker_leaks --locked -- --nocapture
+      - run: whoami /groups /priv

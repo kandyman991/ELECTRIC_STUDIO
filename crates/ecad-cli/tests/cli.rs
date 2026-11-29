@@ -266,7 +266,7 @@ fn a_library_is_created_imported_through_the_worker_packaged_and_used() {
     } else {
         let o = ecad(&["library", "import", l, xlsx.to_str().unwrap(), "--source", "Example"]);
         assert_eq!(o.status.code(), Some(2), "{}", text(&o));
-        assert!(text(&o).contains("only on Linux"), "{}", text(&o));
+        assert!(text(&o).contains("only on Windows and Linux"), "{}", text(&o));
         let csv = dir.path().join("list.csv");
         std::fs::write(
             &csv,

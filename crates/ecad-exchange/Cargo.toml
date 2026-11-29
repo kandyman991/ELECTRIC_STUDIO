@@ -14,10 +14,8 @@ zip = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rlimit = { workspace = true }
-landlock = { workspace = true }
+# The workbook worker's containment (F04).
+ecad-isolation = { workspace = true }
 
 [lints]
 workspace = true

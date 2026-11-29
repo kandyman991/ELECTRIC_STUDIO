@@ -131,6 +131,24 @@ fn excel_source(dir: &Path) -> library::Library {
     l
 }
 
+/// A workbook whose only sheet names cell A9999999: admitted by the parent's streaming scan,
+/// refused by the worker's full admission.
+fn sparse_workbook() -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    w.start_file("[Content_Types].xml", o).unwrap();
+    w.write_all(b"<Types/>").unwrap();
+    w.start_file("xl/workbook.xml", o).unwrap();
+    w.write_all(b"<workbook/>").unwrap();
+    w.start_file("xl/worksheets/sheet1.xml", o).unwrap();
+    w.write_all(
+        b"<worksheet><sheetData><row r=\"9999999\"><c r=\"A9999999\"><v>1</v></c></row></sheetData></worksheet>",
+    )
+    .unwrap();
+    w.finish().unwrap().into_inner()
+}
+
 /// Lower one registry operation with the libraries and apply it to `p`.
 fn op(ctx: &Context, p: &mut Project, name: &str, args: Value) -> Value {
     let l = registry::lower_with(ctx, p, name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -231,7 +249,7 @@ fn m9_imports_profiles_identities_conflicts_reports_and_packages() {
     assert_eq!(l.manifest.products[&pb_id].history.len(), 2);
 
     // Excel, another source: the same maker's numbers are the same products. Parsed in the
-    // contained worker (Linux); refused elsewhere, where no containment exists (F04).
+    // contained worker (Windows, Linux); refused elsewhere (macOS, deferred; F04).
     ecad_exchange::worker::use_worker(Some(env!("CARGO_BIN_EXE_table-worker").into()));
     let l = if ecad_exchange::worker::supported() {
         excel_source(&dir)
@@ -240,7 +258,7 @@ fn m9_imports_profiles_identities_conflicts_reports_and_packages() {
         let l = library::open(&dir).unwrap();
         let e = lib::prepare_import(&l, "liste.xlsx", &book, &profile("Example DE"), &Decisions::default(), &actor())
             .unwrap_err();
-        assert!(e.contains("only on Linux"), "{e}");
+        assert!(e.contains("only on Windows and Linux"), "{e}");
         l
     };
 
@@ -319,6 +337,12 @@ fn m9_hostile_files_and_faults_change_nothing() {
     assert!(try_import("huge.csv", &huge).unwrap_err().contains("over 64 MB"));
     // A legacy binary workbook.
     assert!(try_import("old.xls", &[0xd0, 0xcf, 0x11, 0xe0]).is_err());
+    // A workbook the parent admits but the contained worker refuses (a sheet naming a
+    // far-away cell): the import fails in the worker and nothing is written (F04).
+    if ecad_exchange::worker::supported() {
+        ecad_exchange::worker::use_worker(Some(env!("CARGO_BIN_EXE_table-worker").into()));
+        assert!(try_import("sparse.xlsx", &sparse_workbook()).unwrap_err().contains("row"));
+    }
     assert_eq!(files_of(&dir), before, "hostile files wrote nothing");
 
     // A fault mid-import (after some objects, before the manifest): the library is unchanged.
@@ -1491,4 +1515,41 @@ fn f09_libraries_are_authored_in_the_app_and_layout_items_migrate_to_product_ids
     assert!(bom.iter().any(|b| b.number == "EX-RAIL-35" && b.quantity == rails.len() as u32), "{bom:?}");
     // The product is in use now: it can't be removed while a layout item names it.
     assert!(p.clone().apply(Command::RemovePart(rail)).is_err());
+}
+
+#[test]
+fn f04_a_workbook_the_worker_refuses_changes_no_project_and_saves_nothing() {
+    use ecad_editor::session::{Session, UiEvent};
+    if !ecad_exchange::worker::supported() {
+        return;
+    }
+    ecad_exchange::worker::use_worker(Some(env!("CARGO_BIN_EXE_table-worker").into()));
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, _) = conveyor_with_library(root.path());
+    let before = files_of(&pdir);
+    let mut s = Session::open(&pdir).unwrap();
+    let project = s.frame(None, [0, 0, 0]).parts.clone();
+    let bad = root.path().join("sparse.xlsx");
+    std::fs::write(&bad, sparse_workbook()).unwrap();
+    s.handle(UiEvent::ImportParts { path: bad });
+    let f = s.frame(None, [0, 0, 0]);
+    assert!(f.status.starts_with("Import failed") && f.status.contains("row"), "{}", f.status);
+    assert!(f.product_change.is_none(), "nothing to confirm");
+    assert_eq!(f.parts, project, "the project is unchanged");
+    s.handle(UiEvent::Save);
+    // Only the import's refusal report is written, with no engineering change.
+    let records = change::records(&pdir).unwrap();
+    assert!(
+        records.iter().all(|r| r.kind != change::RecordKind::Import || r.outcome.starts_with("refused")),
+        "{records:?}"
+    );
+    let after: Vec<String> = files_of(&pdir)
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| !n.starts_with("changes/") && !n.starts_with(".ecad"))
+        .collect();
+    let was: Vec<String> =
+        before.into_iter().map(|(n, _)| n).filter(|n| !n.starts_with("changes/") && !n.starts_with(".ecad")).collect();
+    assert_eq!(after, was, "no engineering file added or removed");
+    assert_eq!(ecad_project::load(&pdir).unwrap().parts.len(), project.len());
 }
