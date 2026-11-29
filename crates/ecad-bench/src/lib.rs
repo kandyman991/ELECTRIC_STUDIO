@@ -450,6 +450,162 @@ pub fn measure_open(project_name: &str, size: Size, dir: &Path) -> Result<Run> {
     })
 }
 
+/// Products in the synthetic catalogue (M9): a manufacturer price list of this many rows.
+pub fn catalogue_rows(size: Size) -> usize {
+    match size {
+        Size::Smoke => 2_000,
+        Size::Full => 50_000,
+    }
+}
+
+/// A synthetic manufacturer list: `rows` products from 20 makers (the same numbers repeat across
+/// makers), classes, typed values, an unknown column and a value that can't be read.
+pub fn catalogue_csv(rows: usize) -> String {
+    let mut out =
+        String::from("Order number;Manufacturer;Description;Class;Rated current;Width;Height;Article ID;Prezzo\n");
+    for i in 0..rows {
+        let maker = i % 20;
+        let class = if i % 10 == 0 { "contactor" } else { "terminal" };
+        let current = if i % 97 == 0 { "about 9".to_owned() } else { format!("{} A", 1 + i % 40) };
+        out += &format!(
+            "EX-{:06};Maker {maker:02};Product {i} of maker {maker};{class};{current};{};90;K{i};{},{:02}\n",
+            i / 20,
+            5 + i % 40,
+            i % 300,
+            i % 100
+        );
+    }
+    out
+}
+
+/// The large-catalogue workload (M9): import a synthetic list into a new library (plan and
+/// one transaction), reopen it, plan the same list again (all unchanged), search it, take one
+/// product into the conveyor and save. Deterministic counts beside wall times and peak memory.
+pub fn catalogue(size: Size) -> Result<serde_json::Value> {
+    use ecad_model::catalogue::{Action, Decisions, ImportProfile, Parsed, plan_import};
+    use ecad_model::product::{Origin, Provenance, sha256_hex};
+    let rows = catalogue_rows(size);
+    let csv = catalogue_csv(rows);
+    let tmp = tempfile::tempdir().map_err(err)?;
+    let dir = tmp.path().join("library");
+    let lib = ecad_project::library::create(&dir, "Synthetic", "bench").map_err(err)?;
+    let profile = ImportProfile { source: "Synthetic list".into(), ..ImportProfile::default() };
+    let prov = Provenance::new(Origin::Imported, "bench", "synthetic.csv", "");
+    let hash = sha256_hex(csv.as_bytes());
+    let setup_peak_kib = peak_rss_kib();
+    let mut times = BTreeMap::new();
+    let mut time = |name: &str, start: Instant| {
+        times.insert(name.to_owned(), start.elapsed().as_nanos() as u64);
+    };
+    // Parsing: the same reader the importer uses, with its bounds.
+    let start = Instant::now();
+    let parsed: Parsed = parse_catalogue(&csv, &profile)?;
+    time("parse", start);
+    let start = Instant::now();
+    let plan = plan_import(&lib.catalogue, &profile, &parsed, "synthetic.csv", &hash, &Decisions::default(), &prov);
+    time("plan", start);
+    let added = plan.count(Action::Add);
+    let (unparsed, suggested) = (plan.unparsed.len(), plan.warnings.iter().filter(|w| w.contains("suggested")).count());
+    let admitted = ecad_model::catalogue::admit(&lib.catalogue, &plan)?;
+    let change = ecad_project::library::Change {
+        base_generation: plan.base_generation,
+        by: "bench".into(),
+        kind: "import".into(),
+        summary: plan.summary(),
+        manufacturers: admitted.manufacturers,
+        products: admitted.products,
+        sources: vec![(plan.source.clone(), admitted.source)],
+        snapshots: admitted.snapshots.into_iter().map(|(_, b)| b).collect(),
+        ..ecad_project::library::Change::default()
+    };
+    drop(plan);
+    drop(lib);
+    let start = Instant::now();
+    ecad_project::library::commit(&dir, change).map_err(err)?;
+    time("commit", start);
+    let start = Instant::now();
+    let lib = ecad_project::library::open(&dir).map_err(err)?;
+    time("open", start);
+    let start = Instant::now();
+    let again = plan_import(&lib.catalogue, &profile, &parsed, "synthetic.csv", &hash, &Decisions::default(), &prov);
+    time("replan", start);
+    let (unchanged, conflicts) =
+        (again.count(Action::Unchanged), again.entries.iter().map(|e| e.conflicts.len()).sum::<usize>());
+    drop(again);
+    let start = Instant::now();
+    let hits = lib.catalogue.search("contactor maker 07", 1000).len();
+    time("search", start);
+    let start = Instant::now();
+    let report = ecad_project::library::verify(&dir, false).map_err(err)?;
+    time("verify", start);
+    let mut p = ecad_model::conveyor::conveyor().map_err(err)?;
+    let first = lib.catalogue.products.values().next().ok_or("empty library")?.clone();
+    let rev = lib.manifest.products.get(&first.id).ok_or("no revision")?.revision.clone();
+    let bytes = lib.object(&rev).map_err(err)?;
+    let start = Instant::now();
+    p.apply(Command::AddObjects([(rev.clone(), ecad_model::product::Object::new(bytes))].into())).map_err(err)?;
+    p.apply(Command::AddPart(ecad_model::catalogue::take(&lib.catalogue, &first, &rev))).map_err(err)?;
+    ecad_project::save(&p, &tmp.path().join("project")).map_err(err)?;
+    time("take_and_save", start);
+    let objects = std::fs::read_dir(dir.join("objects")).map_err(err)?.count();
+    Ok(serde_json::json!({
+        "workload": "catalogue",
+        "size": size,
+        "counts": {
+            "rows": rows,
+            "candidates": parsed.candidates.len(),
+            "added": added,
+            "manufacturers": lib.manifest.manufacturers.len(),
+            "products": lib.catalogue.products.len(),
+            "unchanged": unchanged,
+            "conflicts": conflicts,
+            "unparsed": unparsed,
+            "suggested": suggested,
+            "searchHits": hits,
+            "objects": objects,
+            "intact": report.intact(),
+            "problems": lib.problems.len(),
+        },
+        "timesNs": times,
+        "setupPeakKib": setup_peak_kib,
+        "peakKib": peak_rss_kib(),
+    }))
+}
+
+fn parse_catalogue(csv: &str, profile: &ecad_model::catalogue::ImportProfile) -> Result<ecad_model::catalogue::Parsed> {
+    // The bench has no dependency on the exchange crate's file readers; parse the simple
+    // synthetic layout the same way: header, `;`, typed values, unknown columns kept.
+    use ecad_model::catalogue::{Candidate, Parsed};
+    use ecad_model::product::{Decimal, Spec, parse_spec, spec_def};
+    let mut lines = csv.lines();
+    let header: Vec<&str> = lines.next().ok_or("empty")?.split(';').collect();
+    let mut parsed = Parsed { header_row: 1, ..Parsed::default() };
+    parsed.columns = header.iter().map(|h| ((*h).to_owned(), String::new())).collect();
+    let current = spec_def("rated_current").ok_or("spec")?;
+    for (i, line) in lines.enumerate() {
+        let f: Vec<&str> = line.split(';').collect();
+        let mut c =
+            Candidate { row: i + 2, manufacturer: f[1].into(), source_key: f[7].into(), ..Candidate::default() };
+        c.fields.insert("number".into(), serde_json::json!(f[0]));
+        c.fields.insert("description".into(), serde_json::json!(f[2]));
+        c.fields.insert("class".into(), serde_json::json!(f[3]));
+        let value = parse_spec(current, f[4], Decimal::Auto);
+        if value.is_none() {
+            c.unparsed.push(format!("rated_current: `{}`", f[4]));
+        }
+        let spec = Spec { name: "rated_current".into(), unknown: false, raw: f[4].into(), value };
+        c.fields.insert("spec/rated_current".into(), serde_json::to_value(spec).map_err(err)?);
+        c.fields.insert("width".into(), serde_json::json!(f[5].parse::<f64>().map_err(err)?));
+        c.fields.insert("height".into(), serde_json::json!(f[6].parse::<f64>().map_err(err)?));
+        let price = Spec { name: "Prezzo".into(), unknown: true, raw: f[8].into(), value: None };
+        c.fields.insert("spec/Prezzo".into(), serde_json::to_value(price).map_err(err)?);
+        parsed.candidates.push(c);
+        parsed.rows_read += 1;
+    }
+    let _ = profile;
+    Ok(parsed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

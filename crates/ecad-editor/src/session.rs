@@ -295,10 +295,32 @@ pub enum UiEvent {
     RemovePart {
         product: ProductId,
     },
-    /// Import a CSV catalogue: new parts are added, known ones (same maker and number) updated.
+    /// Import a product list (CSV or Excel) into the project's catalogue: previewed (matched by
+    /// manufacturer and number, conflicts listed), applied when confirmed (M9).
     ImportParts {
         path: PathBuf,
     },
+    /// Search the project's components libraries (M9).
+    LibrarySearch {
+        query: String,
+    },
+    /// A product operation of the registry (`take_product`, `refresh_product`,
+    /// `replace_product`, `reconcile_terminal`, `verify_product`, `create_product`, …).
+    /// Replacements, reconciliations, verifications and takes are previewed first.
+    Product {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Decide an import conflict (`<product id>/<field>`): keep the project's value
+    /// (`project`) or take the list's (`incoming`).
+    DecideImport {
+        key: String,
+        take_incoming: bool,
+    },
+    /// Apply the previewed product change or import, as one undo step.
+    ConfirmProductChange,
+    CancelProductChange,
     /// Take PLC symbols and comments from a TIA Portal tag table (.xlsx), by address.
     ImportTiaTags {
         path: PathBuf,
@@ -591,6 +613,10 @@ pub struct Frame {
     pub structure: structure::StructureInfo,
     /// A structure edit previewed and waiting to be confirmed or cancelled.
     pub structure_change: Option<structure::StructureChangeInfo>,
+    /// The library panel (M9): the project's products and libraries, search hits.
+    pub library: products::LibraryInfo,
+    /// A product change or import previewed and waiting to be confirmed or cancelled.
+    pub product_change: Option<products::ProductChangeInfo>,
     /// Proposals in the folder (AI0).
     pub proposals: Vec<review::ProposalRow>,
     /// The proposal open in the review panel.
@@ -667,12 +693,17 @@ pub struct Session {
     task: Option<review::Running>,
     release: Option<ecad_rules::release::Release>,
     structure_change: Option<structure::Pending>,
+    product_change: Option<products::Pending>,
+    library_hits: Vec<products::LibraryHit>,
+    library_problems: Vec<String>,
     /// What the renumbering being previewed relabels, and its safety effects.
     renumbering_effects: (Vec<(String, String, String)>, Vec<String>),
 }
 
+mod products;
 mod review;
 mod structure;
+pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
@@ -753,6 +784,9 @@ impl Session {
             task: None,
             release: None,
             structure_change: None,
+            product_change: None,
+            library_hits: Vec::new(),
+            library_problems: Vec::new(),
             renumbering_effects: Default::default(),
         };
         session.after_open();
@@ -1066,6 +1100,18 @@ impl Session {
                 self.structure_edit(&op, &args);
             }
             UiEvent::ConfirmStructureChange => self.confirm_structure_change(),
+            UiEvent::LibrarySearch { query } => self.library_search(&query),
+            UiEvent::Product { op, args } => {
+                let args = if args.is_null() { serde_json::json!({}) } else { args };
+                self.product_operation(&op, &args);
+            }
+            UiEvent::DecideImport { key, take_incoming } => {
+                let choice =
+                    if take_incoming { ecad_model::product::Choice::Theirs } else { ecad_model::product::Choice::Ours };
+                self.decide_import(&key, choice);
+            }
+            UiEvent::ConfirmProductChange => self.confirm_product_change(),
+            UiEvent::CancelProductChange => self.product_change = None,
             UiEvent::CancelStructureChange => self.structure_change = None,
             UiEvent::SheetGrid { columns, first_column, rows } => {
                 let r = self.editor.set_sheet_grid(columns, first_column, rows);
@@ -1291,18 +1337,6 @@ impl Session {
             let r = self.editor.set_selected_parts(parts);
             self.report(r);
         }
-    }
-
-    fn import_parts(&mut self, path: &Path) {
-        let result = std::fs::read_to_string(path)
-            .map_err(|e| format!("{}: {e}", path.display()))
-            .and_then(|text| ecad_project::csv::read_parts(&text).map_err(|e| format!("{}: {e}", path.display())))
-            .and_then(|parts| self.editor.import_parts(parts).map_err(|e| e.to_string()));
-        self.message = Some(match result {
-            Ok((0, 0)) => "Nothing new to import: the catalogue already has these parts".into(),
-            Ok((added, updated)) => format!("Imported {added} new parts, updated {updated}"),
-            Err(e) => format!("Import failed: {e}"),
-        });
     }
 
     fn import_tia_tags(&mut self, path: &Path) {
@@ -1788,6 +1822,8 @@ impl Session {
             release: self.release.clone(),
             structure: self.structure_info(),
             structure_change: self.structure_change_info(),
+            library: self.library_info(),
+            product_change: self.product_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
@@ -2204,6 +2240,14 @@ mod tests {
         std::fs::write(&csv, "Part number;Manufacturer;Description\nEX-PB-GRN;Example;Pushbutton, green, 1 NO\nEX-LAMP;Example;Pilot lamp\n")
             .unwrap();
         s.handle(UiEvent::ImportParts { path: csv.clone() });
+        // M9: previewed first, nothing changed until confirmed.
+        assert!(
+            s.frame(None, [0, 0, 0]).status.starts_with("Import preview: 2 rows read: 1 added"),
+            "{}",
+            s.frame(None, [0, 0, 0]).status
+        );
+        assert_eq!(s.frame(None, [0, 0, 0]).parts.len(), 3);
+        s.handle(UiEvent::ConfirmProductChange);
         assert_eq!(s.frame(None, [0, 0, 0]).status, "Imported 1 new parts, updated 0");
         assert_eq!(s.frame(None, [0, 0, 0]).parts.len(), 4);
         s.handle(UiEvent::ImportParts { path: csv });

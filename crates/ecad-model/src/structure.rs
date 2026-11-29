@@ -91,11 +91,15 @@ pub struct Location {
     pub kind: LocationKind,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub order: u64,
+    /// Products installed there that are no device of their own (M9): an enclosure, plates,
+    /// rails, glands, fixings. Counted in the BOM under the location.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<crate::PartRef>,
 }
 
 impl Location {
     pub fn new(id: LocationId, name: &str, parent: Option<LocationId>, kind: LocationKind) -> Self {
-        Location { id, name: name.to_owned(), description: String::new(), parent, kind, order: 0 }
+        Location { id, name: name.to_owned(), description: String::new(), parent, kind, order: 0, products: Vec::new() }
     }
 }
 
@@ -509,6 +513,9 @@ impl Project {
     pub fn is_safety_related(&self, device: DeviceId) -> bool {
         self.safety_related.contains(&device)
             || self.devices.get(&device).and_then(|d| d.section).is_some_and(|s| self.section_safety_related(s))
+            || self.devices.get(&device).is_some_and(|d| {
+                d.parts.iter().any(|r| self.parts.get(&r.product).is_some_and(crate::Part::is_safety_component))
+            })
     }
 
     /// Every safety-related device, by marking or by section.
@@ -748,6 +755,7 @@ impl Project {
 
     fn checked_location(&self, l: Location) -> Result<Location> {
         let name = check_name(&l.name)?;
+        self.check_part_refs(&l.products)?;
         if let Some(parent) = l.parent {
             self.location_entry(parent)?;
             if self.location_within(parent, l.id) {

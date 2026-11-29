@@ -19,6 +19,10 @@
 //!   wires.json            every wire (D1): id, its two ends (terminal or node), number, make
 //!   pages/<page-id>.json  the drawings on that page, and the wire graphics drawn there
 //!   underlays/<page-id>.json  a drawing shown behind that page, if any (compact)
+//!   libraries.json        the components libraries used, in order of preference (M9); only
+//!                         when there are some
+//!   objects/<sha256>      immutable objects products depend on (M9): pinned library
+//!                         revisions and assets, never deleted (see [`objects`])
 //! ```
 //!
 //! Format 2 is written; format 1 is read and converted on load (docs/PLATFORM-ARCHITECTURE.md
@@ -40,7 +44,8 @@ use ecad_model::{
     TerminalEntry,
 };
 
-pub mod csv;
+pub mod library;
+pub mod objects;
 pub mod state;
 pub mod store;
 use serde::{Deserialize, Serialize};
@@ -78,6 +83,12 @@ pub enum ProjectError {
     CommitUncertain(PathBuf),
     #[error("cancelled")]
     Cancelled,
+    #[error(
+        "{dir}: the library changed since this was prepared (generation {expected}, now {found}); prepare it again"
+    )]
+    StaleLibrary { dir: PathBuf, expected: u64, found: u64 },
+    #[error("{dir}: {reason}")]
+    Library { dir: PathBuf, reason: String },
 }
 
 /// Largest underlay file read back: a little over what [`ecad_model::underlay::MAX_POINTS`]
@@ -390,6 +401,9 @@ pub(crate) fn render(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
     let mut parts: Vec<&Part> = project.parts.values().collect();
     parts.sort_by(|a, b| a.key().cmp(&b.key()).then(a.id.cmp(&b.id)));
     files.push(("products.json".to_owned(), render_json(Path::new("products.json"), &parts)?));
+    if !project.libraries.is_empty() {
+        files.push(("libraries.json".to_owned(), render_json(Path::new("libraries.json"), &project.libraries)?));
+    }
 
     let mut cables: Vec<&Cable> = project.cables.values().collect();
     cables.sort_by(|a, b| a.tag.cmp(&b.tag));
@@ -532,7 +546,7 @@ pub fn save_with(
     {
         return Err(ProjectError::Changed(dir.to_owned()));
     }
-    commit_rendered(dir, &files, &extras)
+    commit_rendered(dir, &files, &extras, project)
 }
 
 /// [`save_with`] for a caller that holds the folder's [`store::Lock`] and has recovered it
@@ -542,7 +556,7 @@ pub fn save_locked(project: &Project, dir: &Path, extras: state::Extras) -> Resu
     for d in [dir.to_owned(), dir.join("pages"), dir.join("symbols"), dir.join("underlays")] {
         std::fs::create_dir_all(&d).map_err(io(&d))?;
     }
-    match commit_rendered(dir, &files, &extras) {
+    match commit_rendered(dir, &files, &extras, project) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             // Once the journal is published, an error is not proof of rollback.
@@ -575,10 +589,26 @@ pub fn save_locked(project: &Project, dir: &Path, extras: state::Extras) -> Resu
     }
 }
 
-fn commit_rendered(dir: &Path, files: &[(String, Vec<u8>)], extras: &state::Extras) -> Result<(Fingerprint, Revision)> {
+fn commit_rendered(
+    dir: &Path,
+    files: &[(String, Vec<u8>)],
+    extras: &state::Extras,
+    project: &Project,
+) -> Result<(Fingerprint, Revision)> {
     let v = state::verify_files(dir)?;
     if !v.unsafe_paths.is_empty() || (v.committed.is_some() && !v.clean()) {
         return Err(ProjectError::External { dir: dir.to_owned(), summary: v.summary() });
+    }
+    // Durable objects first (M9): staged before the products that name them are published;
+    // an interrupted save leaves unreferenced objects at most, never a dangling reference.
+    if !project.objects.is_empty() {
+        let written = objects::write_all(dir, project.objects.values().map(|o| o.bytes()))?;
+        if let Some((name, _)) = project.objects.keys().zip(&written).find(|(n, w)| n != w) {
+            return Err(ProjectError::Canonical {
+                path: dir.join(objects::DIR).join(name),
+                reason: "object name".into(),
+            });
+        }
     }
     let revision = state::commit(dir, files, extras, v.committed.is_some())?;
     Ok((fingerprint(dir)?, revision))
@@ -809,6 +839,24 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         for part in read_json::<Vec<Part>>(&path)? {
             project.apply(Command::AddPart(part)).map_err(model(&path))?;
         }
+    }
+
+    // Objects the products reference (M9), each checked against its name. A missing or damaged
+    // one is left out: checks and release validation report it, and what depends on it (a
+    // refresh) is refused; the project still opens.
+    let mut loaded = std::collections::BTreeMap::new();
+    for name in project.referenced_objects() {
+        if let Ok(Some(bytes)) = objects::read(dir, &name) {
+            loaded.insert(name, ecad_model::product::Object::new(bytes));
+        }
+    }
+    if !loaded.is_empty() {
+        project.apply(Command::AddObjects(loaded)).map_err(model(&dir.join(objects::DIR)))?;
+    }
+    let path = dir.join("libraries.json");
+    if path.exists() {
+        let libraries: Vec<ecad_model::product::LibraryRef> = read_json(&path)?;
+        project.apply(Command::SetLibraries(libraries)).map_err(model(&path))?;
     }
 
     // Cables before the wires that run in them; projects saved before G4 have none.

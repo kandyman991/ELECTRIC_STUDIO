@@ -133,6 +133,14 @@ impl ProductId {
         ProductId(Uuid::new_v5(&LEGACY, format!("product/{}", number.trim()).as_bytes()))
     }
 }
+id_type!(
+    /// A manufacturer (D7): its names are aliases.
+    ManufacturerId
+);
+id_type!(
+    /// A components library (M9): its name can change; its id never does.
+    LibraryId
+);
 id_type!(CableId);
 id_type!(BoxId);
 id_type!(
@@ -255,6 +263,10 @@ pub struct TerminalEntry {
     /// of the card, with its address as a typed property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<ChannelData>,
+    /// Left unmatched by a product replacement while wired or drawn (12.6): kept, flagged, until
+    /// a person maps, accepts or removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreconciled: bool,
 }
 
 /// What a PLC channel is: its kind, its address as written, its symbol and comment.
@@ -687,6 +699,16 @@ pub enum Command {
     UpdatePart(Part),
     /// Remove a catalogue entry no device uses.
     RemovePart(ProductId),
+    /// Add immutable objects (section 4.4): each must match its SHA-256 name; one already
+    /// there is kept.
+    AddObjects(BTreeMap<String, crate::product::Object>),
+    /// Remove objects no product references (how adding is undone; never a referenced one).
+    RemoveObjects(Vec<String>),
+    /// The libraries the project uses, in order of preference.
+    SetLibraries(Vec<crate::product::LibraryRef>),
+    /// Flag terminals left unmatched by a replacement (`true`), or clear the flag once a person
+    /// reconciled them (12.6).
+    MarkUnreconciled(BTreeMap<TerminalId, bool>),
     /// Set the parts a device is built from.
     SetDeviceParts {
         id: DeviceId,
@@ -904,6 +926,8 @@ pub enum ModelError {
     BridgeDepicted,
     #[error("part `{0}` is already in the catalogue")]
     DuplicatePart(String),
+    #[error("invalid product: {0}")]
+    InvalidProduct(String),
     #[error("more than one manufacturer makes a part numbered `{0}`; say which")]
     AmbiguousPart(String),
     #[error("part `{0}` is not in the catalogue")]
@@ -1032,6 +1056,14 @@ pub struct Project {
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
+    /// Immutable objects the products depend on (M9): pinned library revisions and assets,
+    /// named by their SHA-256 and saved in `objects/` (never in the last-commit cache).
+    #[serde(skip)]
+    pub objects: BTreeMap<String, crate::product::Object>,
+    /// The components libraries the project takes products from, in order of preference
+    /// (company library first): `libraries.json` (M9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<crate::product::LibraryRef>,
 }
 
 /// Title-block fields of a project. All free text.
@@ -1524,7 +1556,15 @@ impl Project {
                             }
                             _ => None,
                         };
-                        new_entries.push(TerminalEntry { id, device: f.device, group, point, designation, channel });
+                        new_entries.push(TerminalEntry {
+                            id,
+                            device: f.device,
+                            group,
+                            point,
+                            designation,
+                            channel,
+                            unreconciled: false,
+                        });
                     }
                 }
                 f.terminals.insert(cp.name.clone(), id);
@@ -2392,6 +2432,58 @@ impl Project {
                 let old = std::mem::replace(slot, part);
                 Ok(Command::UpdatePart(old))
             }
+            Command::AddObjects(objects) => {
+                let mut added = Vec::new();
+                for (name, object) in &objects {
+                    if crate::product::sha256_hex(object.bytes()) != *name {
+                        return Err(ModelError::InvalidProduct(format!("object {name} doesn't match its hash")));
+                    }
+                }
+                for (name, object) in objects {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = self.objects.entry(name.clone()) {
+                        slot.insert(object);
+                        added.push(name);
+                    }
+                }
+                Ok(Command::RemoveObjects(added))
+            }
+            Command::RemoveObjects(names) => {
+                let referenced = self.referenced_objects();
+                if let Some(n) = names.iter().find(|n| referenced.contains(*n)) {
+                    return Err(ModelError::InvalidProduct(format!("object {n} is referenced: never removed")));
+                }
+                let mut removed = BTreeMap::new();
+                for n in names {
+                    if let Some(o) = self.objects.remove(&n) {
+                        removed.insert(n, o);
+                    }
+                }
+                Ok(Command::AddObjects(removed))
+            }
+            Command::SetLibraries(libraries) => {
+                let mut seen = BTreeSet::new();
+                for l in &libraries {
+                    if !seen.insert(l.id) {
+                        return Err(ModelError::InvalidProduct(format!("library {} is listed twice", l.name)));
+                    }
+                    if l.path.trim().is_empty() {
+                        return Err(ModelError::InvalidProduct(format!("library {} has no folder", l.name)));
+                    }
+                }
+                Ok(Command::SetLibraries(std::mem::replace(&mut self.libraries, libraries)))
+            }
+            Command::MarkUnreconciled(flags) => {
+                for t in flags.keys() {
+                    self.terminals.get(t).ok_or(ModelError::NoTerminal(t.0))?;
+                }
+                let mut undo = BTreeMap::new();
+                for (t, flag) in flags {
+                    if let Some(entry) = self.terminals.get_mut(&t) {
+                        undo.insert(t, std::mem::replace(&mut entry.unreconciled, flag));
+                    }
+                }
+                Ok(Command::MarkUnreconciled(undo))
+            }
             Command::RemovePart(id) => {
                 let name = self.parts.get(&id).map_or_else(|| id.0.to_string(), Part::label);
                 let mut users: Vec<&str> = self
@@ -2399,6 +2491,13 @@ impl Project {
                     .values()
                     .filter(|d| d.parts.iter().any(|p| p.product == id))
                     .map(|d| d.tag.as_str())
+                    .chain(
+                        self.structure
+                            .locations
+                            .values()
+                            .filter(|l| l.products.iter().any(|p| p.product == id))
+                            .map(|l| l.name.as_str()),
+                    )
                     .collect();
                 if !users.is_empty() {
                     users.sort();
@@ -2645,15 +2744,30 @@ impl Project {
         finite(&part)?;
         let part =
             Part { number: part.number.trim().to_owned(), manufacturer: part.manufacturer.trim().to_owned(), ..part };
-        if part.number.is_empty() {
+        // A commercial product needs its order number; a generic or custom one may have none
+        // (it is a placeholder or has the company's own code).
+        if part.number.is_empty() && part.kind.is_commercial() {
             return Err(ModelError::EmptyPartNumber);
         }
         if new && self.parts.contains_key(&part.id) {
             return Err(ModelError::DuplicateId(part.id.0));
         }
         let key = part.key();
-        if self.parts.values().any(|other| other.id != part.id && other.key() == key) {
+        if !part.number.is_empty() && self.parts.values().any(|other| other.id != part.id && other.key() == key) {
             return Err(ModelError::DuplicatePart(part.label()));
+        }
+        if part.mechanical && !part.functions.is_empty() {
+            return Err(ModelError::InvalidProduct(format!(
+                "{}: a mechanical product has no electrical functions",
+                part.label()
+            )));
+        }
+        if let Some(a) = part.assets.iter().find(|a| !crate::product::is_sha256(&a.sha256)) {
+            return Err(ModelError::InvalidProduct(format!(
+                "{}: asset `{}` has no valid content hash",
+                part.label(),
+                a.name
+            )));
         }
         Ok(part)
     }

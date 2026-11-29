@@ -3,6 +3,8 @@
 //! Exit codes: 0 done; 1 `check` found errors (or, with `--strict`, warnings); 2 the command
 //! couldn't run (bad arguments, a project that doesn't load, a file that can't be written).
 
+mod library;
+
 use ecad_model::Project;
 use ecad_view::Formats;
 use std::path::{Path, PathBuf};
@@ -441,8 +443,11 @@ fn check(project: &Project, json: bool, strict: bool) -> Result<ExitCode, String
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") || args.first().is_some_and(|a| a == "help") {
-        println!("{USAGE}");
+        println!("{USAGE}\n\n{}", library::USAGE);
         return Ok(ExitCode::SUCCESS);
+    }
+    if args.first().is_some_and(|a| a == "library") {
+        return library::run(&args[1..], args);
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("ecad {}", env!("CARGO_PKG_VERSION"));
@@ -626,7 +631,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let (project, _) = ecad_project::load_checked(d).map_err(|e| e.to_string())?;
             let base = ecad_editor::change::adopt(d, ecad_editor::change::Actor::cli(args))?;
             let call = ecad_editor::change::OpCall { op: (*op).to_owned(), args: v };
-            let cs = ecad_editor::change::prepare(
+            let ctx = ecad_editor::library::Context::load(d, &project, &ecad_editor::change::Actor::cli(args));
+            let cs = ecad_editor::change::prepare_with(
+                &ctx,
                 &project,
                 base,
                 ecad_editor::change::Actor::cli(args),
@@ -783,7 +790,12 @@ fn main() -> ExitCode {
     if let Some(code) = ecad_view::worker::serve_if_asked() {
         return ExitCode::from(u8::try_from(code).unwrap_or(2));
     }
+    // And one started to read a workbook (M9).
+    if let Some(code) = ecad_exchange::worker::serve_if_asked() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(2));
+    }
     ecad_view::worker::use_own_worker();
+    ecad_exchange::worker::use_own_worker();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => code,

@@ -100,6 +100,7 @@ impl Builder {
             width: size.map(|s| s.0),
             height: size.map(|s| s.1),
             depth: size.map(|s| s.2),
+            ..Part::new(number)
         }))
         .map(drop)
     }

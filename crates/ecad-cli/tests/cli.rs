@@ -238,3 +238,106 @@ fn numbering_is_listed_reserved_and_renumbering_is_previewed_before_it_applies()
     let o = ecad(&["renumber", &dir, "sideways"]);
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[test]
+fn a_library_is_created_imported_through_the_worker_packaged_and_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    let l = lib.to_str().unwrap();
+    assert!(ecad(&["library", "create", l, "Company"]).status.success());
+    // Excel through the table worker (this binary started as a copy of itself).
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let s = book.add_worksheet();
+    for (c, t) in ["Order number", "Description", "Rated current", "Notes"].iter().enumerate() {
+        s.write(0, c as u16, *t).unwrap();
+    }
+    s.write(1, 0, "EX-CT-9").unwrap();
+    s.write(1, 1, "Contactor").unwrap();
+    s.write(1, 2, "9 A").unwrap();
+    s.write(1, 3, "keep me").unwrap();
+    s.write(2, 0, 4711).unwrap();
+    s.write(2, 1, "Numbered").unwrap();
+    let xlsx = dir.path().join("list.xlsx");
+    std::fs::write(&xlsx, book.save_to_buffer().unwrap()).unwrap();
+    let x = xlsx.to_str().unwrap();
+    let args = ["library", "import", l, x, "--source", "Example", "--manufacturer", "Example", "--json"];
+    let o = ecad(&args);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["report"]["added"], 2, "{v}");
+    assert!(text(&o).contains("dry run"));
+    let hash = v["plan"].as_str().unwrap().to_owned();
+    // Applied only with the reviewed plan's hash.
+    let o = ecad(&["library", "import", l, x, "--source", "Example", "--apply", "--expect", "sha256:nope"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let o = ecad(&[
+        "library",
+        "import",
+        l,
+        x,
+        "--source",
+        "Example",
+        "--manufacturer",
+        "Example",
+        "--apply",
+        "--expect",
+        &hash,
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    // The saved profile reads the same file the same way: nothing changes.
+    let o = ecad(&["library", "import", l, x, "--source", "Example"]);
+    assert!(text(&o).contains("0 added, 0 updated, 2 unchanged"), "{}", text(&o));
+    let o = ecad(&["library", "search", l, "contactor"]);
+    assert!(text(&o).contains("Example EX-CT-9"), "{}", text(&o));
+    let o = ecad(&["library", "reports", l]);
+    assert_eq!(text(&o).lines().count(), 1, "{}", text(&o));
+    assert!(ecad(&["library", "verify", l]).status.success());
+    // A hostile file: refused, nothing written.
+    let bad = dir.path().join("bad.xlsx");
+    std::fs::write(&bad, b"PK\x03\x04 not a workbook").unwrap();
+    let before = std::fs::read(lib.join("library.json")).unwrap();
+    let o = ecad(&["library", "import", l, bad.to_str().unwrap(), "--source", "Example"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert_eq!(std::fs::read(lib.join("library.json")).unwrap(), before);
+    // A package of it.
+    let pkg = dir.path().join("company.zip");
+    assert!(ecad(&["library", "package", l, pkg.to_str().unwrap()]).status.success());
+    let other = dir.path().join("other");
+    assert!(ecad(&["library", "create", other.to_str().unwrap(), "Site"]).status.success());
+    let o = ecad(&["library", "import-package", other.to_str().unwrap(), pkg.to_str().unwrap(), "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["report"]["added"], 2, "{v}");
+
+    // A project uses the library and takes a product, within its automation scope.
+    let start = sample(dir.path(), "start");
+    allow(&start, &[ecad_model::policy::AutomationClass::Edit, ecad_model::policy::AutomationClass::Import]);
+    let o = ecad(&["library", "use", &start, l, "--apply"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["run", &start, "library_search", "query=contactor", "--json"]);
+    assert!(text(&o).contains("EX-CT-9") || !o.status.success(), "{}", text(&o));
+    let o = ecad(&["run", &start, "take_product", "product=EX-CT-9", "--apply"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let p = ecad_project::load(Path::new(&start)).unwrap();
+    let taken = p.parts.values().find(|x| x.number == "EX-CT-9").unwrap();
+    assert!(taken.pin.is_some() && p.missing_objects().is_empty());
+    assert!(Path::new(&start).join("objects").join(&taken.pin.as_ref().unwrap().revision).exists());
+    // A product created in the project goes into the library, against its generation.
+    let o = ecad(&["run", &start, "create_product", "kind=generic", "description=contactor 9 A", "--apply"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let p = ecad_project::load(Path::new(&start)).unwrap();
+    let generic = p.parts.values().find(|x| x.description == "contactor 9 A").unwrap().id;
+    let reference = format!("id:{}", generic.0);
+    let o = ecad(&["library", "add", l, &start, &reference]);
+    assert!(text(&o).contains("generation 2"), "{}", text(&o));
+    assert_eq!(
+        ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", "1"]).status.code(),
+        Some(2),
+        "stale"
+    );
+    let o = ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", "2"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(ecad_project::library::open(&lib).unwrap().catalogue.products.contains_key(&generic));
+    // Verification is never trusted automation: refused with --apply.
+    let o = ecad(&["run", &start, "verify_product", "product=EX-CT-9", "fields=all", "--apply"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+}

@@ -84,6 +84,22 @@ pub const RULES: &[(&str, Severity, &str)] = &[
     ("lonely-interruption", Severity::Warning, "An interruption point has no partner with the same name"),
     ("wire-unnumbered", Severity::Warning, "A wire has no number"),
     ("missing-part", Severity::Warning, "A device has no catalogue part, so it is missing from the BOM"),
+    (
+        "unresolved-selection",
+        Severity::Warning,
+        "A device uses a generic or placeholder product: the BOM shows it to be selected and release is blocked",
+    ),
+    (
+        "unreconciled-terminal",
+        Severity::Warning,
+        "A terminal a product replacement left unmatched: map, accept or remove it explicitly",
+    ),
+    ("missing-object", Severity::Error, "A product's pinned library revision or asset is missing or damaged"),
+    (
+        "unverified-data",
+        Severity::Warning,
+        "Product data that needs a person's verification (imported, suggested, or on a safety-related device) has none",
+    ),
     ("plc-no-address", Severity::Warning, "A PLC channel has no address"),
     (
         "contact-not-on-part",
@@ -174,6 +190,51 @@ impl Out<'_> {
             page,
             location,
         });
+    }
+}
+
+/// The component-library checks (M9): unresolved selections, unreconciled terminals, missing
+/// objects, unverified data. Each at the device's first drawing; release validation lists
+/// undrawn ones too.
+fn products(out: &mut Out) {
+    let p = out.project;
+    let first = |d: ecad_model::DeviceId| p.functions_of(d).map(|f| f.id).min();
+    for u in p.unresolved_selections() {
+        if let Some(f) = first(u.device) {
+            out.at_function("unresolved-selection", f, format!("{} is to be selected: {}", u.designation, u.why));
+        }
+    }
+    for t in p.terminals.values().filter(|t| t.unreconciled) {
+        let drawn = p.functions.values().filter(|f| f.terminals.values().any(|x| *x == t.id)).map(|f| f.id).min();
+        if let Some(f) = drawn.or_else(|| first(t.device)) {
+            let name = p.full_designation(t.device);
+            out.at_function(
+                "unreconciled-terminal",
+                f,
+                format!("{name}:{} has no terminal of the new product", t.designation),
+            );
+        }
+    }
+    let missing = p.missing_objects();
+    let unverified = p.unverified_required();
+    for d in p.devices.values() {
+        let Some(f) = first(d.id) else { continue };
+        for r in &d.parts {
+            let Some(part) = p.parts.get(&r.product) else { continue };
+            let label = part.label();
+            for (_, what) in missing.iter().filter(|(l, _)| *l == label) {
+                out.at_function("missing-object", f, format!("{}: {label}'s {what} is missing or damaged", d.tag));
+            }
+            let fields: Vec<&str> =
+                unverified.iter().filter(|(l, _, _)| *l == label).map(|(_, f, _)| f.as_str()).collect();
+            if !fields.is_empty() {
+                out.at_function(
+                    "unverified-data",
+                    f,
+                    format!("{}: {label} has unverified {}", d.tag, fields.join(", ")),
+                );
+            }
+        }
     }
 }
 
@@ -340,6 +401,7 @@ pub fn check(project: &Project) -> Vec<Check> {
         }
     }
     structure(&mut out);
+    products(&mut out);
     overlaps(&mut out);
     wire_layout(&mut out);
     contacts_on_parts(&mut out);
@@ -709,6 +771,11 @@ mod tests {
                 "unassigned-device",
                 "ambiguous-designation",
                 "tag-embeds-structure",
+                // M9: the_component_library_checks_and_release_blockers.
+                "unresolved-selection",
+                "unreconciled-terminal",
+                "missing-object",
+                "unverified-data",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));
@@ -754,6 +821,50 @@ mod tests {
         p.apply(Command::SetWireBend { id: w2, bend: Some(y) }).unwrap();
         let r = rules(&check(&p));
         assert!(r.iter().any(|r| r.starts_with("wire-overlap") && r.contains("W2") && r.contains("W3")), "{r:#?}");
+    }
+
+    #[test]
+    fn the_component_library_checks_and_release_blockers() {
+        use ecad_model::product::{Asset, Origin, ProductKind, Provenance};
+        let mut p = sample::with_contacts().unwrap();
+        let k1 = p.function(sample::K1_COIL).unwrap().device;
+        let generic = ecad_model::Part {
+            description: "contactor 9 A".into(),
+            ..ecad_model::Part::fresh(ProductKind::Generic, "")
+        };
+        p.apply(Command::AddPart(generic.clone())).unwrap();
+        p.apply(Command::SetDeviceParts { id: k1, parts: vec![ecad_model::PartRef::to(generic.id, 1)] }).unwrap();
+        let found = rules(&check(&p));
+        assert!(
+            found.iter().any(|r| r.starts_with("unresolved-selection") && r.contains("-K1 is to be selected")),
+            "{found:#?}"
+        );
+        let release = crate::release::validate(&p);
+        assert!(release.blocking.iter().any(|b| b.rule == "unresolved-selection"), "{}", release.summary());
+        // An imported, unverified value and an asset that's missing.
+        let mut commercial = ecad_model::Part::fresh(ProductKind::Commercial, "EX-9");
+        commercial.description = "Contactor".into();
+        commercial.provenance.insert("description".into(), Provenance::new(Origin::Imported, "import", "list.csv", ""));
+        commercial.assets.push(Asset {
+            role: "datasheet".into(),
+            name: "x.pdf".into(),
+            sha256: "a".repeat(64),
+            size: 1,
+        });
+        p.apply(Command::AddPart(commercial.clone())).unwrap();
+        p.apply(Command::SetDeviceParts { id: k1, parts: vec![ecad_model::PartRef::to(commercial.id, 1)] }).unwrap();
+        let found = rules(&check(&p));
+        assert!(found.iter().any(|r| r.starts_with("missing-object")), "{found:#?}");
+        assert!(found.iter().any(|r| r.starts_with("unverified-data") && r.contains("description")), "{found:#?}");
+        let release = crate::release::validate(&p);
+        let blocking: Vec<&str> = release.blocking.iter().map(|b| b.rule).collect();
+        assert!(blocking.contains(&"missing-object") && blocking.contains(&"unverified-data"), "{blocking:?}");
+        assert!(!blocking.contains(&"unresolved-selection"));
+        // A terminal a replacement left unmatched.
+        let t = *p.function(sample::K1_COIL).unwrap().terminals.values().next().unwrap();
+        p.apply(Command::MarkUnreconciled([(t, true)].into())).unwrap();
+        assert!(rules(&check(&p)).iter().any(|r| r.starts_with("unreconciled-terminal")));
+        assert!(crate::release::validate(&p).blocking.iter().any(|b| b.rule == "unreconciled-terminal"));
     }
 
     #[test]

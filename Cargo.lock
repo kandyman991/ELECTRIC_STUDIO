@@ -1249,6 +1249,7 @@ name = "ecad-acceptance"
 version = "0.0.1"
 dependencies = [
  "ecad-editor",
+ "ecad-exchange",
  "ecad-mcp",
  "ecad-model",
  "ecad-project",
@@ -1256,8 +1257,10 @@ dependencies = [
  "ecad-rules",
  "ecad-view",
  "png",
+ "rust_xlsxwriter",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -1297,6 +1300,7 @@ dependencies = [
  "ecad-reports",
  "ecad-rules",
  "ecad-view",
+ "rust_xlsxwriter",
  "serde_json",
  "tempfile",
 ]
@@ -1324,6 +1328,8 @@ dependencies = [
  "calamine",
  "ecad-model",
  "rust_xlsxwriter",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "zip",

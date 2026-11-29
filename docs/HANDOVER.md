@@ -11,9 +11,11 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** M9, component library (authorized; implementation not started).
-  PR #32 design/source reconciliation completed; see [M9 reconciliation](M9_RECONCILIATION.md).
-  Start a fresh M9 branch from main; selectively port compatible #32 logic. Do not merge the old draft.
+- **Current milestone:** M9, component library: **implemented** on branch
+  `m9-component-library` (one PR, five internal slices M9a–M9e), open for independent
+  milestone review; not accepted. PR #32 kept unchanged as the historical reference. See
+  "M9 implementation" below, [LIBRARY.md](LIBRARY.md) and the
+  [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
   closed. [Independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).
@@ -33,7 +35,7 @@ merged PR.
   - **Save scalability:** #51 tracks the explained save overhead and workflow-history profiling before production release.
   - **Outstanding pre-release gate:** qualified D41 Legion benchmark ([#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39)) when access returns;
     retain recorded conditions and cold/warm timing and RSS evidence before first production release.
-- **M9 input:** PR #32 (component library, draft), to be reconciled against D37 and the current model before reuse (D13); do not merge it unchanged.
+- **M9 input:** PR #32 (component library, draft) was reconciled ([M9_RECONCILIATION.md](M9_RECONCILIATION.md)) and selectively reused; it stays open and unchanged until M9 is accepted.
 
 ## How to build and test
 
@@ -535,3 +537,177 @@ Known limitations and review points (M10):
 PR #52 merged at `3efab31`. All six exact-head checks at `e6480c62fec0c04faf4343bac0c7aad869f50e6f` passed. Both Linux and Windows executed the F01–F06 and F01.1/F05.1 regressions and full conveyor registry acceptance. The resolver collects UUID, tag and full-designation matches, deduplicates identity and refuses conflicts, including conflicting explicit selectors. Legacy tags are unchanged; pathological selector collisions fail closed. [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46245650761), [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46245650818), [independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).
 
 Final benchmark counts match. Save 31,764,900 instructions (+2.24% vs accepted AI0, +0.06% vs prior M8), open 13,152,746; save/open allocations 12,020/13,579 unchanged from prior M8. Hosted timing remains unqualified. #39 is mandatory before production release; #51 remains open. Interactive desktop operation remains untested manually; session tests and Windows build passed. M8 accepted; M9 authorized. D44/S2 remains a separate planned milestone before M11/M12. No production release or electrical safety certification implied.
+
+## M9 implementation (component library)
+
+Branch `m9-component-library`, from accepted main `86cebce`; one PR. Implemented and tested
+locally and in CI; **independent milestone review outstanding**. The contracts are in
+[LIBRARY.md](LIBRARY.md).
+
+**What was built, by internal slice:**
+
+- **M9a, canonical product model.** `Part` extended additively (`ecad_model::product`): kinds
+  (commercial, generic, custom) and completeness; manufacturer ids and aliases, old numbers,
+  source keys; typed specs with units, raw text, unknown and unparsed values; per-field
+  provenance and value-bound verification; functions with terminal patterns and symbol
+  mappings, class defaults as Suggested; mounting, clearances, assets by hash; accessories,
+  compatible, replaces, variants, the generic realised; the library pin. ProductIds, PartRefs,
+  format 2 bytes and the content hash of every existing project are unchanged.
+  - Model collections and commands: `Project::objects` (immutable, content-addressed),
+    `Project::libraries`, `TerminalEntry::unreconciled`, `Location::products`;
+    `AddObjects`/`RemoveObjects`, `SetLibraries`, `MarkUnreconciled`.
+  - Checks and release: `unresolved-selection`, `unreconciled-terminal`, `missing-object`,
+    `unverified-data`, each also a release blocker.
+  - BOM: placeholders as `to be selected`; location products (mechanical items) under their
+    location; complete custom products by their code. A product's safety class makes its users
+    safety-related (11.5).
+- **M9b, library persistence.**
+  - `ecad_project::objects`: the durable object store for libraries and projects, distinct
+    from AI0's pruned `.ecad/objects` cache. Never overwritten or deleted; damaged objects
+    quarantined; unreferenced ones listed.
+  - `ecad_project::library`: the transactional manifest (generation, single-writer lock,
+    stale refusal, objects before the manifest, recovery of an interrupted commit), the
+    history of earlier revisions, integrity verification.
+  - Projects save the pinned objects in their own `objects/` before the commit and load them
+    checked, so a missing or damaged one is reported and blocks what depends on it.
+  - `libraries.json` lists a project's libraries in order of preference.
+- **M9c, import engine.**
+  - `ecad_exchange::csv`: hardened, with bounds while parsing and decoding notes.
+  - `ecad_exchange::products`: titles in four languages, header and sheet search, profiles,
+    typed values, unknown columns kept, blank cells absent.
+  - `ecad_exchange::zipsafe`: actual-size ZIP admission, path safety, no DTD/XXE, sheet extent
+    bounds.
+  - `ecad_exchange::worker`: workbooks parsed in a child process with a time limit and a
+    capped, untrusted reply.
+  - `ecad_model::catalogue`: deterministic plans (identity by source key, number and aliases;
+    likely duplicates listed; three-way against the source's last snapshot, fail closed
+    without one), `admit`, and persistent import reports.
+- **M9d, engineering integration.**
+  - `ecad_exchange::package`: portable packages with complete asset closure and hash checks.
+  - `ecad_editor::library`: the `Context` of the project's own libraries; prepare and apply
+    an import or package against the reviewed plan's hash and generation.
+  - Registry entries (`registry/products.rs`, all generated into MCP):
+    - queries: `list_products`, `product_details`, `unresolved_selections`, `library_search`,
+      `library_product`, `preview_refresh`, `preview_replacement`;
+    - operations: `take_product`, `refresh_product`, `create_product`, `edit_product`,
+      `verify_product`, `complete_product`, `replace_product`, `reconcile_terminal`,
+      `add_device_product`, `add_location_product`, `use_library` (not MCP).
+  - Two new classes with no automation scope:
+    - `verify`, a person's act: assistants are refused at prepare;
+    - `replace`, applied after a person reviewed the mapping.
+  - `Project::plan_replacement` and `replacement_commands`: a mapping by designation, then
+    function, then a person's edits; compatibility, footprint and clearance findings; safety
+    weakening detected; one `ReplaceDevice` keeping every identity, plus flags for unmatched
+    terminals.
+  - Change impact lists products and counts their users as changed (pages, safety), and the
+    assistant safety guard covers product safety classes and replacements.
+  - CLI: `ecad library create|show|search|import|import-package|package|verify|reports|add|use`.
+  - Desktop: the Session's Library panel data and product-change previews; the app's Library
+    window.
+  - The old direct CSV route (`ecad_project::csv`, `Editor::import_parts`) is removed: the
+    Parts window's import is planned, previewed and confirmed.
+- **M9e, acceptance.**
+  - `tests/acceptance/tests/library.rs`: 8 cumulative tests on the conveyor and a dedicated
+    library fixture.
+  - Unit tests in every crate touched; a CLI test through the real worker.
+  - The large-catalogue benchmark: `ecad-bench catalogue`, smoke in CI.
+
+**PR #32 reuse and replacement inventory:**
+
+| #32 | In M9 |
+| --- | --- |
+| `ecad-exchange/src/csv.rs` | **Ported and hardened**: decoding (UTF-16 both orders, CP1252 with loss notes), separators, quoted records; bounds while parsing (rows, fields, characters, cells) and before decoding |
+| `ecad-exchange/src/parts.rs` | **Parser reused, model replaced**: multilingual titles, header search, sheet selection, column map, unknown-column capture, size and contact parsing, diagnostics → neutral `Candidate`s with typed values and raw text; no ids, no `Part` construction; profiles saved per source |
+| `read_workbook` (calamine auto) | **Replaced**: admission before any parse, `.xlsx`/`.xlsm` only, parse in the worker; `.xls`/`.xlsb`/`.ods` refused |
+| `ecad-model/src/parts.rs` (`Datum`, string data) | **Replaced** by the typed, provenance-carrying extension of the current `Part`; field-validation concepts kept |
+| `ecad-model/src/parts_library.rs` | **Rewritten**: UUID identities, alias matching, deterministic plans, three-way conflicts against the source's snapshot (not "non-empty incoming wins"), likely duplicates listed; search ranking idea kept |
+| `ecad-project/src/library.rs` (`library.json`, slug paths) | **Redesigned**: stable-id manifest with generation, lock, stale refusal, durable content-addressed objects, history, verification; no slug paths, no project whitelist broadening |
+| `ecad-cli/src/library.rs`, `main.rs` | **UX kept, mutation replaced**: search/show/import mapping options kept; every write is a reviewed plan (`--apply --expect <hash>`), project changes through the registry and AI0 authority |
+| `ecad-editor` import dialog, preserve-existing fix | **Integrated anew**: Session plans, previews, decides conflicts and confirms; a missing value never erases |
+| `ecad-model` lib/project/panel/sample/reference, `ecad-reports`, `ecad-rules` diffs | **Not transplanted**: BOM, checks and release extended in place for M9 |
+| `docs/LIBRARY.md` | **Rewritten** against M9 |
+
+**ROADMAP M9 acceptance → tests** (`tests/acceptance/tests/library.rs` unless named):
+
+| Criterion | Test |
+| --- | --- |
+| Imports from CSV, Excel and a package | `m9_imports_profiles_identities_conflicts_reports_and_packages`; CLI `a_library_is_created_imported_through_the_worker_packaged_and_used` (Excel through the worker) |
+| A saved profile imports next month's list the same way | same test (`profile_for` reuses it; CLI re-import unchanged) |
+| Ids kept across re-imports and number changes; same number, two makers, two products | same test; `catalogue::tests` |
+| Hostile set (XXE, zip bomb, path traversal, oversize) refused, nothing written; mid-import fault leaves the library unchanged | `m9_hostile_files_and_faults_change_nothing`; `zipsafe`, `products`, `package`, `csv`, `objects`, `library` unit tests |
+| Every import leaves a report | first test (three reports, file hash checked) |
+| Likely duplicate listed, not merged | first test; `catalogue::tests` |
+| Library edit vs next import: conflict; list-only change updates | first test (`description` conflict, `width` taken) |
+| Unknown columns survive | first test (`Prezzo`, `Lieferzeit`) |
+| Class-default symbol mappings Suggested | first test (`functions` provenance Suggested) |
+| Mechanical products, an accessory, a variant, a user-created generic product in the BOM | `m9_bom_mechanical_accessory_variant_user_created_and_custom_completion` |
+| Imported and manual data unverified until a person verifies | generic-to-commercial test (release blocks on `unverified-data`; assistant refused); BOM test (entered, unverified) |
+| Generic contactor designed, drawn and wired; commercial selected; same id; terminals reconciled by a person; wires and drawings untouched; "to be selected" and release failure before | `m9_generic_to_commercial_selection_keeps_the_device_and_reconciles_terminals` |
+| Custom component a placeholder until complete | BOM test |
+| Library-to-project three-way with the base from `objects/` | `m9_library_to_project_refresh_is_three_way_from_the_pinned_revision` (missing base refused) |
+| Safety-related and indirectly safety-related product changes | `m9_product_changes_carry_safety_impact_and_assistants_cant_weaken_it` |
+| Consistency across desktop, CLI, MCP and reports | `m9_the_desktop_session_previews_confirms_and_agrees_with_the_registry`, `m9_mcp_reads_the_project_s_libraries_and_only_proposes`, BOM test (registry, checks, release, BOM CSV agree), CLI test |
+| Stale plans, modified plans, concurrent writers | first test (stale, other hash), `library::tests` (lock, generation) |
+| Earlier guarantees (M8, AI0, S0, M10) | every existing suite passes unchanged except one Session test updated on purpose (import now previewed, then confirmed) |
+
+**Security and fault results (local):**
+
+- Refused with no write: XXE, a 300 MB-unpacking bomb, `../` and absolute package entries,
+  case collisions, unlisted package entries, tampered objects, oversize lists, `.xls`, and
+  sparse sheets reaching row 1,048,576.
+- Faults injected at each object write and at the manifest publish leave the manifest
+  byte-identical.
+- Damaged objects are reported and quarantined, never deleted.
+- A crashed worker costs only its import (the existing drawing-worker pattern).
+
+**Benchmarks (local, valgrind; accepted M8 main → M9, same machine):**
+
+| Measure | M8 | M9 | Change |
+| --- | --- | --- | --- |
+| open, instructions | 13,997,353 | 14,281,445 | +2.0% (17 optional product fields, objects and libraries at load) |
+| save, instructions | 32,472,240 | 32,463,638 | −0.03% |
+| check, instructions | 29,398,148 | 29,800,657 | +1.4% (the four library checks) |
+| hash, instructions | 22,399,453 | 22,574,972 | +0.8% |
+
+Smoke suite counts match the baseline.
+
+Large catalogue (`ecad-bench catalogue`, this sandbox, release build, unqualified hardware):
+
+| Size | Products | Parse | Plan | Commit (fsync per object) | Reopen | Re-plan | Verify | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| smoke | 2,000 | 5 ms | 30 ms | 1.5 s | 53 ms | 94 ms | 122 ms | 51 MB |
+| full | 50,000 | 0.14 s | 0.78 s | 37 s | 1.3 s | 2.4 s | 3.4 s | 1.07 GB |
+
+At full size every row becomes a product, every re-imported product is unchanged, there are
+no conflicts and every object is intact. The final PR gives the exact-head CI figures.
+
+**Known limitations and technical debt:**
+
+- Forward compatibility: format stays 2 (additive). A build from before M9 ignores the new
+  product fields and `libraries.json` and would drop them if it saved the project. See the
+  decisions below.
+- A list imported straight into a project's catalogue has no base, so differences are
+  conflicts. Repeated imports belong in a library.
+- Library-level product editing is by API, `ecad library add` (from a project) and imports.
+  There is no in-app library editor.
+- `PanelItem.part` stays a number for the cut list.
+- No OS memory limit in the workbook worker.
+- Commit time is dominated by one fsync per object (2,000 products in about 2 s here).
+- Peak memory at 50,000 products is about 1.1 GB: plans hold full product copies. Streaming
+  plans are follow-on work.
+- Packages aren't signed.
+- No real manufacturer files have been validated.
+- The desktop Library window is minimal and was not exercised manually: the session tests
+  and the Windows build cover it.
+- BMEcat, ETIM xChange and geometry imports are follow-on milestones.
+- #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
+
+**Decisions for the owner (none blocking review):**
+
+1. **Format version.** Keep format 2 with additive M9 data (proposed: pre-release, no
+   deployed older builds), or bump to format 3 so pre-M9 builds refuse M9 projects rather
+   than silently drop their product data.
+2. **New registry classes `verify` and `replace`.** They have no automation scope: a person
+   approves them in the app. Confirm this reading of 11.4 and 12.6.
+3. **Direct project-catalogue imports** now fail closed: differences are conflicts to decide,
+   instead of the old update-on-import. Confirm, or ask for per-source bases in projects.

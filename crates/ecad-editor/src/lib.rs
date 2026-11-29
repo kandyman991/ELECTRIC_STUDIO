@@ -21,6 +21,9 @@ pub use session::{
 pub use view::Viewport;
 
 pub mod change;
+pub mod library;
+/// The workbook worker (M9): a program that imports product lists starts copies of itself.
+pub use ecad_exchange::worker as table_worker;
 pub mod registry;
 pub mod script;
 pub mod session;
@@ -348,53 +351,6 @@ impl Editor {
     pub fn remove_part(&mut self, product: ProductId) -> Result<(), ModelError> {
         let name = self.project.parts.get(&product).map_or_else(String::new, Part::label);
         self.execute(&format!("Remove part {name}"), Command::RemovePart(product))
-    }
-
-    /// Add new parts and update existing ones in one undoable step. An incoming part is the
-    /// catalogue's product with the same manufacturer and number (keeping that product's id);
-    /// one without a manufacturer is the only product with its number, if there is one. Returns
-    /// how many were added and how many changed.
-    pub fn import_parts(&mut self, parts: Vec<Part>) -> Result<(usize, usize), ModelError> {
-        let (mut added, mut updated) = (0, 0);
-        let mut cmds = Vec::new();
-        for mut part in parts {
-            let same = self.project.parts.values().find(|p| p.key() == part.key()).or_else(|| {
-                match self.project.parts_numbered(&part.number).as_slice() {
-                    [one] if part.manufacturer.trim().is_empty() => Some(*one),
-                    _ => None,
-                }
-            });
-            if let Some(existing) = same {
-                part.id = existing.id;
-                if part.manufacturer.trim().is_empty() {
-                    part.manufacturer = existing.manufacturer.clone();
-                }
-            }
-            // A catalogue without contact blocks or sizes doesn't wipe the ones already entered.
-            if let Some(existing) = self.project.parts.get(&part.id) {
-                if part.contacts.is_empty() {
-                    part.contacts = existing.contacts.clone();
-                }
-                if part.width.is_none() && part.height.is_none() {
-                    (part.width, part.height, part.depth) = (existing.width, existing.height, existing.depth);
-                }
-            }
-            match self.project.parts.get(&part.id) {
-                None => {
-                    added += 1;
-                    cmds.push(Command::AddPart(part));
-                }
-                Some(existing) if *existing != part => {
-                    updated += 1;
-                    cmds.push(Command::UpdatePart(part));
-                }
-                Some(_) => {}
-            }
-        }
-        if !cmds.is_empty() {
-            self.execute(&format!("Import {} parts", added + updated), Command::Batch(cmds))?;
-        }
-        Ok((added, updated))
     }
 
     /// Set the parts of the selected symbol's device.

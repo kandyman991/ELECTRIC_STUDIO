@@ -89,6 +89,8 @@ jobs:
         run: target/release/ecad-bench instructions bench/instructions-conveyor.json
       - name: Allocation counts
         run: target/release/ecad-bench allocations bench-allocations.json
+      - name: Large catalogue smoke (M9)
+        run: target/release/ecad-bench catalogue --size smoke > bench-catalogue.json
       - name: Prepared open smoke
         run: |
           target/release/ecad-bench prepare-open conveyor "$RUNNER_TEMP/bench-open"
@@ -101,6 +103,7 @@ jobs:
           path: |
             bench-smoke.json
             bench-allocations.json
+            bench-catalogue.json
             bench-open.json
 
   mcp-client:

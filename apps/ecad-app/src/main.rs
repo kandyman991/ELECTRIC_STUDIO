@@ -70,6 +70,21 @@ struct App {
     /// The structure window (M8) and its edit buffers.
     show_structure: bool,
     structure_fields: StructureFields,
+    /// The library window (M9) and its fields.
+    show_library: bool,
+    library_fields: LibraryFields,
+}
+
+/// The library window's buffers.
+#[derive(Default)]
+struct LibraryFields {
+    search: String,
+    /// Replace: device, product (reference), accept incompatible.
+    device: String,
+    product: String,
+    accept: bool,
+    /// Verify: product reference.
+    verify: String,
 }
 
 /// The structure window's buffers: the new section's and location's designations, and the
@@ -306,6 +321,13 @@ impl App {
             }
             if ui.selectable_label(self.show_cables, "Cables").on_hover_text("Cables and their types").clicked() {
                 self.show_cables = !self.show_cables;
+            }
+            if ui
+                .selectable_label(self.show_library, "Library")
+                .on_hover_text("Components libraries: search, take, refresh, select and replace products (M9)")
+                .clicked()
+            {
+                self.show_library = !self.show_library;
             }
             if ui
                 .selectable_label(self.show_structure, "Structure")
@@ -1467,10 +1489,10 @@ impl App {
         egui::Window::new("Parts catalogue").open(&mut open).default_size([640.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .button("Import CSV…")
-                    .on_hover_text("Columns: part number, manufacturer, description, internal code; , or ; separated")
+                    .button("Import list…")
+                    .on_hover_text("A CSV or Excel product list: previewed, matched by manufacturer and number, conflicts listed; applied when confirmed")
                     .clicked()
-                    && let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv", "txt"]).pick_file()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("Product lists", &["csv", "txt", "tsv", "xlsx", "xlsm"]).pick_file()
                 {
                     events.push(UiEvent::ImportParts { path });
                 }
@@ -1673,6 +1695,169 @@ impl App {
             });
         });
         if let Some(event) = answer {
+            self.send(event);
+        }
+    }
+
+    /// The preview of a product change or import (M9): the terminal mapping, compatibility,
+    /// conflicts to decide, notes and safety impact; then confirm or cancel.
+    fn product_change(&mut self, ctx: &egui::Context, c: &ecad_editor::session::ProductChangeInfo) {
+        let mut answer = Vec::new();
+        egui::Modal::new(egui::Id::unique("product-change")).show(ctx, |ui| {
+            ui.set_max_width(620.0);
+            ui.heading(&c.title);
+            ui.label("Nothing changes until you confirm. Device identities, wires and drawings stay as they are.");
+            ui.small(&c.summary);
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                if !c.mapping.is_empty() {
+                    ui.strong("Terminal mapping");
+                    egui::Grid::new("product-mapping").striped(true).show(ui, |ui| {
+                        for (from, to, by, wires, drawn) in &c.mapping {
+                            ui.label(from);
+                            ui.label(if to.is_empty() {
+                                "no match: kept, flagged".to_owned()
+                            } else {
+                                format!("→ {to}")
+                            });
+                            ui.small(format!("{by}; {wires} wires{}", if *drawn { ", drawn" } else { "" }));
+                            ui.end_row();
+                        }
+                    });
+                }
+                for i in &c.issues {
+                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Compatibility: {i}"));
+                }
+                if !c.conflicts.is_empty() {
+                    ui.strong("Conflicts: decide each");
+                    egui::Grid::new("product-conflicts").striped(true).show(ui, |ui| {
+                        for (key, ours, theirs, decided) in &c.conflicts {
+                            ui.label(key.rsplit('/').next().unwrap_or(key));
+                            if ui.selectable_label(decided.as_deref() == Some("Ours"), format!("keep {ours}")).clicked()
+                            {
+                                answer.push(UiEvent::DecideImport { key: key.clone(), take_incoming: false });
+                            }
+                            if ui
+                                .selectable_label(decided.as_deref() == Some("Theirs"), format!("take {theirs}"))
+                                .clicked()
+                            {
+                                answer.push(UiEvent::DecideImport { key: key.clone(), take_incoming: true });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                }
+                for s in &c.safety {
+                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Safety: {s}"));
+                }
+                for n in &c.notes {
+                    ui.small(n);
+                }
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(c.ready, egui::Button::new("Apply")).clicked() {
+                    answer.push(UiEvent::ConfirmProductChange);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer.push(UiEvent::CancelProductChange);
+                }
+            });
+        });
+        for event in answer {
+            self.send(event);
+        }
+    }
+
+    /// Libraries and the project's products (M9): search the project's libraries, take,
+    /// refresh, replace and verify. Every action goes through the registry and is previewed.
+    fn library_window(&mut self, ctx: &egui::Context, frame: &Frame) {
+        let mut open = self.show_library;
+        let mut events = Vec::new();
+        let op = |name: &str, args: serde_json::Value| UiEvent::Product { op: name.into(), args };
+        egui::Window::new("Library").open(&mut open).default_size([660.0, 540.0]).show(ctx, |ui| {
+            let l = &frame.library;
+            let f = &mut self.library_fields;
+            if l.libraries.is_empty() {
+                ui.label("The project uses no components library: add one with `ecad library use`.");
+            } else {
+                ui.label(format!("Libraries, in order of preference: {}", l.libraries.join(", ")));
+            }
+            for p in &l.problems {
+                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), p);
+            }
+            if l.unresolved + l.unreconciled > 0 {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 120, 0),
+                    format!(
+                        "{} to be selected, {} terminals to reconcile: release is blocked",
+                        l.unresolved, l.unreconciled
+                    ),
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut f.search);
+                if ui.button("Search").clicked() {
+                    events.push(UiEvent::LibrarySearch { query: f.search.clone() });
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("library-hits").max_height(160.0).show(ui, |ui| {
+                for h in &l.hits {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} — {} ({})", h.label, h.description, h.library));
+                        if h.in_project {
+                            if ui.small_button("Refresh").clicked() {
+                                events.push(op(
+                                    "refresh_product",
+                                    serde_json::json!({ "product": format!("id:{}", h.id) }),
+                                ));
+                            }
+                        } else if ui.small_button("Take").clicked() {
+                            events.push(op("take_product", serde_json::json!({ "product": format!("id:{}", h.id) })));
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            ui.strong("Select or replace a device's product");
+            ui.horizontal(|ui| {
+                ui.label("Device");
+                ui.add(egui::TextEdit::singleline(&mut f.device).desired_width(80.0));
+                ui.label("Product");
+                ui.add(egui::TextEdit::singleline(&mut f.product).desired_width(160.0));
+                ui.checkbox(&mut f.accept, "accept incompatible");
+                if ui.button("Preview").clicked() {
+                    let mut args = serde_json::json!({ "device": f.device, "product": f.product });
+                    if f.accept {
+                        args["accept_incompatible"] = serde_json::json!("yes");
+                    }
+                    events.push(op("replace_product", args));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Verify all data of");
+                ui.add(egui::TextEdit::singleline(&mut f.verify).desired_width(160.0));
+                if ui.button("Verify").clicked() {
+                    events.push(op("verify_product", serde_json::json!({ "product": f.verify, "fields": "all" })));
+                }
+            });
+            ui.separator();
+            ui.strong(format!("The project's products ({})", l.products.len()));
+            egui::ScrollArea::vertical().id_salt("library-products").show(ui, |ui| {
+                egui::Grid::new("library-products-grid").striped(true).show(ui, |ui| {
+                    for p in &l.products {
+                        ui.label(&p.label);
+                        ui.label(&p.kind);
+                        ui.label(p.placeholder.clone().unwrap_or_else(|| "complete".into()));
+                        ui.label(if p.library.is_empty() { "—".to_owned() } else { p.library.clone() });
+                        ui.label(if p.unverified > 0 { format!("{} unverified", p.unverified) } else { String::new() });
+                        ui.label(p.users.join(" "));
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        self.show_library = open;
+        for event in events {
             self.send(event);
         }
     }
@@ -2149,6 +2334,12 @@ impl eframe::App for App {
             if let Some(c) = &frame.structure_change {
                 self.structure_change(&ctx, c);
             }
+            if let Some(c) = &frame.product_change {
+                self.product_change(&ctx, c);
+            }
+            if self.show_library {
+                self.library_window(&ctx, &frame);
+            }
             if self.show_structure {
                 self.structure_window(&ctx, &frame);
             }
@@ -2172,7 +2363,11 @@ fn main() -> eframe::Result {
     if let Some(code) = ecad_view::worker::serve_if_asked() {
         std::process::exit(code);
     }
+    if let Some(code) = ecad_editor::table_worker::serve_if_asked() {
+        std::process::exit(code);
+    }
     ecad_view::worker::use_own_worker();
+    ecad_editor::table_worker::use_own_worker();
     let dir = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(default_dir);
     let session = match Session::open(&dir) {
         Ok(s) => s,
@@ -2218,6 +2413,8 @@ fn main() -> eframe::Result {
                 acknowledge_incomplete: false,
                 show_structure: false,
                 structure_fields: StructureFields::default(),
+                show_library: false,
+                library_fields: LibraryFields::default(),
             }))
         }),
     )

@@ -1,6 +1,11 @@
 //! The parts catalogue and parts assigned to devices.
 
+use crate::product::{
+    Alias, Asset, Clearances, ManufacturerId, Mounting, Pin, ProductFunction, ProductKind, Provenance, Relation, Spec,
+    Verification,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A catalogue entry: something that can be ordered.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,6 +33,58 @@ pub struct Part {
     pub height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<f64>,
+    // ---- M9: the canonical product schema (see [`crate::product`]); all optional and
+    // additive, so a product saved before M9 writes the same bytes.
+    /// Commercial (the default), generic or custom (D39).
+    #[serde(default, skip_serializing_if = "ProductKind::is_commercial")]
+    pub kind: ProductKind,
+    /// The product class, e.g. `contactor`, `enclosure`, or an ETIM class code.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub class: String,
+    /// Purely mechanical (an enclosure, a rail, a gland): no terminals, counted in the BOM.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mechanical: bool,
+    /// Its class is a safety component (a safety relay, an emergency stop): every device using
+    /// it is safety-related (section 11.5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub safety: bool,
+    /// The manufacturer by id (D7); `manufacturer` stays its displayed name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer_id: Option<ManufacturerId>,
+    /// Other numbers and source keys it is found by on import: never its identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<Alias>,
+    /// The generic definition a commercial or custom product realises.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realises: Option<crate::ProductId>,
+    /// A custom product marked complete by a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Verification>,
+    /// Typed technical data, unknown properties under their source names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specs: Vec<Spec>,
+    /// Electrical functions with their terminal pattern and symbol mapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<ProductFunction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounting: Option<Mounting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearances: Option<Clearances>,
+    /// Accessories, compatible products and variants, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<Relation>,
+    /// Files it depends on, by content hash (immutable objects).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<Asset>,
+    /// For a project's copy: the library revision it was taken or last refreshed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
+    /// Where each field's value came from, by field key ([`Part::fields`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provenance: BTreeMap<String, Provenance>,
+    /// A person's verification of each field's value, by field key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verified: BTreeMap<String, Verification>,
 }
 
 impl Part {
@@ -43,16 +100,50 @@ impl Part {
             width: None,
             height: None,
             depth: None,
+            kind: ProductKind::Commercial,
+            class: String::new(),
+            mechanical: false,
+            safety: false,
+            manufacturer_id: None,
+            aliases: Vec::new(),
+            realises: None,
+            completed: None,
+            specs: Vec::new(),
+            functions: Vec::new(),
+            mounting: None,
+            clearances: None,
+            relations: Vec::new(),
+            assets: Vec::new(),
+            pin: None,
+            provenance: BTreeMap::new(),
+            verified: BTreeMap::new(),
         }
     }
 
+    /// A new product with a fresh id (never [`crate::ProductId::for_number`], which is for
+    /// format 1 migration and fixtures only).
+    pub fn fresh(kind: ProductKind, number: &str) -> Self {
+        Part { id: crate::ProductId::new(), kind, ..Part::new(number) }
+    }
+
     /// What makes a product unique besides its id: manufacturer (case ignored) and number.
+    /// A product without a number (a generic or custom one) has no key.
     pub fn key(&self) -> (String, String) {
         (self.manufacturer.trim().to_lowercase(), self.number.trim().to_owned())
     }
 
     /// How a product is named in messages: `Example EX-CT-9`, or just the number.
     pub fn label(&self) -> String {
+        if self.number.is_empty() && !self.code.is_empty() {
+            return format!("{} ({})", self.code, self.kind.name());
+        }
+        if self.number.is_empty() {
+            return format!(
+                "{} ({})",
+                if self.description.is_empty() { "unnamed" } else { &self.description },
+                self.kind.name()
+            );
+        }
         if self.manufacturer.is_empty() {
             self.number.clone()
         } else {

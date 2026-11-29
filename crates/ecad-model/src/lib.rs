@@ -4,6 +4,7 @@
 //! on CADCraft or on any UI crate (see AGENTS.md).
 
 mod builder;
+pub mod catalogue;
 pub mod connectivity;
 pub mod content_hash;
 pub mod conveyor;
@@ -20,10 +21,11 @@ pub mod parts;
 pub mod plc_address;
 pub mod policy;
 pub mod potential;
+pub mod product;
 pub mod project;
 pub mod reference;
 pub mod renumber;
-mod replace;
+pub mod replace;
 pub mod sample;
 pub mod sheet;
 pub mod structure;

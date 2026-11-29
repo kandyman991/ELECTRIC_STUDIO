@@ -362,7 +362,12 @@ fn verify_with(dir: &Path, progress: &dyn Progress, objects: bool) -> Result<Ver
     let workflow: BTreeSet<String> = workflow_files(dir)?.into_iter().collect();
     let mut v = Verification { committed: manifest.as_ref().map(Manifest::revision), ..Default::default() };
     let known: BTreeSet<&String> = engineering.iter().chain(&workflow).collect();
-    v.unexpected = all_files(dir)?.into_iter().filter(|p| !known.contains(p)).collect();
+    // Durable objects (M9) are checked by their own names when products reference them
+    // ([`crate::objects`]); they are neither engineering files nor unexpected.
+    v.unexpected = all_files(dir)?
+        .into_iter()
+        .filter(|p| !known.contains(p) && !p.starts_with(&format!("{}/", crate::objects::DIR)))
+        .collect();
     v.unsafe_paths = case_collisions(known.iter().copied());
     for p in known.iter() {
         if let Err(e) = check_on_disk(dir, p) {
@@ -453,7 +458,21 @@ pub fn load_committed(dir: &Path) -> Result<ecad_model::Project> {
         }
         std::fs::write(&target, bytes).map_err(io(&target))?;
     }
-    crate::load(tmp.path())
+    let mut project = crate::load(tmp.path())?;
+    // Durable objects (M9) aren't in the last-commit cache: they are immutable, so the
+    // folder's own are the committed ones.
+    let mut objects = BTreeMap::new();
+    for name in project.referenced_objects() {
+        if let Ok(Some(bytes)) = crate::objects::read(dir, &name) {
+            objects.insert(name, ecad_model::product::Object::new(bytes));
+        }
+    }
+    if !objects.is_empty() {
+        project
+            .apply(ecad_model::Command::AddObjects(objects))
+            .map_err(|source| ProjectError::Model { path: dir.join(crate::objects::DIR), source })?;
+    }
+    Ok(project)
 }
 
 /// A commit's extra contents besides the rendered project: workflow files to add or replace,

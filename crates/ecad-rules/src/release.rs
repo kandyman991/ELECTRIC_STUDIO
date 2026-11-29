@@ -6,8 +6,8 @@
 //! Today it blocks on what the model and the checks can tell: check errors (integrity and
 //! electrical rules), devices whose product is not in the project's catalogue, and
 //! safety-related devices whose classification is dangling. Later milestones add their reasons
-//! through [`EXTENSIONS`] (unresolved product placeholders and terminal mappings in M9, missing
-//! verifications in S1) without another code path.
+//! through [`EXTENSIONS`] without another code path. M9 adds unresolved product selections,
+//! unreconciled terminals, missing or damaged objects and required verifications.
 
 use crate::Severity;
 use ecad_model::Project;
@@ -73,8 +73,61 @@ fn safety_classification(p: &Project) -> Vec<Blocker> {
         .collect()
 }
 
+/// M9: devices with a generic or placeholder product (D39), drawn or not.
+fn unresolved_selections(p: &Project) -> Vec<Blocker> {
+    p.unresolved_selections()
+        .into_iter()
+        .map(|u| Blocker {
+            rule: "unresolved-selection",
+            message: format!("{} is to be selected: {}", u.designation, u.why),
+        })
+        .collect()
+}
+
+/// M9: terminals a replacement left unmatched (12.6).
+fn unreconciled_terminals(p: &Project) -> Vec<Blocker> {
+    p.unreconciled_terminals()
+        .into_iter()
+        .map(|(device, _, designation)| Blocker {
+            rule: "unreconciled-terminal",
+            message: format!("{device}:{designation} has no terminal of the device's new product"),
+        })
+        .collect()
+}
+
+/// M9: pinned revisions and assets the project needs and doesn't have intact (4.7).
+fn missing_objects(p: &Project) -> Vec<Blocker> {
+    p.missing_objects()
+        .into_iter()
+        .map(|(product, what)| Blocker {
+            rule: "missing-object",
+            message: format!("{product}: {what} is missing or damaged"),
+        })
+        .collect()
+}
+
+/// M9 (F08): verification the effective policy requires, by default imported and suggested
+/// product data and everything on a safety-related device; that part can't be disabled.
+fn unverified(p: &Project) -> Vec<Blocker> {
+    p.unverified_required()
+        .into_iter()
+        .map(|(product, field, origin)| Blocker {
+            rule: "unverified-data",
+            message: format!("{product}: {field} ({origin:?}) is not verified by a person"),
+        })
+        .collect()
+}
+
 /// The rules every release path runs, in order. Later milestones add theirs here.
-pub const EXTENSIONS: &[Rule] = &[check_errors, unresolved_products, safety_classification];
+pub const EXTENSIONS: &[Rule] = &[
+    check_errors,
+    unresolved_products,
+    safety_classification,
+    unresolved_selections,
+    unreconciled_terminals,
+    missing_objects,
+    unverified,
+];
 
 /// Validate `project` for release.
 pub fn validate(project: &Project) -> Release {

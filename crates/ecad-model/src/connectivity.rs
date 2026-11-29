@@ -795,6 +795,7 @@ mod tests {
             point: String::new(),
             designation: "X9".into(),
             channel: None,
+            unreconciled: false,
         };
         let undo = p.apply(Command::AddTerminal(t.clone())).unwrap();
         let c = p.connectivity();

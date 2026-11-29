@@ -39,6 +39,15 @@ impl Project {
         // Underlays aren't part of the project's own serialisation (they are saved in files of
         // their own), but they are stored graphical state.
         h.update(sha256_json(&self.underlays)?.as_bytes());
+        // Immutable objects (M9) are named by their hashes; none in a project before M9, which
+        // keeps its hash.
+        if !self.objects.is_empty() {
+            h.update(b"\nobjects\n");
+            for name in self.objects.keys() {
+                h.update(name.as_bytes());
+                h.update(b"\n");
+            }
+        }
         Ok(format!("sha256:{}", hex(&h.finalize())))
     }
 }

@@ -222,10 +222,27 @@ This is application-level enforcement inside Electric Studio, not a security bou
 - An agent that controls the desktop itself (clicking the app's buttons) is outside the
   boundary.
 
+## Component library (M9)
+
+One canonical product schema (`ecad_model::Part`, extended additively by `ecad_model::product`),
+with kinds (commercial, generic, custom), completeness, per-field provenance and a separate,
+value-bound verification. Libraries are folders (`ecad_project::library`) with a transactional
+manifest and durable, content-addressed `objects/` (revisions, source snapshots, reports,
+assets), kept apart from AI0's last-commit cache. Imports read files into neutral candidates
+(`ecad_exchange::products`: bounded CSV, admitted and worker-isolated Excel), plan identities and
+three-way conflicts against each source's last import (`ecad_model::catalogue`), and apply only
+the reviewed plan as one transaction with a report. Projects take pinned, self-contained copies
+(revision and assets in the project's own `objects/`), refresh them three ways, and replace a
+device's product keeping the device, with explicit terminal reconciliation
+(`Project::plan_replacement`, registry class `replace`). Release blocks on unresolved
+selections, unreconciled terminals, missing objects and required verifications. Details:
+[LIBRARY.md](LIBRARY.md).
+
 ## Project files
 
 A project is a folder of pretty-printed JSON: `project.json`, `devices.json`,
-`symbols/<id>.json`, `pages/<page-id>.json`. Output is stable (sorted, no timestamps) so it
+`symbols/<id>.json`, `pages/<page-id>.json`, and (M9) `libraries.json` and the durable
+`objects/<sha256>` its products' pinned revisions and assets need. Output is stable (sorted, no timestamps) so it
 diffs cleanly in git. Loading replays everything through the model's commands, so a broken
 hand edit is rejected with the file named.
 
@@ -247,6 +264,7 @@ machine wiring rules. ANSI/NFPA 79 later.
 | Project files: a folder of JSON files | Implemented in M1a |
 | MCP server (`ecad-mcp`): stdio, hand-written JSON-RPC (no async runtime); tools generated from the engineering registry; queries and proposals only, approval in the app (`--write` removed) | M6b; proposal-only since AI0 (docs/MCP.md) |
 | Engineering interface: one registry, change sets approved in the app, CLI authority classes, committed manifest and retained contents, change records | Implemented in AI0 (above) |
+| Component library: canonical schema, libraries with durable objects, imports with three-way conflicts and reports, pinned project copies, replacement with terminal reconciliation | Implemented in M9 (docs/LIBRARY.md); under milestone review |
 | Project saves: all-or-nothing (staged files, a journal as the commit point, recovery on open), one saver at a time (`.ecad-lock`), refused over someone else's save (folder fingerprint) — in the editor and the MCP server alike | Implemented in M6b (`ecad_project::store`) |
 | Licence and business model | *Open*, no licence until the owner decides |
 | IEC first; Windows and Linux first | *Open*, proposed |

@@ -34,6 +34,12 @@ The `bench` job builds in release and runs:
    Valgrind (cachegrind), its own setup subtracted. A move of more than 10% is a **warning**, not
    a failure: a new toolchain moves the counts too.
 3. `ecad-bench allocations bench-allocations.json`: DHAT allocation blocks per conveyor workload, setup-subtracted, retained as CI evidence. Establish the initial allocation-count reference from the first successful corrected-head CI; RSS is a separate measurement.
+4. `ecad-bench catalogue --size smoke` (M9): a synthetic 2,000-row price list imported into a
+   new library, reopened, planned again, searched, one product taken into the conveyor. Its
+   counts are checked in the command (every row a product, all unchanged on the second plan,
+   no conflicts, every object intact): a mismatch **fails** the job. Phase times and peak RSS
+   are kept as evidence (`bench-catalogue.json`); `--size full` (50,000 rows) is for the
+   controlled run.
 
 When a change is meant to change the counts (a new rule, a changed drawing), refresh the
 baselines in the same PR and say why:
