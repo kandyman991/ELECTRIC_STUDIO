@@ -348,7 +348,7 @@ fn undrawn_plc_channels_and_strip_terminals_stay_typed_and_reported() {
     let rows = ecad_reports::plc_io_list(&p);
     assert_eq!(rows.len(), rows_before);
     let row = rows.iter().find(|r| r.address == address).unwrap();
-    assert_eq!((row.card.as_str(), row.location.as_str(), row.wired_to.as_str()), ("-A1", "not drawn", "M"));
+    assert_eq!((row.card.as_str(), row.location.as_str(), row.wired_to.as_str()), ("=CTRL+CAB.P-A1", "not drawn", "M"));
     // A second channel on the same address is refused even though the first is undrawn.
     let mut clash = repeat(&before, f, 10.0);
     clash.terminals.clear();
@@ -374,7 +374,8 @@ fn undrawn_plc_channels_and_strip_terminals_stay_typed_and_reported() {
     let c = q.connectivity();
     assert!(matches!(c.terminals[&tt["1"]].kind, TerminalKind::Strip));
     let rows = ecad_reports::terminal_diagram(&q);
-    let undrawn: Vec<_> = rows.iter().filter(|r| r.strip == "-X3" && r.location == "not drawn").collect();
+    let undrawn: Vec<_> =
+        rows.iter().filter(|r| r.strip == "=CONV.SEN+CAB.P-X3" && r.location == "not drawn").collect();
     assert_eq!(undrawn.len(), 2, "two levels of one four-point terminal: {rows:#?}");
     assert!(undrawn.iter().all(|r| r.inside == "M" && r.outside == "M"));
     assert_eq!(undrawn.iter().map(|r| r.bridge_points.as_str()).collect::<Vec<_>>(), ["1|2", "3|4"]);
@@ -487,15 +488,15 @@ fn terminal_report_uses_actual_nonadjacent_bridges_and_distinct_potentials() {
         p.apply(Command::AddBridge(Bridge::new(t[x], t[y]))).unwrap();
     }
     let rows = ecad_reports::terminal_diagram(&p);
-    let rows: Vec<_> = rows.iter().filter(|r| r.strip == "-X3" && r.terminal == "1").collect();
+    let rows: Vec<_> = rows.iter().filter(|r| r.strip == "=CONV.SEN+CAB.P-X3" && r.terminal == "1").collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(
         (rows[0].bridge_points.as_str(), rows[0].inside.as_str(), rows[0].outside.as_str(), rows[0].potential.as_str()),
-        ("1|3", "L+", "-B1:BN", "L+")
+        ("1|3", "L+", "=CONV.SEN+CONV.IN-B1:BN", "L+")
     );
     assert_eq!(
         (rows[1].bridge_points.as_str(), rows[1].inside.as_str(), rows[1].outside.as_str(), rows[1].potential.as_str()),
-        ("2|4", "M", "-B2:BU", "M")
+        ("2|4", "M", "=CONV.SEN+CONV.OUT-B2:BU", "M")
     );
     assert_eq!(ecad_reports::terminal_diagram(&save_and_load(&p)), ecad_reports::terminal_diagram(&p));
 }
@@ -529,7 +530,7 @@ fn reports_include_all_representations_and_undrawn_wires_once_per_terminal() {
     }
     p.apply(Command::Connect(w)).unwrap();
     let rows = ecad_reports::terminal_diagram(&p);
-    let rows: Vec<_> = rows.iter().filter(|r| r.strip == "-X3" && r.terminal == "1").collect();
+    let rows: Vec<_> = rows.iter().filter(|r| r.strip == "=CONV.SEN+CAB.P-X3" && r.terminal == "1").collect();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].bridge_points, "1|2|extra");
     assert_eq!(rows[1].bridge_points, "1|2|extra");

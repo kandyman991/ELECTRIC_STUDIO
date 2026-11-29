@@ -106,6 +106,22 @@ pub const RULES: &[(&str, Severity, &str)] = &[
         "A device on a mounting plate has no part with a size, so its footprint is a guess",
     ),
     ("wire-not-drawn", Severity::Warning, "A wire joins two ends but isn't drawn on any page yet"),
+    (
+        "location-box-mismatch",
+        Severity::Warning,
+        "A device is drawn in a location box but installed somewhere else, or nowhere (M8)",
+    ),
+    ("unassigned-device", Severity::Warning, "The project has sections or locations, but a drawn device is in none"),
+    (
+        "ambiguous-designation",
+        Severity::Error,
+        "Two devices are named alike by tag or full designation (only in a project damaged outside Electric Studio)",
+    ),
+    (
+        "tag-embeds-structure",
+        Severity::Warning,
+        "A device in a section or location also carries `=` or `+` in its tag, so its designation prints them twice",
+    ),
 ];
 
 fn severity(rule: &str) -> Severity {
@@ -231,6 +247,55 @@ fn ambiguities(out: &mut Out) {
     }
 }
 
+/// Machine structure (M8): devices against the boxes they are drawn in, and against the tree.
+fn structure(out: &mut Out) {
+    let p = out.project;
+    if let Err(ecad_model::ModelError::AmbiguousDesignation(name, a, b)) = p.check_designations() {
+        // Reported at the first drawing of either device.
+        let at =
+            [b, a].iter().filter_map(|t| p.device_by_tag(t)).find_map(|d| p.functions_of(d.id).min_by_key(|f| f.id));
+        if let Some(f) = at {
+            let id = f.id;
+            out.at_function("ambiguous-designation", id, format!("`{name}` names two devices"));
+        }
+    }
+    let mut devices: Vec<&ecad_model::Device> = p.devices.values().collect();
+    devices.sort_by(|a, b| a.tag.cmp(&b.tag));
+    for d in devices {
+        let Some(first) = p.functions_of(d.id).min_by_key(|f| f.id) else { continue };
+        let first = first.id;
+        // A tag that writes its structure as text (`=M2-K1`) says where it belongs: a
+        // proposal from tags assigns it; it isn't reported as unassigned.
+        let textual = d.tag.starts_with(['=', '+']);
+        if !p.structure.sections.is_empty() && d.section.is_none() && !textual {
+            out.at_function("unassigned-device", first, format!("{} is in no section", d.tag));
+        }
+        if !p.structure.locations.is_empty() && d.location.is_none() && !textual {
+            out.at_function("unassigned-device", first, format!("{} has no location", d.tag));
+        }
+        if (d.section.is_some() && d.tag.contains('=')) || (d.location.is_some() && d.tag.contains('+')) {
+            let message = format!("{} carries its structure in its tag too: {}", d.tag, p.full_designation(d.id));
+            out.at_function("tag-embeds-structure", first, message);
+        }
+        let mut drawings: Vec<&ecad_model::Function> = p.functions_of(d.id).collect();
+        drawings.sort_by_key(|f| f.id);
+        for f in drawings {
+            let linked = p.boxes_on(f.page).filter(|b| b.contains(f.position)).filter_map(|b| b.location);
+            for l in linked {
+                if d.location.is_some_and(|at| p.location_within(at, l)) {
+                    continue;
+                }
+                let at = d.location.map(|l| p.location_designation(l));
+                let message = match at {
+                    Some(at) => format!("{} is drawn in {} but installed at {at}", d.tag, p.location_designation(l)),
+                    None => format!("{} is drawn in {} but has no location", d.tag, p.location_designation(l)),
+                };
+                out.at_function("location-box-mismatch", f.id, message);
+            }
+        }
+    }
+}
+
 /// Wires whose ends the netlist couldn't resolve.
 fn unresolved_ends(out: &mut Out) {
     for u in out.project.netlist().unresolved {
@@ -274,6 +339,7 @@ pub fn check(project: &Project) -> Vec<Check> {
             out.at_function("plc-no-address", f.id, format!("{tag}:{n} has no PLC address"));
         }
     }
+    structure(&mut out);
     overlaps(&mut out);
     wire_layout(&mut out);
     contacts_on_parts(&mut out);
@@ -566,6 +632,41 @@ mod tests {
     }
 
     #[test]
+    fn structure_checks_compare_devices_with_boxes_and_the_tree() {
+        use ecad_model::structure::{Location, LocationKind, Section};
+        use ecad_model::{LocationId, SectionId};
+        let mut p = sample::start_circuit().unwrap();
+        assert!(check(&p).iter().all(|c| !matches!(c.rule, "unassigned-device" | "location-box-mismatch")));
+        let (sec, cab, door) = (SectionId::new(), LocationId::new(), LocationId::new());
+        p.apply(Command::AddSection(Section::new(sec, "CONV", None))).unwrap();
+        p.apply(Command::AddLocation(Location::new(cab, "CAB", None, LocationKind::Cabinet))).unwrap();
+        p.apply(Command::AddLocation(Location::new(door, "D", Some(cab), LocationKind::Door))).unwrap();
+        let k1 = p.function(sample::K1_COIL).unwrap().clone();
+        let at = k1.position;
+        let b = ecad_model::LocationBox {
+            id: ecad_model::BoxId::new(),
+            page: k1.page,
+            min: ecad_model::Point::new(at.x - 10.0, at.y - 10.0),
+            max: ecad_model::Point::new(at.x + 10.0, at.y + 10.0),
+            label: String::new(),
+            location: Some(door),
+        };
+        p.apply(Command::AddBox(b)).unwrap();
+        let found = |p: &Project, rule: &str, text: &str| {
+            check(p).iter().any(|c| c.rule == rule && c.message.contains(text) && c.severity == Severity::Warning)
+        };
+        assert!(found(&p, "unassigned-device", "-K1 is in no section"));
+        assert!(found(&p, "location-box-mismatch", "-K1 is drawn in +CAB.D but has no location"));
+        p.apply(Command::AssignDevice { device: k1.device, section: Some(sec), location: Some(cab) }).unwrap();
+        assert!(found(&p, "location-box-mismatch", "-K1 is drawn in +CAB.D but installed at +CAB"));
+        p.apply(Command::AssignDevice { device: k1.device, section: Some(sec), location: Some(door) }).unwrap();
+        assert!(!found(&p, "location-box-mismatch", "-K1"));
+        assert!(!found(&p, "unassigned-device", "-K1"));
+        p.apply(Command::RenameDevice { id: k1.device, tag: "=X-K1".into() }).unwrap();
+        assert!(found(&p, "tag-embeds-structure", "=CONV+CAB.D=X-K1"));
+    }
+
+    #[test]
     fn finds_each_kind_of_problem() {
         let mut p = sample::with_plc().unwrap();
         // Connect L+ to M through a new wire: a clash.
@@ -604,6 +705,10 @@ mod tests {
                 "mixed-logical-roles",
                 "wire-end-missing",
                 "wire-not-drawn",
+                "location-box-mismatch",
+                "unassigned-device",
+                "ambiguous-designation",
+                "tag-embeds-structure",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));

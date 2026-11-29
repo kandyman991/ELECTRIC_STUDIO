@@ -12,6 +12,9 @@
 //!   cables.json           cables, sorted by tag
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!                         (S0); optional: a project saved before S0 has the defaults
+//!   structure.json        sections, locations and the designation convention (M8); only
+//!                         when there are some: devices refer to them in `devices.json`, boxes
+//!                         in the page files
 //!   symbols/<id>.json     one file per symbol used by the project
 //!   wires.json            every wire (D1): id, its two ends (terminal or node), number, make
 //!   pages/<page-id>.json  the drawings on that page, and the wire graphics drawn there
@@ -166,6 +169,31 @@ struct DeviceFile {
     description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<PartRefFile>,
+    /// M8: missing before it, and for a device in no section or location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<ecad_model::SectionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<ecad_model::LocationId>,
+}
+
+/// `structure.json` (M8): written only when the project has sections, locations or a
+/// convention of its own, so a project without structure saves exactly as before.
+#[derive(Serialize, Deserialize, Default)]
+struct StructureFile {
+    #[serde(default, skip_serializing_if = "is_default_convention")]
+    convention: ecad_model::structure::Convention,
+    /// In tree order: parents before children.
+    #[serde(default)]
+    sections: Vec<ecad_model::structure::Section>,
+    #[serde(default)]
+    locations: Vec<ecad_model::structure::Location>,
+    /// Ids of removed sections and locations, never given again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    retired: std::collections::BTreeSet<uuid::Uuid>,
+}
+
+fn is_default_convention(c: &ecad_model::structure::Convention) -> bool {
+    *c == ecad_model::structure::Convention::default()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -204,7 +232,14 @@ impl DeviceFile {
                 only: r.only.clone(),
             })
             .collect();
-        DeviceFile { id: d.id, tag: d.tag.clone(), description: d.description.clone(), parts }
+        DeviceFile {
+            id: d.id,
+            tag: d.tag.clone(),
+            description: d.description.clone(),
+            parts,
+            section: d.section,
+            location: d.location,
+        }
     }
 
     /// The device; a format 1 reference by number is the product [`ProductId::for_number`] gives it.
@@ -219,7 +254,12 @@ impl DeviceFile {
                 only: r.only,
             })
             .collect();
-        Device { parts, ..Device::new(self.id, &self.tag, &self.description) }
+        Device {
+            parts,
+            section: self.section,
+            location: self.location,
+            ..Device::new(self.id, &self.tag, &self.description)
+        }
     }
 }
 
@@ -369,6 +409,28 @@ pub(crate) fn render(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
         (tag(a.device), &a.designation, &a.point, a.id).cmp(&(tag(b.device), &b.designation, &b.point, b.id))
     });
     files.push(("terminals.json".to_owned(), render_json(Path::new("terminals.json"), &terminals)?));
+
+    // What load would refuse is never written (F01, F02): every committed project reopens.
+    project
+        .check_designations()
+        .map_err(|source| ProjectError::Model { path: PathBuf::from("devices.json"), source })?;
+    if !project.structure.is_empty() {
+        let file = StructureFile {
+            convention: project.structure.convention.clone(),
+            sections: project.sections_in_order().into_iter().map(|(_, s)| s.clone()).collect(),
+            locations: project.locations_in_order().into_iter().map(|(_, l)| l.clone()).collect(),
+            retired: project.structure.retired.clone(),
+        };
+        if file.sections.len() != project.structure.sections.len()
+            || file.locations.len() != project.structure.locations.len()
+        {
+            return Err(ProjectError::Canonical {
+                path: PathBuf::from("structure.json"),
+                reason: "a section or location is not reachable from the top of its tree".into(),
+            });
+        }
+        files.push(("structure.json".to_owned(), render_json(Path::new("structure.json"), &file)?));
+    }
 
     let mut devices: Vec<DeviceFile> = project.devices.values().map(|d| DeviceFile::of(project, d)).collect();
     devices.sort_by(|a, b| a.tag.cmp(&b.tag));
@@ -629,6 +691,61 @@ pub fn conversion_findings(dir: &Path) -> Result<Vec<ConversionFinding>> {
 }
 
 /// Read a project folder written by [`save`], in this format or format 1.
+/// Replay `structure.json` through the commands: duplicate ids, duplicate designations, bad
+/// names, missing parents and cycles are refused with the file named. Parents come first in a
+/// saved file; a hand-edited one in another order still loads, as long as it is a tree.
+fn load_structure(project: &mut Project, path: &Path, file: StructureFile) -> Result<()> {
+    project.apply(Command::SetConvention(file.convention)).map_err(model(path))?;
+    let mut ids = std::collections::BTreeSet::new();
+    for id in file.sections.iter().map(|s| s.id.0).chain(file.locations.iter().map(|l| l.id.0)) {
+        if !ids.insert(id) {
+            return Err(model(path)(ModelError::DuplicateId(id)));
+        }
+    }
+    let mut pending = file.sections;
+    while !pending.is_empty() {
+        let (ready, rest): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|s| s.parent.is_none_or(|p| project.structure.sections.contains_key(&p)));
+        if ready.is_empty() {
+            let s = &rest[0];
+            let parent = s.parent.unwrap_or_default();
+            let why = if rest.iter().any(|o| o.id == parent) {
+                ModelError::CircularStructure(format!("={}", s.name))
+            } else {
+                ModelError::NoSection(parent)
+            };
+            return Err(model(path)(why));
+        }
+        for s in ready {
+            project.apply(Command::AddSection(s)).map_err(model(path))?;
+        }
+        pending = rest;
+    }
+    let mut pending = file.locations;
+    while !pending.is_empty() {
+        let (ready, rest): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|l| l.parent.is_none_or(|p| project.structure.locations.contains_key(&p)));
+        if ready.is_empty() {
+            let l = &rest[0];
+            let parent = l.parent.unwrap_or_default();
+            let why = if rest.iter().any(|o| o.id == parent) {
+                ModelError::CircularStructure(format!("+{}", l.name))
+            } else {
+                ModelError::NoLocation(parent)
+            };
+            return Err(model(path)(why));
+        }
+        for l in ready {
+            project.apply(Command::AddLocation(l)).map_err(model(path))?;
+        }
+        pending = rest;
+    }
+    if !file.retired.is_empty() {
+        project.apply(Command::SetRetiredStructure(file.retired)).map_err(model(path))?;
+    }
+    Ok(())
+}
+
 pub fn load(dir: &Path) -> Result<Project> {
     Ok(load_with_findings(dir)?.0)
 }
@@ -700,6 +817,12 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         for c in read_json::<Vec<Cable>>(&path)? {
             project.apply(Command::AddCable(c)).map_err(model(&path))?;
         }
+    }
+
+    // Sections and locations before the devices in them; projects saved before M8 have none.
+    let path = dir.join("structure.json");
+    if path.exists() {
+        load_structure(&mut project, &path, read_json(&path)?)?;
     }
 
     let path = dir.join("devices.json");
@@ -1310,6 +1433,49 @@ mod tests {
             assert_eq!(load(dir.path()).unwrap(), new);
         }
         assert!(saw_old && saw_new, "failures before and after the journal were both tried");
+    }
+
+    #[test]
+    fn an_interrupted_removal_of_structure_json_is_one_generation_or_the_other() {
+        // M8 review: a save that drops `structure.json` (the structure undone) is transactional
+        // with the manifest and the retained objects: at every injected failure the folder
+        // reopens at the old generation (the file there, listed, its object retained) or the
+        // new one (gone, unlisted), and verifies clean either way.
+        let plain = ecad_model::sample::start_circuit().unwrap();
+        let mut structured = plain.clone();
+        let id = ecad_model::SectionId::new();
+        structured.apply(Command::AddSection(ecad_model::structure::Section::new(id, "A", None))).unwrap();
+        let (mut saw_old, mut saw_new) = (false, false);
+        for n in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            save(&structured, dir.path()).unwrap();
+            let old = state::committed(dir.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(n)));
+            let result = save(&plain, dir.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            let back = load(dir.path()).unwrap_or_else(|e| panic!("step {n}: {e}"));
+            let v = state::verify(dir.path(), &state::Quiet).unwrap();
+            assert!(v.clean(), "step {n}: {}", v.summary());
+            let manifest = state::read_manifest(dir.path()).unwrap().unwrap();
+            let present = dir.path().join("structure.json").exists();
+            if state::committed(dir.path()).unwrap() == old {
+                assert!(result.is_err(), "step {n}");
+                assert_eq!(back, structured, "step {n}");
+                assert!(present && manifest.files.contains_key("structure.json"), "step {n}");
+                let object = dir.path().join(state::OBJECTS).join(&manifest.files["structure.json"].sha256);
+                assert!(object.exists(), "step {n}: the committed file is retained");
+                saw_old = true;
+            } else {
+                assert_eq!(back, plain, "step {n}");
+                assert!(!present && !manifest.files.contains_key("structure.json"), "step {n}");
+                saw_new = true;
+            }
+            if result.is_ok() {
+                break;
+            }
+            assert!(n < 500);
+        }
+        assert!(saw_old && saw_new);
     }
 
     #[test]

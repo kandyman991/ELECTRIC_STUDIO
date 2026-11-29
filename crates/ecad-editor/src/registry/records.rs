@@ -285,12 +285,12 @@ pub(super) const REMOVE_EMPTY_PAGE: Def = Def {
 pub(super) const ADD_DEVICE_EXACT: Def = Def {
     name: "add_device_exact",
     title: "Add device with explicit identity",
-    description: "Add an engineering device with explicit id and tag; no existing device is changed.",
+    description: "Add an engineering device with explicit id and tag, optionally in a section and location (by id); no existing device is changed.",
     class: Class::Edit,
     args: &[Arg {
         name: "record",
         kind: Kind::Structured(
-            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},"description":{"type":"string"},"parts":{"type":"array","items":{"type":"object","properties":{"product":{"type":"string","format":"uuid"},"quantity":{"type":"integer","minimum":0},"per_strip":{"type":"boolean"},"only":{"type":"string"}},"required":["product"],"additionalProperties":false}}},"required":["id","tag"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},"description":{"type":"string"},"parts":{"type":"array","items":{"type":"object","properties":{"product":{"type":"string","format":"uuid"},"quantity":{"type":"integer","minimum":0},"per_strip":{"type":"boolean"},"only":{"type":"string"}},"required":["product"],"additionalProperties":false}},"section":{"type":"string","format":"uuid"},"location":{"type":"string","format":"uuid"}},"required":["id","tag"],"additionalProperties":false}"#,
         ),
         required: true,
         description: "Typed engineering record. Ids are UUIDs; references must resolve in the proposal's project.",
@@ -461,12 +461,12 @@ pub(super) const ADD_CABLE_EXACT: Def = Def {
 pub(super) const ADD_LOCATION_BOX: Def = Def {
     name: "add_location_box",
     title: "Add location box",
-    description: "Add a labelled location box to a page.",
+    description: "Add a labelled location box to a page, optionally showing a location (by id).",
     class: Class::Edit,
     args: &[Arg {
         name: "record",
         kind: Kind::Structured(
-            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"page":{"type":"string","format":"uuid"},"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"label":{"type":"string"}},"required":["id","page","min","max"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"page":{"type":"string","format":"uuid"},"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"label":{"type":"string"},"location":{"type":"string","format":"uuid"}},"required":["id","page","min","max"],"additionalProperties":false}"#,
         ),
         required: true,
         description: "Typed engineering record. Ids are UUIDs; references must resolve in the proposal's project.",

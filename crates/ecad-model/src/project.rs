@@ -136,6 +136,14 @@ impl ProductId {
 id_type!(CableId);
 id_type!(BoxId);
 id_type!(
+    /// A functional section (`=CONV.DRV`, M8): its identity, independent of its name.
+    SectionId
+);
+id_type!(
+    /// An installation location (`+CAB.P`, M8): its identity, independent of its name.
+    LocationId
+);
+id_type!(
     /// A rail, duct or device footprint on a mounting plate.
     PanelItemId
 );
@@ -172,11 +180,24 @@ pub struct Device {
     /// Catalogue parts this device is built from, with quantities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartRef>,
+    /// The functional section it belongs to (M8); its full designation is computed from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionId>,
+    /// Where it is installed (M8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationId>,
 }
 
 impl Device {
     pub fn new(id: DeviceId, tag: &str, description: &str) -> Self {
-        Device { id, tag: tag.to_owned(), description: description.to_owned(), parts: Vec::new() }
+        Device {
+            id,
+            tag: tag.to_owned(),
+            description: description.to_owned(),
+            parts: Vec::new(),
+            section: None,
+            location: None,
+        }
     }
 }
 
@@ -418,6 +439,10 @@ pub struct LocationBox {
     pub max: Point,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// The location it shows (M8): when set, the box is labelled with that location's
+    /// designation, and devices drawn in it are expected there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationId>,
 }
 
 impl LocationBox {
@@ -708,6 +733,31 @@ pub enum Command {
         device: DeviceId,
         capacity: Option<u32>,
     },
+    /// Machine structure (M8): sections and locations, by id.
+    AddSection(crate::structure::Section),
+    /// Rename, describe, move, reorder or (un)mark a section.
+    UpdateSection(crate::structure::Section),
+    /// Remove a section nothing is in.
+    RemoveSection(SectionId),
+    AddLocation(crate::structure::Location),
+    UpdateLocation(crate::structure::Location),
+    RemoveLocation(LocationId),
+    /// Undo of a removal: the section or location back with its retired id.
+    RestoreSection(crate::structure::Section),
+    RestoreLocation(crate::structure::Location),
+    /// Undo of an addition: the id was never used, so it isn't retired.
+    DiscardSection(SectionId),
+    DiscardLocation(LocationId),
+    /// The retired section and location ids (loading `structure.json`).
+    SetRetiredStructure(std::collections::BTreeSet<uuid::Uuid>),
+    /// Put a device in a section and a location (`None`: in none).
+    AssignDevice {
+        device: DeviceId,
+        section: Option<SectionId>,
+        location: Option<LocationId>,
+    },
+    /// How full designations are written (D4).
+    SetConvention(crate::structure::Convention),
     /// Several commands applied together: all of them or none.
     Batch(Vec<Command>),
 }
@@ -740,6 +790,26 @@ pub enum ModelError {
     StalePreview,
     #[error("{0} is marked safety-related: unmark it with its removal")]
     SafetyRelated(String),
+    #[error("`{0}` can't name a section or location: use letters, digits and `_`")]
+    BadStructureName(String),
+    #[error("{0} already exists")]
+    DuplicateDesignation(String),
+    #[error("no such section")]
+    NoSection(SectionId),
+    #[error("no such location")]
+    NoLocation(LocationId),
+    #[error("{0} can't be inside itself")]
+    CircularStructure(String),
+    #[error("{0} is in use: {1}")]
+    StructureInUse(String, String),
+    #[error("a section or location can't have the nil id")]
+    NilStructureId,
+    #[error("a section or location tree can't be deeper than {0} levels")]
+    StructureTooDeep(usize),
+    #[error("a project can't have more than {0} sections or locations")]
+    StructureTooLarge(usize),
+    #[error("`{0}` would name two devices ({1} and {2}): rename one, or change its section or location")]
+    AmbiguousDesignation(String, String, String),
     #[error("{0}: a terminal group is renamed whole or not at all")]
     InvalidReconciliation(String),
     #[error("no page {0:?}")]
@@ -956,6 +1026,9 @@ pub struct Project {
     /// `numbering.json`).
     #[serde(default, skip_serializing_if = "crate::numbering::Numbering::is_empty")]
     pub numbering: crate::numbering::Numbering,
+    /// Sections, locations and the designation convention (M8, `structure.json`).
+    #[serde(default, skip_serializing_if = "crate::structure::Structure::is_empty")]
+    pub structure: crate::structure::Structure,
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
@@ -1327,6 +1400,25 @@ impl Project {
     }
 
     /// `(tag or name, designation)` of a wire's end, drawn or not.
+    /// [`Project::describe`] with a device's full designation (`=CONV.DRV+CAB.P-K1`, M8), as
+    /// reports print it.
+    pub fn describe_full(&self, r: &ConnectionRef) -> Result<(String, String)> {
+        let f = self.function(r.function)?;
+        let (label, point) = self.describe(r)?;
+        Ok((if f.node.is_none() { self.full_designation(f.device) } else { label }, point))
+    }
+
+    /// [`Project::describe_end`] with a device's full designation.
+    pub fn describe_end_full(&self, e: &crate::Endpoint) -> (String, String) {
+        match e {
+            crate::Endpoint::Terminal(t) => match self.terminals.get(t) {
+                Some(t) => (self.full_designation(t.device), t.designation.clone()),
+                None => (String::new(), String::new()),
+            },
+            crate::Endpoint::Node(_) => self.describe_end(e),
+        }
+    }
+
     pub fn describe_end(&self, e: &crate::Endpoint) -> (String, String) {
         match e {
             crate::Endpoint::Terminal(t) => match self.terminals.get(t) {
@@ -1712,6 +1804,34 @@ impl Project {
 
     /// Apply a command; returns the command that undoes it. On error nothing changes.
     pub fn apply(&mut self, cmd: Command) -> Result<Command> {
+        // Commands that can change what a device is called keep every tag and full
+        // designation naming one device (F01); a step that would break it is undone.
+        // One device: checked against the others; a structure or convention change: all.
+        let one = match &cmd {
+            Command::AddDevice(d) => Some(Some(d.id)),
+            Command::RenameDevice { id, .. } => Some(Some(*id)),
+            Command::AssignDevice { device, .. } => Some(Some(*device)),
+            Command::UpdateSection(_)
+            | Command::UpdateLocation(_)
+            | Command::RestoreSection(_)
+            | Command::RestoreLocation(_)
+            | Command::SetConvention(_) => Some(None),
+            _ => None,
+        };
+        let inverse = self.apply_step(cmd)?;
+        let checked = match one {
+            Some(Some(id)) => self.check_device_names(id),
+            Some(None) => self.check_designations(),
+            None => Ok(()),
+        };
+        if let Err(e) = checked {
+            let _ = self.apply_step(inverse);
+            return Err(e);
+        }
+        Ok(inverse)
+    }
+
+    fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
             Command::AddDevice(d) => {
                 if self.devices.contains_key(&d.id) {
@@ -1719,6 +1839,7 @@ impl Project {
                 }
                 self.check_part_refs(&d.parts)?;
                 self.check_tag(&d.tag, None)?;
+                self.check_assignment(d.section, d.location)?;
                 let id = d.id;
                 self.devices.insert(id, d);
                 Ok(Command::RemoveDevice(id))
@@ -2414,6 +2535,19 @@ impl Project {
                 Ok(Command::SetSafetyRelated { device, related: was })
             }
             Command::SetAutomation(a) => Ok(Command::SetAutomation(std::mem::replace(&mut self.automation, a))),
+            cmd @ (Command::AddSection(_)
+            | Command::UpdateSection(_)
+            | Command::RemoveSection(_)
+            | Command::AddLocation(_)
+            | Command::UpdateLocation(_)
+            | Command::RemoveLocation(_)
+            | Command::RestoreSection(_)
+            | Command::RestoreLocation(_)
+            | Command::DiscardSection(_)
+            | Command::DiscardLocation(_)
+            | Command::SetRetiredStructure(_)
+            | Command::AssignDevice { .. }
+            | Command::SetConvention(_)) => self.apply_structure(cmd),
             Command::Batch(cmds) => {
                 let mut undo = Vec::with_capacity(cmds.len());
                 for cmd in cmds {
@@ -2595,6 +2729,9 @@ impl Project {
 
     fn checked_box(&self, b: LocationBox) -> Result<LocationBox> {
         self.page(b.page)?;
+        if let Some(l) = b.location {
+            self.location_entry(l)?;
+        }
         let min = Point::new(b.min.x.min(b.max.x), b.min.y.min(b.max.y));
         let max = Point::new(b.min.x.max(b.max.x), b.min.y.max(b.max.y));
         if max.x - min.x < 4.0 || max.y - min.y < 4.0 {
@@ -2612,10 +2749,19 @@ impl Project {
     pub fn box_labels(&self, f: FunctionId) -> Vec<String> {
         let Ok(f) = self.function(f) else { return Vec::new() };
         let mut around: Vec<&LocationBox> =
-            self.boxes_on(f.page).filter(|b| b.contains(f.position) && !b.label.is_empty()).collect();
+            self.boxes_on(f.page).filter(|b| b.contains(f.position) && !self.box_label(b).is_empty()).collect();
         let area = |b: &LocationBox| (b.max.x - b.min.x) * (b.max.y - b.min.y);
         around.sort_by(|a, b| area(b).total_cmp(&area(a)));
-        around.into_iter().map(|b| b.label.clone()).collect()
+        around.into_iter().map(|b| self.box_label(b)).collect()
+    }
+
+    /// What a box is labelled with: its location's designation when it is linked to one (M8),
+    /// its own text otherwise.
+    pub fn box_label(&self, b: &LocationBox) -> String {
+        match b.location {
+            Some(l) if self.structure.locations.contains_key(&l) => self.location_designation(l),
+            _ => b.label.clone(),
+        }
     }
 
     /// A cable's tag is non-empty and unique.

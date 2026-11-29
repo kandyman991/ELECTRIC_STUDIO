@@ -179,3 +179,43 @@ fn sample_creation_cannot_replace_an_existing_project() {
     assert_eq!(revision(&dir), base);
     assert_eq!(ecad_project::load(Path::new(&dir)).unwrap(), before);
 }
+
+#[test]
+fn structure_is_listed_read_only_and_a_relabelling_goes_through_the_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = conveyor(tmp.path());
+    let o = ecad(&["structure", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("    =CONV.DRV  Conveyor drive") && out.contains("=SAF [safety-related]"), "{out}");
+    assert!(out.contains("  -K1  =CONV.DRV+CAB.P-K1"), "{out}");
+    let o = ecad(&["structure", &dir, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["sections"].as_array().unwrap().len(), 7);
+    // A dry run shows the relabelling; --apply refuses it even with Edit in the scope.
+    let o = ecad(&["run", &dir, "rename_section", "section==CONV.DRV", "name=DRIVE"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("relabels =CONV.DRV+CAB.P-K1 → =CONV.DRIVE+CAB.P-K1"), "{}", text(&o));
+    let devices = std::fs::read(Path::new(&dir).join("structure.json")).unwrap();
+    let o = ecad(&["run", &dir, "rename_section", "section==CONV.DRV", "name=DRIVE", "--apply"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("outside any automation scope"), "{}", text(&o));
+    assert_eq!(std::fs::read(Path::new(&dir).join("structure.json")).unwrap(), devices);
+    // Prepared, approved for the CLI in the app with the relabelling authorised, applied.
+    let base = revision(&dir);
+    let o = ecad(&["prepare", &dir, "rename_section", "section==CONV.DRV", "name=DRIVE", "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["impact"]["relabelled"].as_array().unwrap().len(), 5);
+    let id = v["proposal"].as_str().unwrap().to_owned();
+    let mut s = Session::open(Path::new(&dir)).unwrap();
+    s.handle(UiEvent::ReviewProposal { id: id.clone() });
+    assert!(s.frame(None, [0, 0, 0]).review.unwrap().needs_global_confirmation);
+    s.handle(UiEvent::ApproveForCli { confirm_safety: true, confirm_global: false });
+    assert!(s.frame(None, [0, 0, 0]).status.starts_with("Not approved"));
+    s.handle(UiEvent::ApproveForCli { confirm_safety: true, confirm_global: true });
+    let o = ecad(&["apply", &dir, &id, "--expect", &base]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["report", &dir, "bom"]);
+    assert!(text(&o).contains("=CONV.DRIVE+CAB.P-K1"), "{}", text(&o));
+}

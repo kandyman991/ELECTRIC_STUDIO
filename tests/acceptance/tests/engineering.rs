@@ -604,9 +604,7 @@ fn wire_only_changes_on_safety_nets_require_confirmation() {
         .iter()
         .filter(|net| {
             net.endpoints.iter().any(|e| match e {
-                ecad_model::Endpoint::Terminal(t) => {
-                    p.terminals.get(t).is_some_and(|t| p.safety_related.contains(&t.device))
-                }
+                ecad_model::Endpoint::Terminal(t) => p.terminals.get(t).is_some_and(|t| p.is_safety_related(t.device)),
                 ecad_model::Endpoint::Node(_) => false,
             })
         })
@@ -675,9 +673,7 @@ fn changing_a_node_on_a_safety_potential_requires_confirmation() {
         .iter()
         .filter(|net| {
             net.endpoints.iter().any(|e| match e {
-                ecad_model::Endpoint::Terminal(t) => {
-                    p.terminals.get(t).is_some_and(|t| p.safety_related.contains(&t.device))
-                }
+                ecad_model::Endpoint::Terminal(t) => p.terminals.get(t).is_some_and(|t| p.is_safety_related(t.device)),
                 ecad_model::Endpoint::Node(_) => false,
             })
         })

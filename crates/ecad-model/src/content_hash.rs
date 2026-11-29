@@ -83,6 +83,7 @@ mod tests {
             min: Point::new(f64::NAN, 0.0),
             max: Point::new(10.0, 10.0),
             label: String::new(),
+            location: None,
         };
         assert!(matches!(p.apply(Command::AddBox(b)), Err(ModelError::NotFinite(_))));
         let mut sheet = p.sheet;

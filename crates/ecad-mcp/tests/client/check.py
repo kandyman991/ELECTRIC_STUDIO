@@ -79,6 +79,16 @@ async def run(server, ecad, scratch):
             overview = structured(await session.call_tool("project_overview", {}))
             assert overview["errors"] == 0 and overview["can_edit"] is False, overview
 
+            # M8: the machine structure, read; a safety bypass by reassignment, refused.
+            tree = structured(await session.call_tool("list_structure", {}))
+            drv = next(s for s in tree["sections"] if s["designation"] == "=CONV.DRV")
+            assert "-K1" in drv["devices"], drv
+            assert next(s for s in tree["sections"] if s["designation"] == "=SAF")["safety_related"] is True, tree
+            k1 = structured(await session.call_tool("device_details", {"tag": "-K1"}))
+            assert k1["designation"] == "=CONV.DRV+CAB.P-K1", k1
+            bypass = await session.call_tool("prepare_assign_device", {"tag": "-S0", "section": "=CONV.OP"})
+            assert failed(bypass) and "safety classification" in bypass.content[0].text, bypass
+
             bad = await session.call_tool("prepare_place_symbol", {"symbol": "iec.coil", "page": "#1", "x": 1, "y": 1, "device": 5})
             assert failed(bad) and "must be a string" in bad.content[0].text, bad
 

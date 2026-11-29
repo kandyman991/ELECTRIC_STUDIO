@@ -1,10 +1,11 @@
 //! The conveyor acceptance project (docs/ROADMAP.md, "Acceptance project: the conveyor").
 //!
 //! A 3 m belt conveyor with one reversible drive, two box sensors, operator controls on the
-//! cabinet door and an emergency stop with a safety relay. This is the M7 stage: drawn
-//! **schematic-first**, page by page, with today's operations, as a person would draw it. Later
-//! milestones add stages built through the machine-centric workflow, and the acceptance tests
-//! compare them with this one.
+//! cabinet door and an emergency stop with a safety relay. Drawn page by page with today's
+//! operations (the M7 stage); since M8 its machine structure comes first: the sections and
+//! locations of the roadmap, every device assigned as it is made, and the location boxes
+//! showing their locations. [`schematic_first`] is the same project as a hand-drawn one would
+//! have it, with the structure written into the tags.
 //!
 //! Every id is fixed, so the project is the same on every build. Products come from the
 //! fictional maker `Example`.
@@ -26,7 +27,9 @@ use crate::panel::{Panel, PanelItem, PanelItemKind, RAIL_WIDTH};
 use crate::parts::{Part, PartRef};
 use crate::project::*;
 use crate::sheet::Sheet;
+use crate::structure::{Location, LocationKind, Section};
 use crate::symbol::{ConnectionPointDef, Graphic, Role, SymbolDef, SymbolId};
+use std::collections::BTreeMap;
 
 /// The maker of every product in the conveyor.
 pub const MAKER: &str = "Example";
@@ -171,7 +174,13 @@ fn build(record: bool) -> Result<(Project, Vec<Command>)> {
     for s in crate::library::iec() {
         p.add_symbol(s);
     }
-    let mut b = Builder { p, page: PageId::from_u128(0), next: 0xC0_0000, trace: record.then(Vec::new) };
+    let mut b = Builder {
+        p,
+        page: PageId::from_u128(0),
+        next: 0xC0_0000,
+        trace: record.then(Vec::new),
+        assign: Default::default(),
+    };
     b.apply(Command::AddSymbol(two_level_terminal()))?;
     b.apply(Command::SetSheet(Sheet {
         origin: Point::new(-20.0, -10.0),
@@ -194,18 +203,13 @@ fn build(record: bool) -> Result<(Project, Vec<Command>)> {
         }],
     };
     b.apply(Command::SetProjectInfo { name: "Belt conveyor".into(), info })?;
+    structure(&mut b)?;
     power(&mut b)?;
     supply_24v(&mut b)?;
     safety(&mut b)?;
     outputs(&mut b)?;
     inputs(&mut b)?;
     cabinet_layout(&mut b)?;
-    // The emergency stop and the safety relay are safety-related (section 11.5, AI0).
-    for tag in ["-S0", "-K3"] {
-        if let Some(d) = b.p.device_by_tag(tag).map(|d| d.id) {
-            b.apply(Command::SetSafetyRelated { device: d, related: true })?;
-        }
-    }
     let pages: Vec<PageId> = b.p.pages.keys().copied().collect();
     for page in pages {
         for cmd in b.p.tidy_wires(page) {
@@ -216,6 +220,114 @@ fn build(record: bool) -> Result<(Project, Vec<Command>)> {
         b.apply(cmd)?;
     }
     Ok((b.p, b.trace.unwrap_or_default()))
+}
+
+/// The sections (function aspect) and locations (location aspect) of docs/ROADMAP.md, made
+/// before anything is drawn, and where each device goes (M8). The emergency stop and the safety
+/// relay are safety-related because `=SAF` is (section 11.5).
+pub const SECTIONS: [(&str, &str, bool); 7] = [
+    ("PWR", "Supply and distribution", false),
+    ("CTRL", "24 V supply and PLC", false),
+    ("CONV", "Conveyor", false),
+    ("CONV.DRV", "Conveyor drive", false),
+    ("CONV.SEN", "Box detection", false),
+    ("CONV.OP", "Operator controls", false),
+    ("SAF", "Emergency stop", true),
+];
+
+pub const LOCATIONS: [(&str, &str, LocationKind); 7] = [
+    ("CAB", "Control cabinet", LocationKind::Cabinet),
+    ("CAB.P", "Mounting plate", LocationKind::Plate),
+    ("CAB.D", "Cabinet door", LocationKind::Door),
+    ("CONV", "On the conveyor", LocationKind::Field),
+    ("CONV.DRV", "Drive end", LocationKind::Field),
+    ("CONV.IN", "Infeed", LocationKind::Field),
+    ("CONV.OUT", "Outfeed", LocationKind::Field),
+];
+
+/// Every device's section and location.
+pub const ASSIGNMENTS: [(&str, &str, &str); 20] = [
+    ("-Q0", "PWR", "CAB.P"),
+    ("-F2", "CTRL", "CAB.P"),
+    ("-T1", "CTRL", "CAB.P"),
+    ("-F3", "CTRL", "CAB.P"),
+    ("-A1", "CTRL", "CAB.P"),
+    ("-Q1", "CONV.DRV", "CAB.P"),
+    ("-K1", "CONV.DRV", "CAB.P"),
+    ("-K2", "CONV.DRV", "CAB.P"),
+    ("-X2", "CONV.DRV", "CAB.P"),
+    ("-M1", "CONV.DRV", "CONV.DRV"),
+    ("-X3", "CONV.SEN", "CAB.P"),
+    ("-B1", "CONV.SEN", "CONV.IN"),
+    ("-B2", "CONV.SEN", "CONV.OUT"),
+    ("-S1", "CONV.OP", "CAB.D"),
+    ("-S2", "CONV.OP", "CAB.D"),
+    ("-S3", "CONV.OP", "CAB.D"),
+    ("-H1", "CONV.OP", "CAB.D"),
+    ("-H2", "CONV.OP", "CAB.D"),
+    ("-S0", "SAF", "CAB.D"),
+    ("-K3", "SAF", "CAB.P"),
+];
+
+/// The section or location ids of the conveyor: fixed, like every id in it.
+fn structure_id(kind: u128, i: usize) -> uuid::Uuid {
+    uuid::Uuid::from_u128(0x5_7000_0000 + (kind << 16) + i as u128)
+}
+
+fn structure(b: &mut Builder) -> Result<()> {
+    let mut sections: BTreeMap<&str, SectionId> = BTreeMap::new();
+    for (i, (path, description, safety)) in SECTIONS.iter().enumerate() {
+        let (parent, name) = match path.rsplit_once('.') {
+            Some((parent, name)) => (sections.get(parent).copied(), name),
+            None => (None, *path),
+        };
+        let id = SectionId(structure_id(1, i));
+        let section = Section {
+            description: (*description).into(),
+            safety_related: *safety,
+            order: PAGE_STEP * (i as u64 + 1),
+            ..Section::new(id, name, parent)
+        };
+        b.apply(Command::AddSection(section))?;
+        sections.insert(path, id);
+    }
+    let mut locations: BTreeMap<&str, LocationId> = BTreeMap::new();
+    for (i, (path, description, kind)) in LOCATIONS.iter().enumerate() {
+        let (parent, name) = match path.rsplit_once('.') {
+            Some((parent, name)) => (locations.get(parent).copied(), name),
+            None => (None, *path),
+        };
+        let id = LocationId(structure_id(2, i));
+        let location = Location {
+            description: (*description).into(),
+            order: PAGE_STEP * (i as u64 + 1),
+            ..Location::new(id, name, parent, *kind)
+        };
+        b.apply(Command::AddLocation(location))?;
+        locations.insert(path, id);
+    }
+    for (tag, section, location) in ASSIGNMENTS {
+        b.assign.insert(tag.into(), (sections.get(section).copied(), locations.get(location).copied()));
+    }
+    Ok(())
+}
+
+/// The conveyor as a hand-drawn, schematic-first project would have it: the same drawings, with
+/// each device's full designation written in its tag (`=CONV.DRV+CAB.P-K1`) and no structure.
+/// [`Project::propose_structure`] on it gives the conveyor's tree back (M8).
+pub fn schematic_first() -> Result<Project> {
+    let p = conveyor()?;
+    let mut q = p.clone();
+    for d in q.devices.values_mut() {
+        d.tag = p.full_designation(d.id);
+        d.section = None;
+        d.location = None;
+    }
+    for b in q.boxes.values_mut() {
+        b.location = None;
+    }
+    q.structure = Default::default();
+    Ok(q)
 }
 
 /// Page 1: supply 3/N/PE 400/230 V, main switch -Q0, motor protector -Q1, forward -K1 and

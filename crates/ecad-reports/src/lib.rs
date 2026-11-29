@@ -61,8 +61,8 @@ pub fn wire_list(project: &Project) -> Result<Vec<WireListRow>, ModelError> {
         .connections
         .values()
         .map(|c| {
-            let (from_tag, from_point) = project.describe(&c.from)?;
-            let (to_tag, to_point) = project.describe(&c.to)?;
+            let (from_tag, from_point) = project.describe_full(&c.from)?;
+            let (to_tag, to_point) = project.describe_full(&c.to)?;
             let potential =
                 potentials.iter().find(|p| p.connections.contains(&c.id)).and_then(|p| p.name()).unwrap_or_default();
             let (cable, core) = c
@@ -103,8 +103,8 @@ pub fn wire_list(project: &Project) -> Result<Vec<WireListRow>, ModelError> {
         .map(|mut rows| {
             // Wires not drawn yet (D1): their ends, and "not drawn" for a route.
             for w in project.undrawn.values() {
-                let (from_tag, from_point) = project.describe_end(&w.from);
-                let (to_tag, to_point) = project.describe_end(&w.to);
+                let (from_tag, from_point) = project.describe_end_full(&w.from);
+                let (to_tag, to_point) = project.describe_end_full(&w.to);
                 let (cable, core) = w
                     .spec
                     .cable
@@ -221,7 +221,7 @@ pub fn bom(project: &Project) -> Vec<BomRow> {
                 pages: Vec::new(),
             });
             row.quantity += r.quantity * per;
-            row.devices.push(d.tag.clone());
+            row.devices.push(project.full_designation(d.id));
             for f in project.functions_of(d.id) {
                 if let Ok(page) = project.page(f.page)
                     && !row.pages.contains(&page.name)
@@ -249,7 +249,7 @@ pub fn devices_without_parts(project: &Project) -> Vec<(String, String)> {
         .values()
         .filter(|d| d.parts.is_empty())
         .filter(|d| project.needs_part(d.id))
-        .map(|d| (d.tag.clone(), d.description.clone()))
+        .map(|d| (project.full_designation(d.id), d.description.clone()))
         .collect();
     out.sort();
     out
@@ -318,7 +318,7 @@ pub fn terminal_diagram(project: &Project) -> Vec<TerminalRow> {
     let mut groups = BTreeMap::<_, Vec<TerminalId>>::new();
     for t in c.terminals.values() {
         if matches!(&t.kind, ecad_model::connectivity::TerminalKind::Strip) {
-            let tag = project.device(t.device).map(|d| d.tag.clone()).unwrap_or_default();
+            let tag = project.full_designation(t.device);
             groups.entry((tag, t.designation.clone(), t.group)).or_default().push(t.id);
         }
     }
@@ -404,7 +404,8 @@ pub fn terminal_diagram(project: &Project) -> Vec<TerminalRow> {
 fn terminal_wire_ends(project: &Project, c: &ecad_model::Connectivity) -> BTreeMap<TerminalId, Vec<String>> {
     let mut out: BTreeMap<TerminalId, Vec<String>> = BTreeMap::new();
     let describe = |end: &Endpoint, drawing: Option<&ecad_model::ConnectionRef>| {
-        let (tag, p) = drawing.and_then(|r| project.describe(r).ok()).unwrap_or_else(|| project.describe_end(end));
+        let (tag, p) =
+            drawing.and_then(|r| project.describe_full(r).ok()).unwrap_or_else(|| project.describe_end_full(end));
         let point = canonical_terminal_point(project, end);
         let label = if p.is_empty() { tag } else { format!("{tag}:{p}") };
         if point.is_empty() { label } else { format!("{label}[{point}]") }
@@ -480,7 +481,7 @@ pub fn plc_io_list(project: &Project) -> Vec<PlcIoRow> {
             .filter_map(|r| project.function_location(r.function).ok())
             .collect();
         rows.push(PlcIoRow {
-            card: device.tag.clone(),
+            card: project.full_designation(device.id),
             channel: t.designation.clone(),
             kind: channel.kind.short().to_owned(),
             address: channel.address.clone(),
@@ -528,11 +529,11 @@ pub struct CableRow {
 pub fn cable_list(project: &Project) -> Vec<CableRow> {
     let mut cables: Vec<&ecad_model::Cable> = project.cables.values().collect();
     cables.sort_by(|a, b| a.tag.cmp(&b.tag));
-    let end = |r| project.describe(r).map(|(t, p)| format!("{t}:{p}")).unwrap_or_default();
+    let end = |r| project.describe_full(r).map(|(t, p)| format!("{t}:{p}")).unwrap_or_default();
     let mut rows = Vec::new();
     for cable in cables {
         let undrawn_end = |e: &ecad_model::Endpoint| {
-            let (tag, point) = project.describe_end(e);
+            let (tag, point) = project.describe_end_full(e);
             if point.is_empty() { tag } else { format!("{tag}:{point}") }
         };
         let mut cores: Vec<(&str, String, String, String)> = project
@@ -750,7 +751,7 @@ pub fn netlist_csv(project: &Project) -> Result<String, ModelError> {
         return Err(ModelError::IncompleteNetlist(ends.join(", ")));
     }
     let mut out = String::from("net,name,endpoint,kind,device,group,point,designation,drawn_at\n");
-    let tag = |d: ecad_model::DeviceId| project.device(d).map(|d| d.tag.clone()).unwrap_or_default();
+    let tag = |d: ecad_model::DeviceId| project.full_designation(d);
     for (i, net) in netlist.nets.iter().enumerate() {
         let name = net.names.join(" / ");
         for e in &net.endpoints {

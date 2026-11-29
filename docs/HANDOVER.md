@@ -11,7 +11,12 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** M8, machine structure (authorized; implementation not started).
+- **Current milestone:** M8, machine structure: **implemented in PR #52, independent review
+  findings F01–F06 corrected in the same PR, ready for focused verification** (left open; not
+  accepted; M9 not started). See "M8 plan and state" and "M8 review corrections".
+- **D44 (approved 28 Nov 2026):** device tags stay unique project-wide by default;
+  section-scoped numbering is an optional project policy in its own milestone, **S2**, before
+  M11/M12 (ROADMAP). Not implemented in M8.
   AI0 formally accepted on 28 Nov 2026 after the independent corrective PR #50 merged.
   - M10 format 2 canonical connectivity (M10a #37, M10b #38, M10c #40, M10b′ and M10d #41)
     formally accepted on 28 Nov 2026; corrective PR #42 merged at `6e223ec`.
@@ -77,6 +82,156 @@ cargo test --workspace
 ## M7 acceptance closure (PR #35)
 
 M7 accepted with the owner-approved R5 exception. R1–R4 validated: multi-level terminal report identity and completeness, strict benchmark comparison, prepared-fixture disk-cold open, allocation counting with DHAT, and controlled benchmark provenance. [Validation evidence and allocation reference](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/35#issuecomment-7226987361); [owner decision](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/35#issuecomment-7228169838). The qualified Legion run has not been performed and is mandatory before first production release. Track check/render scaling as a dedicated profiling follow-up, not a sandbox-timing acceptance gate.
+
+## M8 plan and state
+
+M8 (machine structure, D3, D4, D19; ROADMAP M8) as one milestone PR, built in internal slices:
+model and persistence; registry, change impact, reports and checks; the desktop session and
+app; the conveyor, acceptance tests, benchmarks and documents.
+
+What it adds:
+
+- `ecad_model::structure`: sections (`=`) and locations (`+`) with UUID identities, one-level
+  names, descriptions, sort keys, location kinds and section safety marking; devices assigned
+  by id; computed designations and full designations under the project's convention; linked
+  location boxes; `propose_structure` from tags with `=`/`+` prefixes.
+- `structure.json` (written only when there is a structure, removed when it goes), device
+  assignments in `devices.json`, box links in the page files; all in the AI0 manifest, so
+  verified at open, preview, apply and save like every engineering file.
+- Registry operations and the `list_structure` query (MCP tools generated from them),
+  `ecad structure`, structure items and relabelled devices in every change impact, the
+  Structure window, inspector assignment and box linking and the relabelling preview in the
+  app, three new checks, full designations in every report.
+- The conveyor is built structure first: the roadmap's sections and locations, every device
+  assigned as it is made, its boxes linked; `=SAF` marks the emergency stop and safety relay
+  (no device-level marks any more). `conveyor::schematic_first()` is the same project with the
+  designations written into the tags and no structure.
+
+Acceptance criteria (ROADMAP M8 and the milestone instructions), with the tests that prove them
+(`tests/acceptance/tests/structure.rs` unless named otherwise):
+
+| Criterion | Evidence |
+| --- | --- |
+| Sections and locations as the roadmap lists them; every device assigned | `the_conveyor_has_the_roadmap_structure_and_every_device_is_assigned`: seven sections, seven locations in tree order, all 20 devices against `conveyor::ASSIGNMENTS`, no `unassigned-device` or other check |
+| Full designations (`=CONV.DRV+CAB.P-K1`) in reports | Same test (BOM, wire list, PLC I/O list); the conveyor goldens (`tests/acceptance/conveyor/expected/*.csv`) changed only in device columns: stripping the designations gives the previous files byte for byte; drawings (DXF/PNG goldens, `ecad-view` goldens) unchanged |
+| Renaming `=CONV.DRV` previews the relabelling of its devices and changes nothing until confirmed | `renaming_conv_drv_previews_the_relabelling_and_changes_nothing_until_confirmed`: the preview lists -K1, -K2, -M1, -Q1, -X2 before and after; project, undo history and folder unchanged until confirmed and after cancel; confirmed: one undo step, same section id, devices, drawings, wires and terminals equal, only `structure.json` changes, every page's DXF identical; undo and save restore the files byte for byte; a preview made stale by another edit is refused |
+| Relabelling through MCP and the CLI needs a person's separate authorisation | `renaming_through_mcp_needs_the_relabelling_authorised_in_the_app` (approval without the global confirmation refused, nothing applied; an assistant's relabelling assignment needs it too); `crates/ecad-cli/tests/authority.rs` `structure_is_listed_read_only_and_a_relabelling_goes_through_the_app` (dry run lists the relabelling, `--apply` refused, `ecad prepare` → app approval for the CLI → `ecad apply --expect`) |
+| Location boxes linked | Conveyor test (every `+` box linked to its location, labelled from it); `renaming_a_location_relabels_its_devices_and_its_boxes` (pages 3–5 listed, the DXF shows the new designation, the stored label is untouched, unlinking keeps the box); `ecad-rules` `structure_checks_compare_devices_with_boxes_and_the_tree` |
+| A proposal from tag prefixes on the schematic-first version gives the same tree | `a_proposal_from_tag_prefixes_on_the_schematic_first_conveyor_gives_the_same_tree`: the same section and location designations, every device in the same section and location with the same tag, no printed designation changed; through the model, the desktop session (previewed: 20 tags shortened, nothing relabelled) and an MCP proposal. Descriptions, kinds and the `=SAF` marking aren't in tags, so they aren't proposed |
+| Stable identity independent of designations | `identity_survives_rename_move_save_reopen_and_undo`, `ecad-model` `structure::tests` (rename keeps the id; designations follow the tree) |
+| Save, reopen and undo | Same tests; `registry_conveyor.rs` (the structure built through the registry and an MCP proposal, byte-exact files, one-step undo removes `structure.json` again) |
+| Existing projects without structure | `a_project_without_structure_saves_and_prints_as_before` (no `structure.json`, no new fields, designations equal tags, the format 1 conveyor loads with none, adding and removing a section brings the file back to byte-identical); `conveyor.rs` `the_format_1_conveyor_converts_to_the_same_project` against the conveyor without its structure |
+| Renaming and reassignment impact | `reassigning_a_device_is_a_relabelling_and_keeps_everything_else` (one device relabelled, every other device, drawing, wire, terminal and box unchanged, only `devices.json` written; a mismatch with its box reported; an empty new section applies without a preview) |
+| Section-level safety classification in AI0 impact and approval | `an_assistant_cant_take_anything_out_of_safety_by_structure`; `ecad-model` `section_safety_covers_everything_below_it`; relabelling `=SAF` is a safety impact; the person's unmarking is previewed, names what loses its classification, and applies only when confirmed |
+| Authorization bypass attempts | Same test: moving -S0 out of `=SAF`, -K3 into no section, unmarking `=SAF` (also as a later step of one change set), moving a sub-section out from under `=SAF`, deleting -K3 — all refused for an assistant; `trusted_automation_never_relabels_or_weakens_safety` (CLI `--apply` refuses relabelling and safety changes, applies an edit that relabels nothing); the official MCP client (`check.py`) gets the reassignment of -S0 refused |
+| Invalid hierarchy, circular references and duplicate designations | `invalid_trees_circular_references_and_duplicates_are_refused_everywhere` (registry, change sets and the session; hand-edited `structure.json` with a cycle, a duplicate designation, a missing parent, a bad name, a duplicate id, and a device in a missing section: each refused naming the file); `structure::tests::invalid_trees_and_duplicates_are_refused` |
+| Unrelated engineering and graphical files preserved; S0 stability | The rename, reassignment and no-structure tests compare files; `adding_a_device_in_a_section_renumbers_reconnects_and_moves_nothing_else` (a new -K4 in `=CONV.DRV`: no relabelling, nothing existing changes, only devices, terminals and one page file written); the S0 tests (`numbering.rs`, `retrofit.rs`) pass unchanged |
+| Consistency across desktop editor, CLI, MCP and reports | `every_interface_gives_the_same_designations` (registry queries, MCP tools, reports, the inspector's selection info and the structure panel); `ecad structure` in the CLI test; the official MCP client reads `list_structure` and `device_details` |
+| Transactional persistence and integrity verification | `structure.json` goes through the store's journal and the committed manifest like every project file (`store::OPTIONAL` lets a save delete it); the AI0 interrupted-commit and outside-change tests cover it; `invalid_trees…` restores the original file and reloads identically |
+
+Benchmarks (cachegrind, conveyor, release, measured on the same machine against `main`
+built alongside, because this sandbox's absolute counts differ from the recorded baseline):
+open 13.82M vs 13.66M instructions (+1.2%), save 32.36M vs 31.79M (+1.8%: `structure.json`
+and the assignments in `devices.json`), edit and check +0.9%, hash +2.0%, render and PDF
++0.1%. Heap allocation blocks (DHAT, net of setup): save 11,739 vs 11,580, open 13,304 vs
+13,220, hash 22,569 vs 22,157, others within 0.1%. Smoke counts unchanged except the
+conveyor's and the synthetic project's content hashes (the structure); the synthetic copies
+are schematic-first (their machine in their tags, no section), so the large project still
+has no findings. The instruction baseline file is unchanged.
+
+Known limitations and technical debt (M8):
+
+- **Tags stay unique project-wide** (D44, the approved default): two `-K1` in different
+  sections aren't possible, so a proposal from tags leaves a device whose shortened tag would
+  clash, and lists it. Section-scoped numbering is the planned, opt-in S2 milestone.
+- **Drawings print the tag, not the full designation;** reports print the full designation.
+  Page-level structure (a page or a box implying a section, IEC's "structure on the
+  drawing") is not modelled.
+- **The proposal from tags** takes sections and locations, not descriptions, location kinds or
+  safety marking, which tags don't carry; a person adds them (the schematic-first conveyor's
+  tree matches the machine-centric one by designation, not by these properties).
+- **Relabelling after a released baseline** needs a separate approval (section 3); baselines
+  are S1, so this is not implemented yet.
+- **Cables** have no section or location yet (their tags are printed as they are).
+- **The structure window** is a working editor (add, describe, rename, move, mark, remove,
+  convention, structure from tags), not yet drag-and-drop; it was compiled and exercised
+  through the session in tests, not driven interactively in this environment.
+- The AI0 limitations stand (trust boundary, records for some refusals, lock contention).
+
+Decisions: the numbering scope was approved as D44 (project-wide by default, section-scoped
+as the optional S2 milestone). None other is open.
+
+## M8 review corrections
+
+The independent review of `4d73067`
+([findings](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7246754502))
+asked for six corrections and a set of robustness items, all made in PR #52 in one corrective
+commit. Regressions: `tests/acceptance/tests/structure_review.rs` unless named otherwise.
+
+| Finding | Correction | Regression |
+| --- | --- | --- |
+| **F01** ambiguous device identification | One name space for devices: a tag or full designation of one device is never a tag or full designation of another. Enforced by the model after every command that can change a name (add, rename, assign, section or location rename or move, restore, convention), undone when a step would break it; refused when rendering a save and at load; a check (`ambiguous-designation`, an error, so release is blocked) for a project damaged outside Electric Studio. References that could mean two devices are refused, never resolved to one | `f01_a_legacy_tag_and_a_computed_designation_never_name_two_devices` (both add orders, assign, rename, section rename, convention, batch rollback); `f01_references_queries_reports_and_files_refuse_ambiguity` (registry, change sets, queries, points, wire list, checks, release, save, load; legacy textual projects still load) |
+| **F02** structure identity integrity | Sections and locations share one id namespace with the retired ids; nil ids refused; the same rules at load; nothing load refuses can be saved | `f02_section_and_location_ids_are_one_namespace_and_never_nil` (both orders, registry, one change set, MCP, hand-edited files); `f02_every_committed_project_reopens_through_edits_and_undo` (each save reopens identically, undo back to the original byte for byte) |
+| **F03** safety classification authority | Section safety computed independently of what is in the sections (`Project::safety_sections`); `weakened` covers removed or no longer safety-related sections, marked or inherited; the impact lists every section whose classification changes (added marked, removed, moved under or out); assistants checked after every leaf step at prepare and again when a stored proposal is replayed (`change::replay_guarded`), and an explicit unmark is refused even as a no-op; automation refuses any safety impact; the desktop previews any safety-impact edit | `f03_empty_and_inherited_safety_sections_cant_be_weakened_by_assistants_or_automation` (remove a marked empty section, move an empty inherited subtree out, transient move out and back, no-op unmark, a stored proposal weakening inside one batch; adding a marked section: an assistant may propose, a person confirms, automation is refused) |
+| **F04** indirect safety impact of relabelling | Relabelled devices count as changed for pages and safety, so a device whose record is unchanged but whose designation changes is analysed directly and indirectly | `f04_relabelling_the_supply_protection_is_an_indirect_safety_impact`: renaming `=CTRL` lists -F3 as indirectly safety-related and its pages, and needs both the safety and the global confirmation; isolated by an ancestor location rename and a convention change with -F3's record unchanged; the desktop preview shows it; only `structure.json` is written |
+| **F05** reference resolution | One resolver (`script::find_device`, `device_reference`) for queries, operations, the CLI and MCP: a device by its tag, full designation, `id:<UUID>` or bare UUID, all readings collected (see F01.1/F05.1 below); points `REFERENCE:POINT` through it; a name that is both a device and a node is refused | `f05_endpoints_and_devices_returned_by_queries_round_trip_into_operations` (list_wires endpoints into `delete_wire` and `find_point`, equal by designation, tag and id; every designation from list_devices into device_details and edit_device; connect by designations) |
+| **F06** desktop relabelling confirmation | A device rename in the desktop (`UiEvent::Rename`) is previewed with its full designations and safety effects and applied only when confirmed (one undo step; stale previews refused; a node rename stays immediate); the renumbering preview lists full designations and safety effects | `f06_a_desktop_rename_is_previewed_with_full_designations_and_safety` |
+
+**F01.1 / F05.1** (focused review of `477d84e`,
+[comment](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253363122)): the
+resolver returned a device whose UUID matched a bare-UUID reference before looking at tags, so
+device B tagged with device A's UUID (a legal tag, also in older projects) was shadowed by A.
+Now every reading is collected (the id match, raw tags and full designations), matches are
+deduplicated by identity, and more than one distinct device is refused, with each listed as
+`id:<UUID>`. `id:<UUID>` is the explicit canonical selector. It goes through the same
+collection, so a tag literally `id:<UUID>` makes it ambiguous rather than silently winning, and
+an unknown id is an error. No tag is forbidden, reinterpreted or migrated.
+Regressions: `f01_1_a_device_uuid_that_is_another_device_s_tag_is_refused_never_shadowed`
+covers structured and schematic-first projects:
+
+- query, wire list, edit, change set, endpoint and `delete_wire` all refused;
+- explicit resolution of both devices and their points;
+- MCP refuses by text and answers by id, storing no proposal;
+- trusted automation is refused;
+- the project and files are unchanged, and save and reopen give the same answers.
+
+`f01_1_references_to_one_device_by_id_and_by_text_are_not_ambiguous` covers:
+
+- tag, designation, bare UUID and `id:` all naming one device;
+- a device tagged with its own UUID;
+- a UUID-tagged device's full designation;
+- the `id:` selector colliding with a tag.
+
+Robustness corrections:
+
+- **Proposal ids:** a derived id taken by another section or location (renamed or moved away
+  from the path) or retired is never reused; the next deterministic candidate is taken.
+  Removed sections' and locations' ids are retired (`structure.json` `retired`, restored by
+  undo), so no later addition can take them (`proposals_never_reuse_an_id_taken_by_a_moved_renamed_or_removed_entry`).
+  Consequence: removing the last section leaves `structure.json` holding the retired id;
+  undoing the addition removes the file again.
+- **Bounded traversal:** trees at most 16 levels (`structure::MAX_DEPTH`) and 10 000 entries
+  per aspect; tree order built iteratively from a children map; ancestor walks bounded
+  (`hostile_trees_are_bounded`: a 1000-deep file refused quickly, 5000 siblings load).
+- **Approvals issued before the impact extension:** their preview digest no longer matches;
+  `ecad apply` refuses, revokes the approval with the reason, records the refusal and changes
+  no engineering content, so the proposal is pending again for re-review
+  (`an_approval_from_before_the_impact_extension_is_revoked_for_re_review`).
+- **Removing `structure.json`** is transactional with the manifest and retained objects at
+  every injected failure (`ecad-project` `an_interrupted_removal_of_structure_json_is_one_generation_or_the_other`);
+  a removed or damaged file is restored from the retained commit (`structure_json_is_restored_from_the_retained_commit`).
+
+All existing M8, AI0, S0, M10 and conveyor acceptance tests pass unchanged, except one M8
+assertion adapted to the retired-id behaviour above (adding and removing a section now leaves
+the retired id; undoing both restores the files byte for byte).
+
+Benchmarks after the corrections (cachegrind, conveyor, this sandbox, the same machine as the
+original M8 measurements): open 14.03M instructions (original M8 13.82M, +1.5%; the name check
+on each device added at load, narrowed to one device against the others), save 32.45M (+0.3%),
+edit and check within 1%, render and PDF unchanged. Allocation blocks: open 13,579 (13,304),
+save 12,020 (11,739), check and edit 34,798 (34,521), others unchanged. Smoke counts match the
+baseline. Hosted figures against accepted AI0 and the original M8 are in PR #52. #39 (qualified
+Legion validation) and #51 (save scalability) stay open.
 
 ## AI0 plan and state
 

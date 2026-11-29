@@ -180,8 +180,22 @@ pub fn prepare(
         if actor.is_assistant() && !def.mcp {
             return Err(format!("`{}` is not offered to assistants", call.op));
         }
+        // Unmarking a section is a person's act, even when it changes nothing (F03).
+        if actor.is_assistant()
+            && call.op == "mark_section_safety"
+            && call.args.get("related").and_then(Value::as_str) == Some("no")
+        {
+            return Err(format!("{}: an assistant can't remove or weaken a safety classification (D19)", call.op));
+        }
         let lowered = registry::lower(&scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
-        scratch.apply(Command::Batch(lowered.commands.clone())).map_err(|e| e.to_string())?;
+        if actor.is_assistant() {
+            // Every step, nested ones included, so a weakening undone later is refused too.
+            scratch = replay_guarded(&scratch, &lowered.commands).map_err(|why| {
+                format!("{}: an assistant can't remove or weaken a safety classification (D19): {why}", call.op)
+            })?;
+        } else {
+            scratch.apply(Command::Batch(lowered.commands.clone())).map_err(|e| e.to_string())?;
+        }
         commands.extend(lowered.commands);
         scope.classes.insert(def.class);
     }
@@ -204,6 +218,86 @@ pub fn prepare(
         scope,
         commands,
     })
+}
+
+/// Apply `commands` to a copy of `project` one leaf at a time (batches opened), checking after
+/// every step that can touch a safety classification that nothing was taken out of safety:
+/// the assistants' rule, at prepare and again when a stored proposal is replayed (F03).
+pub fn replay_guarded(project: &Project, commands: &[Command]) -> Result<Project, String> {
+    fn leaves(cmds: &[Command], out: &mut Vec<Command>) {
+        for c in cmds {
+            match c {
+                Command::Batch(inner) => leaves(inner, out),
+                other => out.push(other.clone()),
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    leaves(commands, &mut steps);
+    let mut p = project.clone();
+    for step in steps {
+        let relevant = matches!(
+            step,
+            Command::SetSafetyRelated { .. }
+                | Command::AssignDevice { .. }
+                | Command::RemoveDevice(_)
+                | Command::AddSection(_)
+                | Command::UpdateSection(_)
+                | Command::RemoveSection(_)
+                | Command::DiscardSection(_)
+                | Command::RestoreSection(_)
+        );
+        if matches!(step, Command::SetSafetyRelated { related: false, .. }) {
+            return Err("unmarking a device is a person's act".into());
+        }
+        let before = relevant.then(|| p.clone());
+        p.apply(step).map_err(|e| e.to_string())?;
+        if let Some(before) = before
+            && let Some(why) = weakened(&before, &p)
+        {
+            return Err(why);
+        }
+    }
+    Ok(p)
+}
+
+/// What going from `before` to `after` takes out of safety: a device that was safety-related
+/// and isn't any more (unmarked, moved out of a safety-related section, its section moved or
+/// unmarked) or is removed, or a safety-related section (marked, or below a marked one,
+/// whatever is in it) that is removed or no longer safety-related, or a mark taken off (D19,
+/// F03).
+pub fn weakened(before: &Project, after: &Project) -> Option<String> {
+    let safe = before.safety_devices();
+    let removed: Vec<String> =
+        safe.iter().filter(|d| !after.devices.contains_key(d)).map(|d| tag_of(before, *d)).collect();
+    if !removed.is_empty() {
+        return Some(format!("{} would be removed", removed.join(", ")));
+    }
+    let lost: Vec<String> = safe.iter().filter(|d| !after.is_safety_related(**d)).map(|d| tag_of(before, *d)).collect();
+    if !lost.is_empty() {
+        return Some(format!("{} would no longer be safety-related", lost.join(", ")));
+    }
+    let unmarked: Vec<String> = before
+        .structure
+        .sections
+        .values()
+        .filter(|s| s.safety_related && after.structure.sections.get(&s.id).is_none_or(|a| !a.safety_related))
+        .map(|s| before.section_designation(s.id))
+        .collect();
+    if !unmarked.is_empty() {
+        return Some(format!("{} would no longer be marked safety-related", unmarked.join(", ")));
+    }
+    let after_safe = after.safety_sections();
+    let sections: Vec<String> = before
+        .safety_sections()
+        .into_iter()
+        .filter(|s| !after_safe.contains(s))
+        .map(|s| before.section_designation(s))
+        .collect();
+    if !sections.is_empty() {
+        return Some(format!("section {} would no longer be safety-related", sections.join(", ")));
+    }
+    None
 }
 
 fn weakens_safety(cmds: &[Command]) -> bool {
@@ -245,6 +339,12 @@ pub struct Impact {
     pub pages: Vec<String>,
     /// Other changes: nodes, cables, numbering, settings, bridges.
     pub other: Vec<String>,
+    /// Sections and locations added, renamed, moved, changed or removed (M8), by designation.
+    #[serde(default)]
+    pub structure: Vec<Item>,
+    /// Devices whose printed full designation changes (a relabelling, D3): before and after.
+    #[serde(default)]
+    pub relabelled: Vec<Item>,
     pub checks: CheckDelta,
     /// Safety-related items the change touches.
     pub safety_direct: Vec<String>,
@@ -260,12 +360,18 @@ impl Impact {
     pub fn safety(&self) -> bool {
         !self.safety_direct.is_empty() || !self.safety_indirect.is_empty()
     }
+    /// It changes how installed equipment is labelled: never silently (D3), so it needs the
+    /// same separate authorisation as a global operation.
+    pub fn relabelling(&self) -> bool {
+        !self.relabelled.is_empty()
+    }
     pub fn summary(&self) -> String {
         format!(
-            "{} devices, {} terminals, {} wires changed; pages {}; checks {}→{} errors, {}→{} warnings; safety: {} direct, {} indirect",
+            "{} devices, {} terminals, {} wires changed; {} relabelled; pages {}; checks {}→{} errors, {}→{} warnings; safety: {} direct, {} indirect",
             self.devices.len(),
             self.terminals.len(),
             self.wires.len(),
+            self.relabelled.len(),
             if self.pages.is_empty() { "none".into() } else { self.pages.join(", ") },
             self.checks.errors_before,
             self.checks.errors_after,
@@ -388,6 +494,15 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             }
         }
     }
+    // Sections, locations and relabelled devices first: a device relabelled by its section,
+    // location or the convention is a changed device for its pages and its safety impact even
+    // though its own record is the same (F04).
+    structure_items(before, after, &mut i);
+    for item in &i.relabelled {
+        if let Ok(u) = uuid::Uuid::parse_str(&item.id) {
+            changed_devices.insert(ecad_model::DeviceId(u));
+        }
+    }
     // A renamed device's tag is drawn on every page that shows it.
     for d in &changed_devices {
         for p in [before, after] {
@@ -413,7 +528,8 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         }
     }
     for (id, location) in before.boxes.iter().chain(&after.boxes) {
-        if before.boxes.get(id) != after.boxes.get(id) {
+        let label = |p: &Project| p.boxes.get(id).map(|b| p.box_label(b));
+        if before.boxes.get(id) != after.boxes.get(id) || label(before) != label(after) {
             pages.insert(location.page);
         }
     }
@@ -434,7 +550,8 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("sheet definition", before.sheet != after.sheet),
         ("project title and metadata", before.name != after.name || before.info != after.info),
         ("location boxes", before.boxes != after.boxes),
-        ("safety classification", before.safety_related != after.safety_related),
+        ("safety classification", before.safety_devices() != after.safety_devices()),
+        ("designation convention", before.structure.convention != after.structure.convention),
         ("automation scope", before.automation != after.automation),
         ("naming", before.naming != after.naming),
         ("panel layout", before.panels != after.panels || before.panel_items != after.panel_items),
@@ -461,8 +578,8 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     i.checks.resolved = kb.difference(&ka).cloned().collect();
     progress.step(3, 4, "safety impact");
     cancelled()?;
-    let marked: BTreeSet<ecad_model::DeviceId> =
-        before.safety_related.iter().chain(&after.safety_related).copied().collect();
+    let (safe_before, safe_after) = (before.safety_devices(), after.safety_devices());
+    let marked: BTreeSet<ecad_model::DeviceId> = safe_before.union(&safe_after).copied().collect();
     // Devices sharing a net with a safety-related device's terminal, before or after.
     let mut reached: BTreeSet<ecad_model::DeviceId> = BTreeSet::new();
     let mut safety_wires = BTreeSet::new();
@@ -502,9 +619,16 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             i.safety_indirect.push("bridge on a safety-related potential changed".into());
         }
     }
+    // A device by its tag; one being renamed by both (`-S9 → -S1`), so a renumbering's
+    // safety lines say which device they mean.
     let label = |d: &ecad_model::DeviceId| {
-        let t = tag_of(after, *d);
-        if t.is_empty() { tag_of(before, *d) } else { t }
+        let (b, a) = (tag_of(before, *d), tag_of(after, *d));
+        match (b.is_empty(), a.is_empty()) {
+            (_, true) => b,
+            (true, _) => a,
+            _ if a == b => a,
+            _ => format!("{b} → {a}"),
+        }
     };
     for d in &changed_devices {
         if marked.contains(d) {
@@ -513,13 +637,36 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             i.safety_indirect.push(format!("{} (shares a potential with a safety-related device)", label(d)));
         }
     }
-    if before.safety_related != after.safety_related {
-        for d in before.safety_related.symmetric_difference(&after.safety_related) {
+    if safe_before != safe_after {
+        for d in safe_before.symmetric_difference(&safe_after) {
             let l = format!("{} (classification changed)", label(d));
             if !i.safety_direct.contains(&l) {
                 i.safety_direct.push(l);
             }
         }
+    }
+    // Relabelling safety-related equipment changes how it is documented: a safety impact.
+    for item in &i.relabelled {
+        if let Ok(u) = uuid::Uuid::parse_str(&item.id)
+            && marked.contains(&ecad_model::DeviceId(u))
+        {
+            i.safety_direct.push(format!("{} (relabelled {})", label(&ecad_model::DeviceId(u)), item.after));
+        }
+    }
+    // Sections whose classification changes, whatever is in them: added or removed while
+    // safety-related, marked, unmarked, moved under or out from under a marked one (F03).
+    let (sb, sa) = (before.safety_sections(), after.safety_sections());
+    for s in sb.symmetric_difference(&sa) {
+        let name = if after.structure.sections.contains_key(s) {
+            after.section_designation(*s)
+        } else {
+            before.section_designation(*s)
+        };
+        i.safety_direct.push(format!("{name} (section classification changed)"));
+    }
+    for item in i.structure.iter().filter(|s| s.change == "safety marking") {
+        let name = if item.after.is_empty() { &item.before } else { &item.after };
+        i.safety_direct.push(format!("{name} (section classification changed)"));
     }
     for c in after.cables.values().chain(before.cables.values()) {
         if before.cables.get(&c.id) == after.cables.get(&c.id) {
@@ -547,6 +694,50 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     Ok(i)
 }
 
+/// Sections and locations that differ, and devices whose printed designation changes.
+fn structure_items(before: &Project, after: &Project, i: &mut Impact) {
+    let ids: BTreeSet<_> = before.structure.sections.keys().chain(after.structure.sections.keys()).copied().collect();
+    for id in ids {
+        let (a, b) = (before.structure.sections.get(&id), after.structure.sections.get(&id));
+        let name = |p: &Project, s: Option<&ecad_model::structure::Section>| {
+            s.map(|_| p.section_designation(id)).unwrap_or_default()
+        };
+        let (da, db) = (name(before, a), name(after, b));
+        let change = match (a, b) {
+            (None, _) => "added",
+            (_, None) => "removed",
+            (Some(x), Some(y)) if x.parent != y.parent => "moved",
+            (Some(x), Some(y)) if x.name != y.name => "renamed",
+            (Some(x), Some(y)) if x.safety_related != y.safety_related => "safety marking",
+            (Some(x), Some(y)) if x != y => "changed",
+            _ if da != db => "relabelled with what it is in",
+            _ => continue,
+        };
+        i.structure.push(Item { id: id.0.to_string(), change: change.into(), before: da, after: db });
+    }
+    let ids: BTreeSet<_> = before.structure.locations.keys().chain(after.structure.locations.keys()).copied().collect();
+    for id in ids {
+        let (a, b) = (before.structure.locations.get(&id), after.structure.locations.get(&id));
+        let name = |p: &Project, l: Option<&ecad_model::structure::Location>| {
+            l.map(|_| p.location_designation(id)).unwrap_or_default()
+        };
+        let (da, db) = (name(before, a), name(after, b));
+        let change = match (a, b) {
+            (None, _) => "added",
+            (_, None) => "removed",
+            (Some(x), Some(y)) if x.parent != y.parent => "moved",
+            (Some(x), Some(y)) if x.name != y.name => "renamed",
+            (Some(x), Some(y)) if x != y => "changed",
+            _ if da != db => "relabelled with what it is in",
+            _ => continue,
+        };
+        i.structure.push(Item { id: id.0.to_string(), change: change.into(), before: da, after: db });
+    }
+    for (d, from, to) in before.relabelled(after) {
+        i.relabelled.push(Item { id: d.0.to_string(), change: "relabelled".into(), before: from, after: to });
+    }
+}
+
 /// Preview a change set on `project` (which isn't changed).
 pub fn preview(project: &Project, cs: &ChangeSet, progress: &dyn Progress) -> Result<Impact, String> {
     if cs.actor.is_assistant() && weakens_safety(&cs.commands) {
@@ -555,6 +746,14 @@ pub fn preview(project: &Project, cs: &ChangeSet, progress: &dyn Progress) -> Re
     let mut after = project.clone();
     after.underlays = project.underlays.clone();
     after.apply(Command::Batch(cs.commands.clone())).map_err(|e| format!("it no longer applies: {e}"))?;
+    if cs.actor.is_assistant() {
+        if let Some(why) = weakened(project, &after) {
+            return Err(format!("an assistant can't remove or weaken a safety classification (D19): {why}"));
+        }
+        // The stored commands, step by step: no transient weakening either (F03).
+        replay_guarded(project, &cs.commands)
+            .map_err(|why| format!("an assistant can't remove or weaken a safety classification (D19): {why}"))?;
+    }
     compare(project, &after, progress)
 }
 
@@ -574,6 +773,12 @@ pub fn check_confirmations(cs: &ChangeSet, impact: &Impact, given: Confirmations
     }
     if cs.scope.global() && !given.global {
         return Err("this change contains a global operation: authorise it separately".into());
+    }
+    if impact.relabelling() && !given.global {
+        return Err(format!(
+            "this change relabels {} installed devices: authorise the relabelling separately",
+            impact.relabelled.len()
+        ));
     }
     Ok(())
 }
@@ -980,7 +1185,16 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
         Err(e) => return Err(refuse(&e)),
     };
     if impact.digest != approval.impact {
-        return Err(refuse("it no longer previews as it was reviewed"));
+        // The project or the preview changed since (an approval issued by an earlier version
+        // has a preview of its own, too): the approval is revoked, so the proposal is pending
+        // again and a person reviews it once more. Nothing else changes.
+        let reason = "it no longer previews as it was reviewed (the project changed, or the approval was issued by an earlier version of Electric Studio): review it again";
+        let mut revoked = approval.clone();
+        revoked.state = ApprovalState::Revoked { reason: reason.into(), at: now() };
+        let r = ChangeRecord::new(actor.clone(), RecordKind::Refusal, &cs.title, &format!("refused: {reason}"))
+            .for_proposal(&cs);
+        let _ = state::commit_workflow_locked(dir, vec![r.file(), approval_file(&revoked)]);
+        return Err(format!("refused: {reason}"));
     }
     if let Err(e) = check_confirmations(&cs, &impact, approval.confirmations) {
         return Err(refuse(&e));
@@ -1045,6 +1259,11 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
     }
     if impact.safety() {
         return Err(refuse("a safety-related change is outside any automation scope: use a reviewed change set"));
+    }
+    if impact.relabelling() {
+        return Err(refuse(
+            "a change that relabels installed devices is outside any automation scope: use a reviewed change set",
+        ));
     }
     project.apply(Command::Batch(lowered.commands)).map_err(|e| e.to_string())?;
     let mut record = ChangeRecord::new(actor, RecordKind::Automation, def.title, "applied");

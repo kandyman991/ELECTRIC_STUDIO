@@ -435,8 +435,9 @@ fn an_edit_changes_the_hash_and_undoing_it_restores_it() {
 fn multi_level_terminal_reports_include_every_wired_point() {
     let p = conveyor().unwrap();
     let rows = ecad_reports::terminal_diagram(&p);
-    for (number, sensor) in [("1", "-B1"), ("3", "-B2")] {
-        let levels: Vec<_> = rows.iter().filter(|r| r.strip == "-X3" && r.terminal == number).collect();
+    // Reports print full designations (M8).
+    for (number, sensor) in [("1", "=CONV.SEN+CONV.IN-B1"), ("3", "=CONV.SEN+CONV.OUT-B2")] {
+        let levels: Vec<_> = rows.iter().filter(|r| r.strip == "=CONV.SEN+CAB.P-X3" && r.terminal == number).collect();
         assert_eq!(levels.len(), 2);
         for (row, potential, a, b, core) in [(levels[0], "L+", "1", "2", "BN"), (levels[1], "M", "3", "4", "BU")] {
             assert_eq!(row.potential, potential);
@@ -447,9 +448,12 @@ fn multi_level_terminal_reports_include_every_wired_point() {
         }
     }
     let wires = ecad_reports::wire_list(&p).unwrap();
-    for (number, sensor) in [("1", "-B1"), ("3", "-B2")] {
-        let brown = wires.iter().find(|w| w.from_tag == "-X3" && w.to_tag == sensor && w.core == "BN").unwrap();
-        let blue = wires.iter().find(|w| w.from_tag == sensor && w.to_tag == "-X3" && w.core == "BU").unwrap();
+    // Reports print full designations (M8).
+    for (number, sensor) in [("1", "=CONV.SEN+CONV.IN-B1"), ("3", "=CONV.SEN+CONV.OUT-B2")] {
+        let brown =
+            wires.iter().find(|w| w.from_tag == "=CONV.SEN+CAB.P-X3" && w.to_tag == sensor && w.core == "BN").unwrap();
+        let blue =
+            wires.iter().find(|w| w.from_tag == sensor && w.to_tag == "=CONV.SEN+CAB.P-X3" && w.core == "BU").unwrap();
         assert_eq!((brown.from_point.as_str(), brown.from_terminal_point.as_str()), (number, "2"));
         assert_eq!((blue.to_point.as_str(), blue.to_terminal_point.as_str()), (number, "4"));
         assert_eq!((brown.potential.as_str(), blue.potential.as_str()), ("L+", "M"));
@@ -463,9 +467,22 @@ fn format1() -> Project {
     ecad_project::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("conveyor").join("format1")).unwrap()
 }
 
+/// The conveyor as it was before M8 gave it a machine structure: no sections or locations,
+/// devices unassigned, boxes unlinked (what the format 1 fixture holds).
+fn without_structure(mut p: Project) -> Project {
+    for d in p.devices.values_mut() {
+        (d.section, d.location) = (None, None);
+    }
+    for b in p.boxes.values_mut() {
+        b.location = None;
+    }
+    p.structure = Default::default();
+    p
+}
+
 #[test]
 fn the_format_1_conveyor_converts_to_the_same_project() {
-    let built = conveyor().unwrap();
+    let built = without_structure(conveyor().unwrap());
     let a = format1();
     let b = format1();
     assert_eq!(a, b, "converting twice gives the same project");

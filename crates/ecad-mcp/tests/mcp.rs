@@ -261,7 +261,7 @@ fn every_tool_declares_its_hints_and_comes_from_the_registry() {
         assert_eq!(t["annotations"]["destructiveHint"], false, "no tool changes the project: {t}");
     }
     // Generated: every query offered as itself, every operation as prepare_<name>.
-    for d in ecad_editor::registry::DEFS.iter().filter(|d| d.mcp) {
+    for d in ecad_editor::registry::defs().filter(|d| d.mcp) {
         let name = if d.class == ecad_editor::registry::Class::Query {
             d.name.to_owned()
         } else {
@@ -270,7 +270,7 @@ fn every_tool_declares_its_hints_and_comes_from_the_registry() {
         let t = tools.iter().find(|t| t["name"] == name.as_str()).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(t["annotations"]["readOnlyHint"], d.class == ecad_editor::registry::Class::Query, "{name}");
     }
-    for d in ecad_editor::registry::DEFS.iter().filter(|d| !d.mcp) {
+    for d in ecad_editor::registry::defs().filter(|d| !d.mcp) {
         assert!(!tools.iter().any(|t| t["name"].as_str().unwrap().ends_with(d.name)), "{} is CLI and app only", d.name);
     }
 }
