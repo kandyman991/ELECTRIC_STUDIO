@@ -423,8 +423,8 @@ fn token_facts(process: HANDLE) -> Result<(bool, bool, u32), String> {
         if ok == 0 { Err(last_error("GetTokenInformation")) } else { Ok(v != 0) }
     };
     let container = flag(TokenIsAppContainer)?;
-    // Not known to older systems: then not less privileged.
-    let lpac = flag(TokenIsLessPrivilegedAppContainer).unwrap_or(false);
+    // Failure to query LPAC is not proof of containment.
+    let lpac = flag(TokenIsLessPrivilegedAppContainer)?;
     let mut len = 0u32;
     // SAFETY: a size query (null buffer, length 0).
     unsafe { GetTokenInformation(token.0, TokenCapabilities, null_mut(), 0, &mut len) };
@@ -636,8 +636,18 @@ fn create(
     Ok((Handle(pi.hProcess), Handle(pi.hThread)))
 }
 
-/// Before resuming: the process is in the job, and its token is an AppContainer token with
-/// no capabilities.
+/// The same fail-closed token policy is mandatory on both sides of the worker boundary.
+fn require_lpac(container: bool, lpac: bool, caps: u32) -> Result<(), String> {
+    if !container || !lpac || caps != 0 {
+        return Err(format!(
+            "not a less privileged AppContainer without capabilities (container {container}, LPAC {lpac}, {caps} capabilities): refused"
+        ));
+    }
+    Ok(())
+}
+
+/// Before resuming: the process is in the job, and its token is a less privileged
+/// AppContainer token with no capabilities.
 fn verify(process: &Handle, job: &Handle, options: &Options) -> Result<(), String> {
     let mut inside = 0;
     // SAFETY: valid process and job handles; `inside` receives the answer.
@@ -652,13 +662,8 @@ fn verify(process: &Handle, job: &Handle, options: &Options) -> Result<(), Strin
             return Err("the worker isn't in its job object".into());
         }
     }
-    let (container, _, caps) = token_facts(process.0)?;
-    if !container {
-        return Err("the worker's token isn't an AppContainer token".into());
-    }
-    if caps != 0 {
-        return Err(format!("the worker's token has {caps} capabilities"));
-    }
+    let (container, lpac, caps) = token_facts(process.0)?;
+    require_lpac(container, lpac, caps)?;
     if cfg!(debug_assertions) && options.fail_verification_for_test {
         return Err("containment could not be verified (test)".into());
     }
@@ -671,11 +676,7 @@ pub fn verify_self(limits: &Limits) -> Result<String, String> {
     // SAFETY: a pseudo-handle to this process; never closed.
     let me = unsafe { GetCurrentProcess() };
     let (container, lpac, caps) = token_facts(me)?;
-    if !container || caps != 0 {
-        return Err(format!(
-            "not in an AppContainer without capabilities (container {container}, {caps} capabilities): refused"
-        ));
-    }
+    require_lpac(container, lpac, caps)?;
     let mut inside = 0;
     // SAFETY: a null job asks about any job.
     let ok = unsafe { IsProcessInJob(me, null_mut(), &mut inside) };
@@ -713,8 +714,7 @@ pub fn verify_self(limits: &Limits) -> Result<String, String> {
         return Err(format!("the job's memory limit is {} bytes: refused", info.ProcessMemoryLimit));
     }
     Ok(format!(
-        "Windows: {} with no capabilities; job: one process, {} MB, {} s CPU, kill on close (asked: {} MB)",
-        if lpac { "less privileged AppContainer (confirmed by its token)" } else { "AppContainer" },
+        "Windows: less privileged AppContainer (confirmed by its token) with no capabilities; job: one process, {} MB, {} s CPU, kill on close (asked: {} MB)",
         info.ProcessMemoryLimit >> 20,
         b.PerProcessUserTimeLimit / 10_000_000,
         limits.memory >> 20
@@ -753,4 +753,20 @@ pub fn pipe_server(name: &str) -> Result<PipeServer, String> {
     // SAFETY: a NUL-terminated name, default security (the creating user only).
     let h = unsafe { CreateNamedPipeW(path.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, null()) };
     Handle::new(h, "CreateNamedPipeW").map(PipeServer)
+}
+
+#[cfg(test)]
+mod lpac_tests {
+    use super::require_lpac;
+
+    #[test]
+    fn only_a_capability_free_lpac_is_admitted() {
+        for container in [false, true] {
+            for lpac in [false, true] {
+                for caps in [0, 1, 10] {
+                    assert_eq!(require_lpac(container, lpac, caps).is_ok(), container && lpac && caps == 0);
+                }
+            }
+        }
+    }
 }

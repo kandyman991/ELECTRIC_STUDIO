@@ -191,6 +191,12 @@ fn the_contained_worker_reaches_no_files_network_ipc_or_processes() {
     let v = probe(&f);
     eprintln!("{}", serde_json::to_string_pretty(&v).unwrap());
     assert_eq!(v["contained"], true, "{v}");
+    if cfg!(windows) {
+        assert!(
+            v["containment"].as_str().is_some_and(|s| s.contains("less privileged AppContainer (confirmed by its token)")),
+            "{v}"
+        );
+    }
     let mut expected =
         vec!["read-file", "list-dir", "write-file", "tcp-connect", "tcp-listen", "udp-send", "spawn-process"];
     if cfg!(unix) {

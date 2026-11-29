@@ -21,7 +21,7 @@
 //!   **suspended** in a less privileged AppContainer with no capabilities, with an explicit handle list (its two pipe ends only), the
 //!   child-process restriction, and in a job object fixed at creation: one active process,
 //!   per-process memory and CPU-time limits, all UI restrictions, kill on close, no breakaway.
-//!   It verifies the token (AppContainer, no capabilities) and the job before resuming the
+//!   It verifies the token (less privileged AppContainer, no capabilities) and the job before resuming the
 //!   first thread; the worker verifies its own token and job limits again before reading.
 //! - **Elsewhere** (macOS): [`supported`] is false and nothing is started (deferred).
 //!

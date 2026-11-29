@@ -295,10 +295,10 @@ over Microsoft's `windows-sys`). The parent, without administrator rights:
    only (Windows derives the AppContainer's own folders from them); its working folder the
    system folder;
 5. verifies, while it is suspended, that it is in the job and that its token is an
-   AppContainer token with no capabilities; only then resumes it. Any failure terminates
+   less privileged AppContainer token with no capabilities; only then resumes it. Any failure terminates
    the never-run process and refuses the import.
 
-The worker verifies again, before reading, that its token is an AppContainer token without
+The worker verifies again, before reading, that its token is a less privileged AppContainer token without
 capabilities and that its job has the process, memory, CPU-time and kill-on-close limits;
 otherwise it refuses.
 
@@ -319,7 +319,9 @@ writing the request, the reply and the exit; a cancellation flag is checked thro
 reply counts only if it is complete and the worker then exits by itself with status 0 within
 the deadline: a valid reply followed by a hang, a crash or a non-zero exit is refused. On the
 deadline, a cancellation, an oversized reply (320 MB) or a broken pipe the worker is killed
-(Windows: its whole job) and reaped with a bounded wait; the pipe threads are joined once they
+(Windows: its whole job) and reaped with a bounded wait. On Linux, if the child has not yet
+exited, a single reaper retains and polls it without blocking the caller; new worker starts
+are refused while deferred reaping is outstanding. The pipe threads are joined once they
 have finished, waited for a bounded time, and otherwise left and counted (never seen in the
 tests). The reply is untrusted: checked against every bound in all (rows, columns, 5 million
 cells, 64 MB of cell text) before anything uses it.

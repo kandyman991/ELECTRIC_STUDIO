@@ -457,8 +457,9 @@ pub fn exchange(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Res
         }
     }
     drop(process);
-    // The worker is gone, so its pipes are closed and the threads finish: joined once done,
-    // waited for a bounded time; left (and counted) otherwise.
+    // Normally the worker is gone and its pipes are closed. On Linux an exceptional
+    // unreaped child is owned by the reaper; its pipes may still be open. In either case
+    // join only completed threads, with a bounded wait, and count any detached threads.
     if wrx.recv_timeout(CLEANUP).is_ok() {
         let _ = writer.join();
     } else {
