@@ -79,6 +79,8 @@ const ENVIRONMENT: [&str; 12] = [
     "TEMP",
 ];
 
+static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The AppContainer profile the worker runs in (created once per user, no administrator
 /// rights needed, no capabilities).
 const PROFILE: &str = "ElectricStudio.TableWorker";
@@ -502,8 +504,15 @@ impl Drop for Process {
 
 pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawned, String> {
     let limits = options.limits.clamped();
-    let sid = container_sid()?;
-    grant_program(program, &sid);
+    // The profile and the program's access are set up by one thread at a time: concurrent
+    // first-time registrations of the profile race (the profile isn't complete for the
+    // other thread's creation).
+    let sid = {
+        let _once = SETUP.lock().map_err(|_| "the AppContainer setup lock is poisoned".to_owned())?;
+        let sid = container_sid()?;
+        grant_program(program, &sid);
+        sid
+    };
     let job = job(&limits)?;
     let (child_in, parent_in) = pipe(true)?;
     let (child_out, parent_out) = pipe(false)?;

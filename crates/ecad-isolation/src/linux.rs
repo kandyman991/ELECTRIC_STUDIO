@@ -1,8 +1,9 @@
 //! Linux containment: the parent starts the worker plainly (empty environment, `/`, three
 //! descriptors); the worker contains itself before it reads any input ([`contain_self`]).
-//! Safe Rust: Landlock, resource limits and seccomp through maintained wrappers. The only
-//! `unsafe` is in the debug-only [`raw_probes`], which test that the filter refuses system
-//! calls the standard library has no safe interface to.
+//! Safe Rust: Landlock, resource limits and seccomp through maintained wrappers. `unsafe` is
+//! in two places: [`close_inherited_descriptors`] (the child closes descriptors it would
+//! otherwise inherit, between fork and exec), and the debug-only [`raw_probes`], which test
+//! that the filter refuses system calls the standard library has no safe interface to.
 
 use crate::{Exit, Limits, Options, Process as Public, Spawned};
 use std::collections::BTreeMap;
@@ -58,16 +59,17 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
     if cfg!(debug_assertions) && options.fail_verification_for_test {
         return Err("containment could not be established (test)".into());
     }
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .arg(options.limits.arg())
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("can't start the import worker: {e}"))?;
+        .stderr(Stdio::null());
+    close_inherited_descriptors(&mut command);
+    let mut child = command.spawn().map_err(|e| format!("can't start the import worker: {e}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
@@ -81,6 +83,32 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
             containment: "Linux: resource limits, Landlock, seccomp allowlist (applied by the worker)".into(),
         },
     })
+}
+
+/// In the child, between fork and exec: close every descriptor above stderr. The parent's
+/// own descriptors are close-on-exec already, but a program can inherit ones that aren't
+/// (a launcher's, a build tool's job server), and the worker refuses to run with any.
+#[allow(unsafe_code)]
+fn close_inherited_descriptors(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let close = || -> std::io::Result<()> {
+        // SAFETY: a raw `close_range(3, ~0, 0)` system call (Linux 5.9+): integers only,
+        // async-signal-safe.
+        let r = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) };
+        if r != 0 {
+            for fd in 3..65_536 {
+                // SAFETY: `close` on a descriptor number is async-signal-safe; one that isn't
+                // open fails harmlessly.
+                unsafe { libc::close(fd) };
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: `pre_exec` runs `close` in the forked child before exec, where only
+    // async-signal-safe calls are allowed: it makes only `close_range` and `close` system
+    // calls, allocates nothing, takes no lock and touches no memory of the parent.
+    // Descriptors 0-2 (the pipes and /dev/null std set up) are kept.
+    unsafe { command.pre_exec(close) };
 }
 
 /// Contain this process. Order matters: checks first, then limits, Landlock (whose own

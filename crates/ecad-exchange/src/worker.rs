@@ -205,7 +205,7 @@ fn serve(mut input: impl Read, mut output: impl Write) -> i32 {
 }
 
 /// Debug builds only, already contained: behave as a broken or hostile worker would.
-fn misbehave_for_test(kind: &str, contained: &Result<String, String>) -> i32 {
+fn misbehave_for_test(kind: &str, #[allow(unused_variables)] contained: &Result<String, String>) -> i32 {
     let mut out = std::io::stdout().lock();
     let mut input = Vec::new();
     let read_all = |input: &mut Vec<u8>| std::io::stdin().lock().take(MAX_FILE as u64).read_to_end(input).map(drop);
@@ -282,7 +282,8 @@ fn misbehave_for_test(kind: &str, contained: &Result<String, String>) -> i32 {
                 std::hint::black_box(x);
             }
         }
-        // The containment probes, against fixtures named on stdin.
+        // The containment probes, against fixtures named on stdin (debug builds only).
+        #[cfg(debug_assertions)]
         "probe" => {
             let _ = read_all(&mut input);
             let targets = ecad_isolation::probe::Targets::parse(&String::from_utf8_lossy(&input));

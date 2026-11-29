@@ -138,14 +138,18 @@ fn fixtures() -> Fixtures {
     #[cfg(target_os = "linux")]
     let abstract_listener = {
         use std::os::linux::net::SocketAddrExt;
-        let name = format!("ecad-probe-{}", std::process::id());
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let name =
+            format!("ecad-probe-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         targets.abstract_name = name.clone();
         let a = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
         std::os::unix::net::UnixListener::bind_addr(&a).unwrap()
     };
     #[cfg(windows)]
     let (pipe, inheritable) = {
-        let name = format!(r"\\.\pipe\ecad-probe-{}", std::process::id());
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!(r"\\.\pipe\ecad-probe-{}-{n}", std::process::id());
         targets.pipe = name.clone();
         let pipe = ecad_isolation::windows::pipe_server(&name).unwrap();
         let f = std::fs::File::open(&file).unwrap();
@@ -388,4 +392,38 @@ fn on_windows_no_handle_beyond_the_pipes_is_inherited() {
         "the inheritable file handle wasn't inherited"
     );
     let _ = s.process.kill(Duration::from_secs(5));
+}
+
+/// A program that itself inherited a descriptor without close-on-exec (a launcher's, a build
+/// tool's job server) still imports: the descriptor is closed in the worker before it runs,
+/// and the worker's own check stays satisfied.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_a_parent_s_inherited_descriptor_never_reaches_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    let ecad = program();
+    let ok = std::process::Command::new(&ecad)
+        .args(["library", "create", lib.to_str().unwrap(), "Company"])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let list = dir.path().join("list.xlsx");
+    std::fs::write(&list, workbook(&[&["Order number", "Description"], &["EX-CT-9", "Contactor"]])).unwrap();
+    let secret = dir.path().join("secret.txt");
+    std::fs::write(&secret, b"secret").unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 7<\"$1\"; exec \"$0\" library import \"$2\" \"$3\" --source Example",
+            ecad.to_str().unwrap(),
+            secret.to_str().unwrap(),
+            lib.to_str().unwrap(),
+            list.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 added"), "{text}");
 }

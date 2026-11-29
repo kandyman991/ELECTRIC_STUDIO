@@ -4,7 +4,8 @@
 //! operating system's own mechanisms, and lets the worker verify, before it reads a byte of
 //! untrusted input, that it is contained; anything less fails closed.
 //!
-//! - **Linux** ([`linux`], safe Rust only, except debug-only probes): the worker contains
+//! - **Linux** ([`linux`], safe Rust but for closing descriptors before exec and debug-only
+//!   probes): the worker contains
 //!   itself first thing ([`contain_self`]): it refuses set-uid/set-gid execution and any
 //!   inherited descriptor beyond stdin, stdout and stderr; sets resource limits (address
 //!   space, CPU time, no file size, no core, no processes, no locked memory, no message

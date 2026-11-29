@@ -822,12 +822,14 @@ resolved and validated. AGENTS.md records the one exception.
 **New crate `crates/ecad-isolation`** (the platform adapter): `spawn`, `contain_self`,
 `Process` (try_wait, bounded kill), `Limits`; safe interface, no raw handle leaves it.
 
-- `linux.rs`, safe Rust over `landlock` 0.4, `rlimit` 0.10 and `seccompiler` 0.5 (rust-vmm,
+- `linux.rs`, over `landlock` 0.4, `rlimit` 0.10 and `seccompiler` 0.5 (rust-vmm,
   maintained; it sets `no_new_privs` and installs the BPF): set-uid refusal, inherited
   descriptor refusal, resource limits read back, Landlock ABI 4 fully enforced, three
-  descriptors, a seccomp **allowlist** (default `EPERM`). The only `unsafe` is
-  `raw_probes` (debug builds only): raw system calls with integer arguments to show the
-  filter refuses calls the standard library has no safe wrapper for.
+  descriptors, a seccomp **allowlist** (default `EPERM`). `unsafe` in two places:
+  `close_inherited_descriptors` (a `pre_exec` closure making only async-signal-safe
+  `close_range`/`close` system calls in the child before exec) and `raw_probes` (debug
+  builds only: raw system calls with integer arguments to show the filter refuses calls the
+  standard library has no safe wrapper for).
 - `windows.rs`, the workspace's one `unsafe` module, over `windows-sys` 0.61 (Microsoft):
   AppContainer profile and SID (`CreateAppContainerProfile`,
   `DeriveAppContainerSidFromAppContainerName`, freed with `FreeSid`), the program's ACL
@@ -865,7 +867,7 @@ and the worker-refused workbook in `m9_hostile_files_and_faults_change_nothing`.
 | TCP, UDP | probes `tcp-connect`, `tcp-listen`, `udp-send`, `udp-socket`; fixtures receive nothing | EPERM | Winsock can't start (10107) |
 | Local IPC | Unix and abstract sockets, System V msg/shm/sem, `pipe`, `memfd`, netlink; named pipe | EPERM | access denied |
 | Child processes | `spawn-process`, `spawn-process-direct`, `fork`, `spawn-thread`; `ptrace`, `kill` parent | EPERM | blocked (error 367, child-process policy) |
-| Inherited descriptors / handles | `on_linux_an_inherited_descriptor_is_refused` (fd 5 via a shell); `dup`; `on_windows_no_handle_beyond_the_pipes_is_inherited` (checked from the parent) | refused | not inherited |
+| Inherited descriptors / handles | `on_linux_an_inherited_descriptor_is_refused` (fd 5 via a shell: the worker refuses); `on_linux_a_parent_s_inherited_descriptor_never_reaches_the_worker` (the parent's fd 7: closed before exec, the import works); `dup`; `on_windows_no_handle_beyond_the_pipes_is_inherited` (checked from the parent) | refused | not inherited |
 | Memory exhaustion | `memory_is_limited_by_the_operating_system` (512 MB limit) | 448 MB reserved, then refused | 480 MB, then refused |
 | CPU exhaustion | `cpu_time_is_limited_by_the_operating_system` (1 s limit) | killed at 1.0 s (SIGKILL) | killed at 5–7 s (job time limit, checked periodically; 0xC0000044) |
 | Hung worker, never reads, excessive output | `a_hung_worker…`, `a_worker_that_never_reads…`, `excessive_output…` | killed at the deadline | same |
@@ -884,7 +886,11 @@ elevated administrator, so the "no administrator rights" property rests on the A
 (per-user AppContainer profiles, no privilege requested), not on a run as a standard user;
 the AppContainer token is the same either way.
 
-Found on the way and fixed: a console host is a second process (the job's one-process limit
+Found on the way and fixed: hosted Linux runs passed the build tool's job-server pipes
+(without close-on-exec) to the worker, which refused them: the child now closes every
+descriptor above stderr before exec (`on_linux_a_parent_s_inherited_descriptor_never_reaches_the_worker`);
+concurrent first registrations of the AppContainer profile raced (`ERROR_FILE_NOT_FOUND`),
+so setup is serialised; the release build referenced the debug-only probes; a console host is a second process (the job's one-process limit
 failed DLL initialisation), so the worker starts without a console (`DETACHED_PROCESS`);
 AppContainer creation needs the profile location variables in the environment block; a plain
 AppContainer keeps Winsock (sockets open, traffic only filtered), so the less privileged one

@@ -21,8 +21,8 @@ windows-sys = { workspace = true }
 tempfile = { workspace = true }
 
 # Not the workspace's lints: `unsafe_code = "forbid"` there can't be lifted for one module, so
-# this crate denies it instead and allows it only in its Windows adapter (and in debug-only
-# Linux probes), each unsafe block documented (clippy::undocumented_unsafe_blocks).
+# this crate denies it instead and allows it only in its Windows adapter (and, on Linux, in
+# the fork-to-exec descriptor closing and debug-only probes), each unsafe block documented.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

@@ -249,9 +249,10 @@ import fails closed with nothing written. Out of scope: kernel or hypervisor exp
 attacker who already runs code as the user.
 
 **Linux** (`ecad-isolation/src/linux.rs`, safe Rust over maintained crates: `landlock`,
-`rlimit`, `seccompiler`). The parent starts the worker with an empty environment in `/` and
-three descriptors (stdin and stdout pipes, stderr `/dev/null`); every other descriptor of the
-parent is close-on-exec. The worker, first thing, before reading input:
+`rlimit`, `seccompiler`, except the descriptor closing between fork and exec). The parent starts the worker with an empty environment in `/` and
+three descriptors (stdin and stdout pipes, stderr `/dev/null`): between fork and exec the child
+closes every other descriptor (`close_range`), including ones the parent itself inherited
+without close-on-exec (a launcher's, a build tool's job server). The worker, first thing, before reading input:
 
 1. refuses set-uid or set-gid execution, and any inherited descriptor beyond 0, 1 and 2;
 2. sets resource limits (read back): address space (3 GiB, or less if the parent asks), CPU
@@ -277,7 +278,8 @@ over Microsoft's `windows-sys`). The parent, without administrator rights:
 1. creates (once per user) or derives the AppContainer profile `ElectricStudio.TableWorker`,
    with **no capabilities** (no `internetClient`, no `privateNetworkClientServer`, no
    library or user-folder capabilities);
-2. grants that AppContainer read and execute on the worker program file (an installed
+2. (one thread at a time: concurrent first registrations of a profile race) grants that
+   AppContainer read and execute on the worker program file (an installed
    program usually allows app containers already);
 3. creates a job object: one active process, per-process and job memory limit (3 GiB),
    per-process CPU-time limit (125 s), all UI restrictions (desktop, clipboard, global
