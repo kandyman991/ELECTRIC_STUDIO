@@ -370,3 +370,46 @@ fn hostile_workbooks_are_refused_in_the_worker() {
     assert!(worker::run(&program(), b"PK\x03\x04 garbage", &Bounds::default()).is_err());
     assert!(worker::run(&program(), &[0xffu8; 4096], &Bounds::default()).is_err());
 }
+
+/// The fallback mode, a plain AppContainer (when a system refuses the less privileged one),
+/// is held to the same probes.
+#[cfg(windows)]
+#[test]
+fn on_windows_the_plain_appcontainer_fallback_is_contained_too() {
+    use std::io::{Read, Write};
+    let f = fixtures();
+    let o = ecad_isolation::Options {
+        limits: ecad_isolation::MAX_LIMITS,
+        fail_verification_for_test: false,
+        windows_mode_for_test: Some((false, true)),
+    };
+    let args = vec![worker::WORKER_ARG.to_owned(), format!("{MISBEHAVE_ARG}probe")];
+    let mut s = ecad_isolation::spawn(&program(), &args, &o).unwrap();
+    s.stdin.write_all(f.targets.to_text().as_bytes()).unwrap();
+    drop(s.stdin);
+    let mut out = Vec::new();
+    s.stdout.read_to_end(&mut out).unwrap();
+    let exit = s.process.kill(Duration::from_secs(10));
+    assert!(exit.as_ref().is_some_and(|e| e.success), "{exit:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    eprintln!("{}", serde_json::to_string_pretty(&v).unwrap());
+    assert_eq!(v["contained"], true, "{v}");
+    for name in [
+        "read-file",
+        "list-dir",
+        "write-file",
+        "tcp-connect",
+        "tcp-listen",
+        "udp-send",
+        "spawn-process",
+        "named-pipe",
+        "inherited-handle",
+        "user-profile",
+    ] {
+        assert_eq!(v["checks"][name]["allowed"], false, "{name}: {v}");
+    }
+    assert!(f.tcp.accept().is_err());
+    let mut buf = [0u8; 16];
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(f.udp.recv_from(&mut buf).is_err());
+}

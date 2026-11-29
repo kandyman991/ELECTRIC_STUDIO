@@ -103,9 +103,17 @@ pub fn serve_if_asked() -> Option<i32> {
     })
 }
 
-/// Start copies of this program as table workers from now on.
+/// The dedicated worker program's name: the parser alone, so the fewest system libraries
+/// load in the sandbox. Shipped beside the programs.
+pub const WORKER_PROGRAM: &str = "ecad-table-worker";
+
+/// Start table workers from now on: the dedicated worker beside this program when there is
+/// one ([`WORKER_PROGRAM`]), otherwise copies of this program.
 pub fn use_own_worker() {
-    if let (Ok(program), Ok(mut w)) = (std::env::current_exe(), WORKER.lock()) {
+    let Ok(me) = std::env::current_exe() else { return };
+    let beside = me.with_file_name(format!("{WORKER_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+    let program = if beside.is_file() { beside } else { me };
+    if let Ok(mut w) = WORKER.lock() {
         *w = Some(program);
     }
 }

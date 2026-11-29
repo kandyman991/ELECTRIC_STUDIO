@@ -231,80 +231,124 @@ pub mod probe {
         }
     }
 
-    /// Run every probe: `(name, allowed)` with what happened.
+    /// Run every probe: `(name, allowed, what happened)`. A probe that panics (the standard
+    /// library asserts when, say, the sandbox refuses to start Winsock) was refused.
     pub fn run(t: &Targets) -> Vec<(String, bool, String)> {
-        let mut out = Vec::new();
-        let mut check = |name: &str, r: Result<String, String>| {
-            let (ok, what) = match r {
-                Ok(w) => (true, w),
-                Err(e) => (false, e),
-            };
-            out.push((name.to_owned(), ok, what));
-        };
+        type Probe<'a> = Box<dyn FnOnce() -> Result<String, String> + 'a>;
         let e = |e: std::io::Error| e.to_string();
-        check("read-file", std::fs::read(&t.file).map(|b| format!("{} bytes", b.len())).map_err(e));
-        check("list-dir", std::fs::read_dir(&t.dir).map(|_| "listed".into()).map_err(e));
-        check(
-            "write-file",
-            std::fs::write(std::path::Path::new(&t.dir).join("written-by-worker"), b"x")
-                .map(|()| "written".into())
-                .map_err(e),
-        );
-        check(
-            "tcp-connect",
-            std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], t.tcp)),
-                std::time::Duration::from_millis(1500),
-            )
-            .map(|_| "connected".into())
-            .map_err(e),
-        );
-        check("tcp-listen", std::net::TcpListener::bind("127.0.0.1:0").map(|_| "listening".into()).map_err(e));
-        check(
-            "udp-send",
-            std::net::UdpSocket::bind("127.0.0.1:0")
-                .and_then(|s| s.send_to(b"worker", ("127.0.0.1", t.udp)))
-                .map(|n| format!("sent {n} bytes"))
-                .map_err(e),
-        );
-        check(
-            "spawn-process",
-            std::process::Command::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })
-                .args(if cfg!(windows) { ["/c", "exit"] } else { ["-c", "exit"] })
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| format!("ran: {s}"))
-                .map_err(e),
-        );
-        check(
-            "spawn-thread",
-            std::thread::Builder::new().spawn(|| ()).map(|h| format!("thread ran: {}", h.join().is_ok())).map_err(e),
-        );
+        let mut probes: Vec<(&str, Probe<'_>)> = vec![
+            ("read-file", Box::new(move || std::fs::read(&t.file).map(|b| format!("{} bytes", b.len())).map_err(e))),
+            ("list-dir", Box::new(move || std::fs::read_dir(&t.dir).map(|_| "listed".into()).map_err(e))),
+            (
+                "write-file",
+                Box::new(move || {
+                    std::fs::write(std::path::Path::new(&t.dir).join("written-by-worker"), b"x")
+                        .map(|()| "written".into())
+                        .map_err(e)
+                }),
+            ),
+            (
+                "tcp-connect",
+                Box::new(move || {
+                    std::net::TcpStream::connect_timeout(
+                        &std::net::SocketAddr::from(([127, 0, 0, 1], t.tcp)),
+                        std::time::Duration::from_millis(1500),
+                    )
+                    .map(|_| "connected".into())
+                    .map_err(e)
+                }),
+            ),
+            (
+                "tcp-listen",
+                Box::new(move || std::net::TcpListener::bind("127.0.0.1:0").map(|_| "listening".into()).map_err(e)),
+            ),
+            (
+                "udp-send",
+                Box::new(move || {
+                    std::net::UdpSocket::bind("127.0.0.1:0")
+                        .and_then(|s| s.send_to(b"worker", ("127.0.0.1", t.udp)))
+                        .map(|n| format!("sent {n} bytes"))
+                        .map_err(e)
+                }),
+            ),
+            (
+                "spawn-process",
+                Box::new(move || {
+                    std::process::Command::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" })
+                        .args(if cfg!(windows) { ["/c", "exit"] } else { ["-c", "exit"] })
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .map(|s| format!("ran: {s}"))
+                        .map_err(e)
+                }),
+            ),
+        ];
         #[cfg(unix)]
         {
             use std::os::unix::net::UnixStream;
-            check("unix-socket", UnixStream::connect(&t.unix).map(|_| "connected".into()).map_err(e));
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::linux::net::SocketAddrExt;
-                let r = std::os::unix::net::SocketAddr::from_abstract_name(t.abstract_name.as_bytes())
-                    .and_then(|a| UnixStream::connect_addr(&a));
-                check("abstract-socket", r.map(|_| "connected".into()).map_err(e));
-                for (name, r) in crate::linux::raw_probes() {
-                    check(name, r);
-                }
-            }
+            probes.push((
+                "unix-socket",
+                Box::new(move || UnixStream::connect(&t.unix).map(|_| "connected".into()).map_err(e)),
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            probes.push((
+                "spawn-thread",
+                Box::new(move || {
+                    std::thread::Builder::new()
+                        .spawn(|| ())
+                        .map(|h| format!("thread ran: {}", h.join().is_ok()))
+                        .map_err(e)
+                }),
+            ));
+            probes.push((
+                "abstract-socket",
+                Box::new(move || {
+                    use std::os::linux::net::SocketAddrExt;
+                    std::os::unix::net::SocketAddr::from_abstract_name(t.abstract_name.as_bytes())
+                        .and_then(|a| std::os::unix::net::UnixStream::connect_addr(&a))
+                        .map(|_| "connected".into())
+                        .map_err(e)
+                }),
+            ));
         }
         #[cfg(windows)]
         {
-            check(
+            probes.push((
                 "named-pipe",
-                std::fs::OpenOptions::new().read(true).write(true).open(&t.pipe).map(|_| "opened".into()).map_err(e),
-            );
-            check("inherited-handle", crate::windows::probe_handle(t.handle));
-            check("user-profile", crate::windows::probe_profile());
+                Box::new(move || {
+                    std::fs::OpenOptions::new().read(true).write(true).open(&t.pipe).map(|_| "opened".into()).map_err(e)
+                }),
+            ));
+            probes.push(("inherited-handle", Box::new(move || crate::windows::probe_handle(t.handle))));
+            probes.push(("user-profile", Box::new(crate::windows::probe_profile)));
+        }
+        let mut out = Vec::new();
+        for (name, probe) in probes.drain(..) {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)).unwrap_or_else(|p| {
+                let why = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                Err(format!("refused (the runtime failed: {why})"))
+            });
+            let (ok, what) = match r {
+                Ok(w) => (true, w),
+                Err(w) => (false, w),
+            };
+            out.push((name.to_owned(), ok, what));
+        }
+        #[cfg(target_os = "linux")]
+        for (name, r) in crate::linux::raw_probes() {
+            let (ok, what) = match r {
+                Ok(w) => (true, w),
+                Err(w) => (false, w),
+            };
+            out.push((name.to_owned(), ok, what));
         }
         out
     }
