@@ -22,8 +22,8 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
-    SetHandleInformation, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
@@ -480,6 +480,36 @@ impl Process {
         Ok(if r == WAIT_OBJECT_0 { self.exit_now() } else { None })
     }
 
+    /// Debug builds only: whether the worker has a handle `value` to `ours`'s object. Asked
+    /// from the parent (the worker's own strict handle checks turn a query of an invalid handle
+    /// into a crash).
+    #[cfg(debug_assertions)]
+    pub fn holds_handle(&self, value: u64, ours: &std::fs::File) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle};
+        let mut dup: HANDLE = null_mut();
+        // SAFETY: valid process handles (the worker's, and this process's pseudo-handle); the
+        // source value is only looked up in the worker's handle table; `dup` receives a new
+        // handle in this process, owned by a guard at once.
+        let ok = unsafe {
+            DuplicateHandle(
+                self.process.0,
+                value as usize as HANDLE,
+                GetCurrentProcess(),
+                &mut dup,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if ok == 0 {
+            return false;
+        }
+        let dup = Handle(dup);
+        // SAFETY: two open handles of this process, compared without being used.
+        unsafe { CompareObjectHandles(dup.0, ours.as_raw_handle()) != 0 }
+    }
+
     pub fn kill(&mut self, within: Duration) -> Option<Exit> {
         // SAFETY: the job handle is valid; every process in it is terminated.
         unsafe { TerminateJobObject(self.job.0, 1) };
@@ -724,21 +754,6 @@ pub fn verify_self(limits: &Limits) -> Result<String, String> {
         b.PerProcessUserTimeLimit / 10_000_000,
         limits.memory >> 20
     ))
-}
-
-/// Debug builds only: whether a handle value the test made inheritable in the parent is
-/// usable here (it must not be: only the two pipes are inherited).
-#[cfg(debug_assertions)]
-pub fn probe_handle(value: u64) -> Result<String, String> {
-    let mut flags = 0u32;
-    // SAFETY: GetHandleInformation only queries the handle table for `value`; an invalid
-    // value is reported as an error, nothing is dereferenced.
-    let ok = unsafe { GetHandleInformation(value as usize as HANDLE, &mut flags) };
-    if ok == 0 {
-        Err(last_error("GetHandleInformation"))
-    } else {
-        Ok(format!("handle {value} is open here (flags {flags})"))
-    }
 }
 
 /// Debug builds only: list the user's profile folder (it must be refused).

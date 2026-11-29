@@ -213,7 +213,7 @@ fn the_contained_worker_reaches_no_files_network_ipc_or_processes() {
         ]);
     }
     if cfg!(windows) {
-        expected.extend(["named-pipe", "inherited-handle", "user-profile"]);
+        expected.extend(["named-pipe", "user-profile"]);
     }
     for name in expected {
         let c = &v["checks"][name];
@@ -415,4 +415,25 @@ fn on_windows_the_plain_appcontainer_fallback_is_contained_too() {
     let mut buf = [0u8; 16];
     std::thread::sleep(Duration::from_millis(200));
     assert!(f.udp.recv_from(&mut buf).is_err());
+}
+
+/// A handle the parent made inheritable doesn't reach the worker: only its two pipes do.
+#[cfg(windows)]
+#[test]
+fn on_windows_no_handle_beyond_the_pipes_is_inherited() {
+    let f = fixtures();
+    let o = ecad_isolation::Options {
+        limits: ecad_isolation::MAX_LIMITS,
+        fail_verification_for_test: false,
+        windows_mode_for_test: None,
+    };
+    let args = vec![worker::WORKER_ARG.to_owned(), format!("{MISBEHAVE_ARG}noread")];
+    let mut s = ecad_isolation::spawn(&program(), &args, &o).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(s.process.try_wait().unwrap().is_none(), "running");
+    assert!(
+        !s.process.holds_handle_for_test(f.targets.handle, &f._inheritable),
+        "the inheritable file handle wasn't inherited"
+    );
+    let _ = s.process.kill(Duration::from_secs(5));
 }

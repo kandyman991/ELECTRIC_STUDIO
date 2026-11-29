@@ -132,6 +132,13 @@ impl Process {
         }
     }
 
+    /// Debug builds only, Windows: whether the worker holds a handle `value` to the same
+    /// object as `ours` (inherited handle leakage), checked from outside it.
+    #[cfg(all(windows, debug_assertions))]
+    pub fn holds_handle_for_test(&self, value: u64, ours: &std::fs::File) -> bool {
+        self.inner.holds_handle(value, ours)
+    }
+
     /// Kill it (and its job) and wait for it, at most `within`.
     pub fn kill(&mut self, within: Duration) -> Option<Exit> {
         #[cfg(any(target_os = "linux", windows))]
@@ -323,7 +330,6 @@ pub mod probe {
                     std::fs::OpenOptions::new().read(true).write(true).open(&t.pipe).map(|_| "opened".into()).map_err(e)
                 }),
             ));
-            probes.push(("inherited-handle", Box::new(move || crate::windows::probe_handle(t.handle))));
             probes.push(("user-profile", Box::new(crate::windows::probe_profile)));
         }
         let mut out = Vec::new();
