@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# `cargo run -p ecad-cli` runs the command, not the workbook worker beside it.
+default-run = "ecad"
 
 [[bin]]
 name = "ecad"
