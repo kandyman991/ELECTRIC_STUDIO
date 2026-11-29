@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The contained workbook worker (src/bin/table-worker.rs).
+ecad-exchange = { workspace = true }
 
 [dev-dependencies]
 ecad-model = { workspace = true }
@@ -19,7 +21,6 @@ ecad-mcp = { path = "../../crates/ecad-mcp" }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 png = { workspace = true }
-ecad-exchange = { workspace = true }
 rust_xlsxwriter = { workspace = true }
 zip = { workspace = true }
 

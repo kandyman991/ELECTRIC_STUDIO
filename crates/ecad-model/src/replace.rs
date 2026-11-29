@@ -90,6 +90,8 @@ pub struct ReplacementPlan {
     /// The product replaced; `None` for a device that had none yet (a first selection).
     pub from: Option<crate::ProductId>,
     pub to: crate::ProductId,
+    /// The design definition the selection is checked against, recorded with it.
+    pub definition: Option<crate::ProductId>,
     pub matches: Vec<TerminalMatch>,
     /// Terminals of the new product no terminal maps to: the drawings don't show them yet.
     pub new_terminals: Vec<String>,
@@ -115,6 +117,50 @@ impl ReplacementPlan {
 const AT_LEAST: [&str; 3] = ["rated_current", "power", "rated_voltage"];
 /// Specs that must be equal.
 const EQUAL: [&str; 1] = ["coil_voltage"];
+
+/// How `new` falls short of the design definition `g` (D39): not realising it nor declared
+/// compatible; a required value (one the definition states) missing, unreadable, below it or,
+/// for a coil voltage, different. Missing data is never taken as compatible (F02).
+pub fn definition_issues(g: &crate::Part, new: &crate::Part) -> Vec<String> {
+    let mut issues = Vec::new();
+    if new.id == g.id {
+        return issues;
+    }
+    let declared = new.realises == Some(g.id)
+        || new.relations.iter().any(|r| {
+            r.product == g.id
+                && matches!(r.kind, crate::product::RelationKind::Compatible | crate::product::RelationKind::Replaces)
+        });
+    if !declared {
+        issues.push(format!("{} doesn't realise {} and isn't declared compatible with it", new.label(), g.label()));
+    }
+    for key in AT_LEAST.iter().chain(EQUAL.iter()) {
+        let Some((want, unit)) = quantity(g, key) else { continue };
+        match quantity(new, key) {
+            None => {
+                let why = if new.spec(key).is_some_and(crate::product::Spec::unparsed) {
+                    "can't be read"
+                } else {
+                    "is missing"
+                };
+                issues.push(format!("{key} {why} on {}: the definition needs {want} {unit}", new.label()));
+            }
+            Some((have, _)) if AT_LEAST.contains(key) && have < want => {
+                issues.push(format!("{key} {have} {unit} is below the definition's {want} {unit}"));
+            }
+            Some((have, _)) if EQUAL.contains(key) && (have - want).abs() > 1e-9 => {
+                issues.push(format!("{key} {have} {unit} differs from the definition's {want} {unit}"));
+            }
+            Some(_) => {}
+        }
+    }
+    issues
+}
+
+/// The role of a designation in a product: its function kind.
+fn role(p: &crate::Part, designation: &str) -> Option<crate::product::FunctionKind> {
+    p.functions.iter().find(|f| f.terminals.iter().any(|t| t == designation)).map(|f| f.kind)
+}
 
 fn quantity(p: &crate::Part, key: &str) -> Option<(f64, String)> {
     match p.spec(key)?.value.as_ref()? {
@@ -213,6 +259,26 @@ impl Project {
         terminals.sort_by(|a, b| (&a.designation, &a.point, a.id).cmp(&(&b.designation, &b.point, b.id)));
         for t in terminals {
             let (to, by) = if let Some(choice) = person.get(&t.id) {
+                // A person's target must be a terminal of the device's new pattern, of the same
+                // role where both roles are known (F02).
+                if let Some(target) = choice {
+                    if !pattern.is_empty() && !pattern.contains(target) {
+                        return Err(ModelError::InvalidProduct(format!(
+                            "{}:{} can't map to `{target}`: not a terminal of {}",
+                            d.tag,
+                            t.designation,
+                            new.label()
+                        )));
+                    }
+                    if let (Some(from), Some(to)) = (old.and_then(|o| role(o, &t.designation)), role(new, target))
+                        && from != to
+                    {
+                        return Err(ModelError::InvalidProduct(format!(
+                            "{}:{} ({from:?}) can't map to `{target}` ({to:?}): another role",
+                            d.tag, t.designation
+                        )));
+                    }
+                }
                 (choice.clone(), if choice.is_some() { "person" } else { "none" })
             } else if pattern.is_empty() || new.mechanical && new_pattern.is_empty() && others.is_empty() {
                 // Nothing to check against: kept as it is.
@@ -234,44 +300,30 @@ impl Project {
                 plc: t.channel.is_some(),
             });
         }
+        // Each target once (a strip's sides and levels share a designation by group, which
+        // the replacement itself checks).
+        let mut seen: BTreeMap<&String, crate::connectivity::GroupId> = BTreeMap::new();
+        for m in &matches {
+            let (Some(to), Some(entry)) = (m.to.as_ref(), self.terminals.get(&m.terminal)) else { continue };
+            if let Some(g) = seen.insert(to, entry.group)
+                && g != entry.group
+            {
+                return Err(ModelError::InvalidProduct(format!("{}: two terminals would both be `{to}`", d.tag)));
+            }
+        }
         let mapped: BTreeSet<&String> = matches.iter().filter_map(|m| m.to.as_ref()).collect();
         let new_terminals = new_pattern.iter().filter(|t| !mapped.contains(t)).cloned().collect();
-        // Compatibility, against the definition the device was designed with (D39).
-        let definition = match old {
+        // Compatibility, against the definition the device was designed with (D39): the one
+        // recorded with its selection, else the generic product it has, or the one that
+        // realises.
+        let recorded = d.selection.as_ref().and_then(|s| s.definition).and_then(|g| self.parts.get(&g));
+        let definition = recorded.or(match old {
             Some(o) if o.kind == crate::product::ProductKind::Generic => Some(o),
             Some(o) => o.realises.and_then(|g| self.parts.get(&g)),
             None => None,
-        };
+        });
         if let Some(g) = definition {
-            let declared = new.realises == Some(g.id)
-                || new.relations.iter().any(|r| {
-                    r.product == g.id
-                        && matches!(
-                            r.kind,
-                            crate::product::RelationKind::Compatible | crate::product::RelationKind::Replaces
-                        )
-                });
-            if !declared && new.id != g.id {
-                issues.push(format!(
-                    "{} doesn't realise {} and isn't declared compatible with it",
-                    new.label(),
-                    g.label()
-                ));
-            }
-            for key in AT_LEAST {
-                if let (Some((want, unit)), Some((have, _))) = (quantity(g, key), quantity(new, key))
-                    && have < want
-                {
-                    issues.push(format!("{key} {have} {unit} is below the definition's {want} {unit}"));
-                }
-            }
-            for key in EQUAL {
-                if let (Some((want, unit)), Some((have, _))) = (quantity(g, key), quantity(new, key))
-                    && (have - want).abs() > 1e-9
-                {
-                    issues.push(format!("{key} {have} {unit} differs from the definition's {want} {unit}"));
-                }
-            }
+            issues.extend(definition_issues(g, new));
         } else if let Some(old) = old
             && old.id != new.id
             && !new.relations.iter().any(|r| {
@@ -345,13 +397,17 @@ impl Project {
             issues,
             alternatives,
             weakens_safety: safe_before && !after.is_safety_related(device),
+            definition: definition.map(|g| g.id),
         })
     }
 
     /// The commands of a confirmed replacement: one [`Command::ReplaceDevice`] (same device,
     /// mapped terminals keep their ids, wires and drawings) and the unmatched terminals flagged.
     /// Nothing is removed or reconnected.
-    pub fn replacement_commands(&self, plan: &ReplacementPlan) -> Result<Vec<Command>> {
+    pub fn replacement_commands(&self, plan: &ReplacementPlan, accept: bool) -> Result<Vec<Command>> {
+        if !plan.compatible() && !accept {
+            return Err(ModelError::InvalidProduct(format!("not compatible: {}", plan.issues.join("; "))));
+        }
         let d = self.device(plan.device)?;
         let mut parts: Vec<PartRef> = d
             .parts
@@ -379,6 +435,158 @@ impl Project {
         if !flags.is_empty() {
             cmds.push(Command::MarkUnreconciled(flags));
         }
+        // The selection is recorded with its definition and the findings accepted for a
+        // draft: release evaluates it again, and an accepted finding never makes it releasable.
+        let selection =
+            crate::product::Selection { product: plan.to, definition: plan.definition, accepted: plan.issues.clone() };
+        cmds.push(Command::SetSelection { device: plan.device, selection: Some(selection) });
         Ok(cmds)
+    }
+
+    /// Why a device's recorded selection isn't compatible now: evaluated again against its
+    /// design definition whenever it can be (after edits, refreshes, reopening); otherwise the
+    /// findings a person accepted for a draft, which only a compatible selection clears.
+    pub fn selection_issues(&self, device: DeviceId) -> Vec<String> {
+        let Some(d) = self.devices.get(&device) else { return Vec::new() };
+        let Some(s) = &d.selection else { return Vec::new() };
+        if !d.parts.iter().any(|r| r.product == s.product) {
+            return vec![format!("{}'s recorded selection is no longer among its products: select again", d.tag)];
+        }
+        let Some(new) = self.parts.get(&s.product) else { return Vec::new() };
+        match s.definition.and_then(|g| self.parts.get(&g)) {
+            Some(g) => definition_issues(g, new),
+            None => s.accepted.clone(),
+        }
+    }
+
+    /// What going from `self` to `after` does to product selections that only a person may
+    /// settle (M9, F03): the shared test every path applies — the registry's ordinary edits,
+    /// change sets, automation and the app's part controls. Each finding names the device or
+    /// product:
+    /// - a wired or drawn terminal newly without a terminal of the device's products;
+    /// - a selection newly incompatible with its definition, or no longer among the products;
+    /// - a first product for a device already wired, drawn or safety-related, or a device's
+    ///   last product removed (select and remove with `replace_product` and
+    ///   `remove_device_product`);
+    /// - a used product's kind, class, safety, mechanical or realised definition changed.
+    ///
+    /// Ordinary accessory and quantity changes that leave every terminal matched find nothing.
+    pub fn product_consequences(&self, after: &Project) -> Vec<String> {
+        let mut out = Vec::new();
+        let changed_parts: std::collections::BTreeSet<crate::ProductId> = self
+            .parts
+            .keys()
+            .chain(after.parts.keys())
+            .filter(|id| self.parts.get(id) != after.parts.get(id))
+            .copied()
+            .collect();
+        let used = self.used_products();
+        for id in changed_parts.iter().filter(|id| used.contains(id)) {
+            let (Some(a), Some(b)) = (self.parts.get(id), after.parts.get(id)) else { continue };
+            let mut what = Vec::new();
+            if a.kind != b.kind {
+                what.push("kind");
+            }
+            if a.class != b.class {
+                what.push("class");
+            }
+            if a.safety != b.safety {
+                what.push("safety");
+            }
+            if a.mechanical != b.mechanical {
+                what.push("mechanical");
+            }
+            if a.realises != b.realises {
+                what.push("realised definition");
+            }
+            if !what.is_empty() {
+                out.push(format!("{} is in use: its {} changes", a.label(), what.join(", ")));
+            }
+        }
+        let devices: Vec<DeviceId> = after
+            .devices
+            .values()
+            .filter(|d| {
+                self.devices.get(&d.id).is_some_and(|b| {
+                    b.parts != d.parts
+                        || b.selection != d.selection
+                        || d.parts.iter().chain(&b.parts).any(|r| changed_parts.contains(&r.product))
+                        || d.selection.as_ref().and_then(|s| s.definition).is_some_and(|g| changed_parts.contains(&g))
+                })
+            })
+            .map(|d| d.id)
+            .collect();
+        if devices.is_empty() {
+            return out;
+        }
+        let (use_before, use_after) = (self.terminal_use(), after.terminal_use());
+        for id in devices {
+            let (Some(b), Some(d)) = (self.devices.get(&id), after.devices.get(&id)) else { continue };
+            let tag = after.full_designation(id);
+            // A first product for a device already wired, drawn or safety-related is a
+            // selection to review (a removal and an addition are a replacement in two steps).
+            if b.parts.is_empty()
+                && !d.parts.is_empty()
+                && (self.is_safety_related(id)
+                    || after.is_safety_related(id)
+                    || self
+                        .terminals
+                        .values()
+                        .any(|t| t.device == id && (use_before.0.contains_key(&t.id) || use_before.1.contains(&t.id))))
+            {
+                out.push(format!("{tag} gets its first product: select it with replace_product"));
+            }
+            if !b.parts.is_empty() && d.parts.is_empty() {
+                out.push(format!("{tag} loses its last product"));
+            }
+            let was: std::collections::BTreeSet<TerminalId> =
+                self.unmatched_with(id, &use_before).into_iter().collect();
+            for t in after.unmatched_with(id, &use_after).into_iter().filter(|t| !was.contains(t)) {
+                let name = after.terminals.get(&t).map(|t| t.designation.clone()).unwrap_or_default();
+                out.push(format!("{tag}:{name} is wired or drawn and its products no longer have it"));
+            }
+            let before_issues = self.selection_issues(id);
+            for issue in after.selection_issues(id).into_iter().filter(|i| !before_issues.contains(i)) {
+                out.push(format!("{tag}: {issue}"));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Whether a person may map a terminal waiting for reconciliation to `to` (F02): `to` must
+    /// be a terminal of the device's products, not already another terminal's, and of the same
+    /// role where the terminal's role is known.
+    pub fn check_reconcile_target(&self, device: DeviceId, terminal: TerminalId, to: &str) -> Result<()> {
+        let bad = |m: String| Err(ModelError::InvalidProduct(m));
+        let d = self.device(device)?;
+        let Some(t) = self.terminals.get(&terminal).filter(|t| t.device == device) else {
+            return bad("no such terminal on the device".into());
+        };
+        let Some(pattern) = self.device_pattern(device) else {
+            return bad(format!("{}'s products declare no terminals to map {} to", d.tag, t.designation));
+        };
+        if !pattern.iter().any(|p| p == to) {
+            return bad(format!("{} has no terminal {to} (its products have {})", d.tag, pattern.join(" ")));
+        }
+        if self.terminals.values().any(|o| o.device == device && o.id != terminal && o.designation == to) {
+            return bad(format!("{}:{to} is already another terminal: map each target once", d.tag));
+        }
+        let products: Vec<&crate::Part> = d.parts.iter().filter_map(|r| self.parts.get(&r.product)).collect();
+        let target = products.iter().find_map(|p| role(p, to));
+        let current = products.iter().find_map(|p| role(p, &t.designation));
+        if let (Some(a), Some(b)) = (current, target)
+            && a != b
+        {
+            return bad(format!("{} is a {a:?} terminal and {to} a {b:?} one", t.designation));
+        }
+        Ok(())
+    }
+
+    /// Whether a terminal is wired or drawn (it can't be accepted unmatched: F02).
+    pub fn terminal_in_use(&self, terminal: TerminalId) -> bool {
+        let (wires, drawn) = self.terminal_use();
+        wires.contains_key(&terminal) || drawn.contains(&terminal)
     }
 }

@@ -478,7 +478,7 @@ pub fn read(bytes: &[u8], file_name: &str, profile: &ImportProfile) -> Result<Pa
             from_rows(&rows, profile, None, notes)
         }
         Format::Workbook => {
-            let notes = admit_workbook(bytes)?;
+            let notes = precheck_workbook(bytes)?;
             let sheets = crate::worker::read_workbook(bytes)?;
             let wanted: Vec<&Sheet> = match &profile.sheet {
                 Some(s) => {
@@ -577,6 +577,36 @@ pub fn admit_workbook(bytes: &[u8]) -> Result<Vec<String>, String> {
         return Err(format!("over {MAX_CELLS} cells"));
     }
     if archive.get("[Content_Types].xml").is_none() || !archive.entries.iter().any(|(n, _)| n.starts_with("xl/")) {
+        return Err("not an Excel workbook".into());
+    }
+    notes.sort();
+    notes.dedup();
+    Ok(notes)
+}
+
+/// What the parent checks before it hands a workbook to the worker (F04): the archive
+/// admitted by streaming ([`crate::zipsafe::scan`]: sizes, names, links, DTDs; nothing kept),
+/// the workbook's shape by its entry names. The worker admits it again in full (sheet extents
+/// included) before parsing. Returns notes.
+pub fn precheck_workbook(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+        return Err("a legacy binary workbook (.xls): save it as .xlsx or .csv".into());
+    }
+    let names = crate::zipsafe::scan(bytes, &WORKBOOK)?;
+    let mut notes = Vec::new();
+    for name in &names {
+        let lower = name.to_lowercase();
+        if lower.ends_with("vbaproject.bin") {
+            notes.push("the workbook has macros: ignored, never run".into());
+        }
+        if lower.starts_with("xl/externallinks/") {
+            notes.push(format!("external link `{name}` ignored, never followed"));
+        }
+        if lower.ends_with(".bin") && lower.starts_with("xl/worksheets/") {
+            return Err("binary worksheets (.xlsb) aren't read: save as .xlsx".into());
+        }
+    }
+    if !names.iter().any(|n| n == "[Content_Types].xml") || !names.iter().any(|n| n.starts_with("xl/")) {
         return Err("not an Excel workbook".into());
     }
     notes.sort();

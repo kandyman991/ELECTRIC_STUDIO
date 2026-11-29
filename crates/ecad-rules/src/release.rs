@@ -90,7 +90,22 @@ fn unreconciled_terminals(p: &Project) -> Vec<Blocker> {
         .into_iter()
         .map(|(device, _, designation)| Blocker {
             rule: "unreconciled-terminal",
-            message: format!("{device}:{designation} has no terminal of the device's new product"),
+            message: format!("{device}:{designation} is wired or drawn and has no terminal of its product"),
+        })
+        .collect()
+}
+
+/// M9 (F02): selections incompatible with their design definition, evaluated again now, and
+/// drafts accepted with findings: never releasable by the acceptance.
+fn incompatible_selections(p: &Project) -> Vec<Blocker> {
+    p.devices
+        .values()
+        .flat_map(|d| {
+            let issues = p.selection_issues(d.id);
+            (!issues.is_empty()).then(|| Blocker {
+                rule: "incompatible-selection",
+                message: format!("{}: {}", p.full_designation(d.id), issues.join("; ")),
+            })
         })
         .collect()
 }
@@ -125,6 +140,7 @@ pub const EXTENSIONS: &[Rule] = &[
     safety_classification,
     unresolved_selections,
     unreconciled_terminals,
+    incompatible_selections,
     missing_objects,
     unverified,
 ];

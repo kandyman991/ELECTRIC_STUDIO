@@ -101,6 +101,17 @@ impl Library {
         self.manifest.id
     }
 
+    /// An empty change bound to this library exactly as it was read (id, generation, manifest
+    /// digest).
+    pub fn change(&self) -> Change {
+        Change {
+            library: self.manifest.id,
+            base_generation: self.manifest.generation,
+            base_digest: self.catalogue.digest.clone(),
+            ..Change::default()
+        }
+    }
+
     /// A product's current revision, refused while its object is missing or damaged.
     pub fn product(&self, id: ProductId) -> std::result::Result<(&Part, &str), String> {
         let entry = self.manifest.products.get(&id).ok_or_else(|| format!("the library has no product {}", id.0))?;
@@ -119,23 +130,10 @@ impl Library {
     }
 
     /// A product by id, number (one match), or `id:<uuid>`.
-    pub fn find(&self, reference: &str) -> std::result::Result<ProductId, String> {
-        let r = reference.trim();
-        let id_text = r.strip_prefix("id:").unwrap_or(r);
-        if let Ok(u) = uuid::Uuid::parse_str(id_text)
-            && self.manifest.products.contains_key(&ProductId(u))
-        {
-            return Ok(ProductId(u));
-        }
-        let hits: Vec<&Part> = self.catalogue.products.values().filter(|p| p.number == r || p.code == r).collect();
-        match hits.as_slice() {
-            [one] => Ok(one.id),
-            [] => Err(format!("the library has no product `{r}`")),
-            many => {
-                let list: Vec<String> = many.iter().map(|p| format!("{} (id:{})", p.label(), p.id.0)).collect();
-                Err(format!("`{r}` names {} products: {}; name one by id", many.len(), list.join(", ")))
-            }
-        }
+    /// The one library product `reference` names ([`ecad_model::catalogue::resolve_product`]):
+    /// id, number, code, manufacturer-qualified label or alias; ambiguity is refused.
+    pub fn find(&self, reference: &str) -> std::result::Result<ProductId, ecad_model::catalogue::Lookup> {
+        ecad_model::catalogue::resolve_product(self.catalogue.products.values(), reference)
     }
 }
 
@@ -148,8 +146,10 @@ fn lib_err(dir: &Path, reason: impl Into<String>) -> ProjectError {
 }
 
 fn check_dir(dir: &Path) -> Result<()> {
-    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(lib_err(dir, "a library folder can't be a symbolic link"));
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => return Err(lib_err(dir, "a library folder can't be a symbolic link")),
+        Ok(m) if !m.is_dir() => return Err(lib_err(dir, "not a folder")),
+        _ => {}
     }
     if dir.join("project.json").exists() {
         return Err(lib_err(dir, "this is a project folder, not a library"));
@@ -200,11 +200,31 @@ pub fn create(dir: &Path, name: &str, by: &str) -> Result<Library> {
     open(dir)
 }
 
-fn read_manifest(dir: &Path) -> Result<Manifest> {
-    let path = dir.join(MANIFEST);
+/// A managed path inside the library checked before any I/O (F05): plain relative segments,
+/// none of them a link or reparse point; an existing leaf a plain file.
+pub(crate) fn guard(dir: &Path, rel: &str) -> Result<std::path::PathBuf> {
+    crate::state::check_on_disk(dir, rel).map_err(|reason| lib_err(dir, reason))?;
+    let path = dir.join(rel);
+    if let Ok(m) = std::fs::symlink_metadata(&path)
+        && !m.is_file()
+    {
+        return Err(lib_err(dir, format!("`{rel}` is not a plain file")));
+    }
+    Ok(path)
+}
+
+/// The manifest and the SHA-256 of its bytes, what a change is bound to.
+fn read_manifest_bytes(dir: &Path) -> Result<(Manifest, String)> {
+    let path = guard(dir, MANIFEST)?;
     let bytes = crate::read_bounded(&path, MAX_MANIFEST)?;
+    let digest = sha256_hex(&bytes);
+    let m = parse_manifest(dir, &path, &bytes)?;
+    Ok((m, digest))
+}
+
+fn parse_manifest(dir: &Path, path: &Path, bytes: &[u8]) -> Result<Manifest> {
     let m: Manifest =
-        serde_json::from_slice(&bytes).map_err(|source| ProjectError::Json { path: path.clone(), source })?;
+        serde_json::from_slice(bytes).map_err(|source| ProjectError::Json { path: path.to_owned(), source })?;
     if m.format != FORMAT {
         return Err(lib_err(dir, format!("not an Electric Studio library ({})", m.format)));
     }
@@ -217,18 +237,26 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
     Ok(m)
 }
 
-/// Remove what an interrupted change left unpublished (the staged manifest, staged objects).
+/// Remove what an interrupted change left unpublished (the staged manifest, staged objects),
+/// each path checked first; anything that isn't a plain file is refused, not followed.
 fn recover(dir: &Path) -> Result<()> {
-    let staged = dir.join(format!("{MANIFEST}.ecad-new"));
+    let staged_name = format!("{MANIFEST}.ecad-new");
+    let staged = guard(dir, &staged_name)?;
     if staged.exists() {
         std::fs::remove_file(&staged).map_err(io(&staged))?;
     }
-    if let Ok(entries) = std::fs::read_dir(dir.join(objects::DIR)) {
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy().ends_with(".ecad-new") {
-                let p = e.path();
-                std::fs::remove_file(&p).map_err(io(&p))?;
-            }
+    crate::state::check_on_disk(dir, objects::DIR).map_err(|reason| lib_err(dir, reason))?;
+    let entries = match std::fs::read_dir(dir.join(objects::DIR)) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(&dir.join(objects::DIR))(e)),
+    };
+    for e in entries {
+        let e = e.map_err(io(&dir.join(objects::DIR)))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".ecad-new") {
+            let p = guard(dir, &format!("{}/{name}", objects::DIR))?;
+            std::fs::remove_file(&p).map_err(io(&p))?;
         }
     }
     Ok(())
@@ -242,11 +270,12 @@ pub fn open(dir: &Path) -> Result<Library> {
         let _lock = crate::store::Lock::take(dir)?;
         recover(dir)?;
     }
-    let manifest = read_manifest(dir)?;
+    let (manifest, digest) = read_manifest_bytes(dir)?;
     let mut cat = Catalogue {
         id: manifest.id,
         name: manifest.name.clone(),
         generation: manifest.generation,
+        digest,
         manufacturers: manifest.manufacturers.iter().map(|m| (m.id, m.clone())).collect(),
         products: BTreeMap::new(),
         sources: manifest.sources.clone(),
@@ -323,8 +352,13 @@ pub fn verify(dir: &Path, repair: bool) -> Result<objects::Report> {
 /// One transaction on a library.
 #[derive(Clone, Debug, Default)]
 pub struct Change {
+    /// The library it was prepared for: refused in any other library (F05).
+    pub library: LibraryId,
     /// The generation it was prepared against: refused if the library moved on.
     pub base_generation: u64,
+    /// SHA-256 of the manifest it was prepared against: refused after any other change, even
+    /// one made outside Electric Studio that kept the generation (F05).
+    pub base_digest: String,
     pub by: String,
     pub kind: String,
     pub summary: String,
@@ -348,14 +382,21 @@ pub fn commit(dir: &Path, change: Change) -> Result<Library> {
     check_dir(dir)?;
     let _lock = crate::store::Lock::take(dir)?;
     recover(dir)?;
-    let mut m = read_manifest(dir)?;
-    if m.generation != change.base_generation {
+    let (mut m, digest) = read_manifest_bytes(dir)?;
+    if m.id != change.library {
+        return Err(lib_err(
+            dir,
+            format!("the folder holds another library ({}): the change is for {}", m.id.0, change.library.0),
+        ));
+    }
+    if m.generation != change.base_generation || digest != change.base_digest {
         return Err(ProjectError::StaleLibrary {
             dir: dir.to_owned(),
             expected: change.base_generation,
             found: m.generation,
         });
     }
+    validate_change(dir, &m, &change)?;
     // Objects first: assets, revisions, snapshots, report.
     let assets: std::collections::BTreeSet<String> =
         objects::write_all(dir, change.assets.iter().map(Vec::as_slice))?.into_iter().collect();
@@ -410,15 +451,72 @@ pub fn commit(dir: &Path, change: Change) -> Result<Library> {
     open(dir)
 }
 
+/// Everything a change publishes refers to what will be there (F05): unique products, every
+/// manufacturer a product names, no number or order alias of one maker on two products, source
+/// keys naming products. Refused before anything is written.
+fn validate_change(dir: &Path, m: &Manifest, change: &Change) -> Result<()> {
+    let mut ids = std::collections::BTreeSet::new();
+    for p in &change.products {
+        if !ids.insert(p.id) {
+            return Err(lib_err(dir, format!("product {} appears twice in one change", p.id.0)));
+        }
+    }
+    let makers: std::collections::BTreeSet<_> =
+        m.manufacturers.iter().chain(&change.manufacturers).map(|x| x.id).collect();
+    if let Some(p) = change.products.iter().find(|p| p.manufacturer_id.is_some_and(|id| !makers.contains(&id))) {
+        return Err(lib_err(dir, format!("{}: its manufacturer isn't in the library", p.label())));
+    }
+    let current = open(dir)?;
+    let mut after: BTreeMap<ProductId, &Part> = current.catalogue.products.iter().map(|(k, v)| (*k, v)).collect();
+    for p in &change.products {
+        after.insert(p.id, p);
+    }
+    let mut names: BTreeMap<(Option<ecad_model::product::ManufacturerId>, String), ProductId> = BTreeMap::new();
+    for p in after.values() {
+        let numbers = std::iter::once(p.number.clone()).filter(|n| !n.is_empty()).chain(
+            p.aliases.iter().filter(|a| a.kind == ecad_model::product::AliasKind::OrderNumber).map(|a| a.value.clone()),
+        );
+        for n in numbers {
+            if let Some(other) = names.insert((p.manufacturer_id, n.clone()), p.id)
+                && other != p.id
+            {
+                return Err(lib_err(
+                    dir,
+                    format!("`{n}` would name two products of one manufacturer ({} and {})", other.0, p.id.0),
+                ));
+            }
+        }
+    }
+    for (source, state) in &change.sources {
+        if let Some((key, id)) =
+            state.keys.iter().find(|(_, id)| !after.contains_key(id) && !m.products.contains_key(id))
+        {
+            return Err(lib_err(
+                dir,
+                format!("source {source}: key `{key}` names product {} the library won't have", id.0),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Create a file for writing that must not exist yet (no link followed, nothing reused).
+pub(crate) fn create_new(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(io(path))
+}
+
 /// Publish a manifest: staged, synced, injected faults honoured, one rename.
 fn publish(dir: &Path, m: &Manifest) -> Result<()> {
-    let path = dir.join(MANIFEST);
+    let path = guard(dir, MANIFEST)?;
     let mut bytes = serde_json::to_vec_pretty(m).map_err(|source| ProjectError::Json { path: path.clone(), source })?;
     bytes.push(b'\n');
-    let staged = dir.join(format!("{MANIFEST}.ecad-new"));
+    let staged = guard(dir, &format!("{MANIFEST}.ecad-new"))?;
+    if staged.exists() {
+        std::fs::remove_file(&staged).map_err(io(&staged))?;
+    }
     {
         use std::io::Write;
-        let mut f = std::fs::File::create(&staged).map_err(io(&staged))?;
+        let mut f = create_new(&staged)?;
         f.write_all(&bytes).map_err(io(&staged))?;
         f.sync_all().map_err(io(&staged))?;
     }
@@ -442,13 +540,7 @@ mod tests {
     }
 
     fn change(lib: &Library, products: Vec<Part>) -> Change {
-        Change {
-            base_generation: lib.manifest.generation,
-            by: "test".into(),
-            kind: "edit".into(),
-            products,
-            ..Change::default()
-        }
+        Change { by: "test".into(), kind: "edit".into(), products, ..lib.change() }
     }
 
     #[test]
@@ -488,6 +580,78 @@ mod tests {
         let r = verify(&dir, true).unwrap();
         assert_eq!(r.damaged.len(), 1);
         assert!(dir.join(objects::DAMAGED).join(&current).exists());
+    }
+
+    /// F05: a change is bound to its library's id and manifest digest; a same-generation
+    /// change made outside, or another library put in its place, refuses it.
+    #[test]
+    fn changes_are_bound_to_the_exact_library_and_manifest_reviewed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("lib");
+        let lib = create(&dir, "Company", "test").unwrap();
+        let lib = commit(&dir, change(&lib, vec![product("EX-1")])).unwrap();
+        // Same generation, edited outside Electric Studio: the digest differs.
+        let path = dir.join(MANIFEST);
+        let text = std::fs::read_to_string(&path).unwrap().replace("\"Company\"", "\"Company (edited)\"");
+        std::fs::write(&path, text).unwrap();
+        let e = commit(&dir, change(&lib, vec![product("EX-2")])).unwrap_err();
+        assert!(e.to_string().contains("changed"), "{e}");
+        // Another library substituted in the folder: refused for its id.
+        let other_dir = root.path().join("other");
+        let other = create(&other_dir, "Other", "test").unwrap();
+        let mut c = change(&other, vec![product("EX-3")]);
+        c.library = lib.id();
+        let e = commit(&other_dir, c).unwrap_err();
+        assert!(e.to_string().contains("another library") || e.to_string().contains("library"), "{e}");
+        // Invalid references, refused before anything is published.
+        let fresh = open(&other_dir).unwrap();
+        let twice = product("EX-4");
+        assert!(commit(&other_dir, change(&fresh, vec![twice.clone(), twice.clone()])).is_err(), "duplicate id");
+        let mut orphan = product("EX-5");
+        orphan.manufacturer_id = Some(ecad_model::product::ManufacturerId(uuid::Uuid::new_v4()));
+        assert!(commit(&other_dir, change(&fresh, vec![orphan])).is_err(), "unknown manufacturer");
+        let (a, b) = (product("EX-6"), product("EX-6"));
+        assert!(commit(&other_dir, change(&fresh, vec![a, b])).is_err(), "one maker's number twice");
+        assert_eq!(open(&other_dir).unwrap().manifest, fresh.manifest, "nothing published");
+    }
+
+    /// F05: managed paths that are links or not plain files are refused, never followed.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_odd_files_in_a_library_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("lib");
+        let lib = create(&dir, "Company", "test").unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        // The staged manifest is a link to a file outside: the commit refuses, the target is
+        // untouched.
+        let target = outside.join("victim");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(format!("{MANIFEST}.ecad-new"))).unwrap();
+        assert!(commit(&dir, change(&lib, vec![product("EX-1")])).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        std::fs::remove_file(dir.join(format!("{MANIFEST}.ecad-new"))).unwrap();
+        // The objects folder is a link: refused.
+        let objects = dir.join(objects::DIR);
+        if objects.exists() {
+            std::fs::remove_dir_all(&objects).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, &objects).unwrap();
+        let lib = open(&dir).unwrap_or(lib);
+        assert!(commit(&dir, change(&lib, vec![product("EX-2")])).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written through the link");
+        std::fs::remove_file(&objects).unwrap();
+        // The manifest itself a link: the library doesn't open.
+        let real = std::fs::read(dir.join(MANIFEST)).unwrap();
+        std::fs::write(outside.join("m.json"), real).unwrap();
+        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
+        std::os::unix::fs::symlink(outside.join("m.json"), dir.join(MANIFEST)).unwrap();
+        assert!(open(&dir).is_err());
+        // A folder where the manifest should be: refused too.
+        std::fs::remove_file(dir.join(MANIFEST)).unwrap();
+        std::fs::create_dir(dir.join(MANIFEST)).unwrap();
+        assert!(open(&dir).is_err());
     }
 
     #[test]

@@ -27,7 +27,12 @@ pub struct Context {
     /// The actor as trusted code names it, for provenance and verification.
     pub actor: String,
     pub at: String,
+    /// Listed libraries that could not be opened (or hold another library).
+    pub unavailable: usize,
 }
+
+/// A library-qualified product reference: `lib:<library>/<reference>`.
+pub const LIBRARY_SELECTOR: &str = "lib:";
 
 /// A listed library's folder: relative paths are relative to the project folder.
 pub fn library_dir(project_dir: &Path, path: &str) -> PathBuf {
@@ -46,11 +51,17 @@ impl Context {
                     ctx.problems.extend(lib.problems.iter().map(|p| format!("library {}: {p}", r.name)));
                     ctx.libraries.push(lib);
                 }
-                Ok(lib) => ctx.problems.push(format!(
-                    "library {} ({}): the folder holds another library ({})",
-                    r.name, r.path, lib.manifest.name
-                )),
-                Err(e) => ctx.problems.push(format!("library {} ({}): {e}", r.name, r.path)),
+                Ok(lib) => {
+                    ctx.unavailable += 1;
+                    ctx.problems.push(format!(
+                        "library {} ({}): the folder holds another library ({})",
+                        r.name, r.path, lib.manifest.name
+                    ))
+                }
+                Err(e) => {
+                    ctx.unavailable += 1;
+                    ctx.problems.push(format!("library {} ({}): {e}", r.name, r.path))
+                }
             }
         }
         ctx
@@ -62,6 +73,7 @@ impl Context {
     }
 
     /// A library by id, name or position (`1` the preferred), or the preferred when `None`.
+    /// A name two listed libraries share is refused (F01): name it by id or position.
     pub fn library(&self, which: Option<&str>) -> Result<&Library, String> {
         let Some(w) = which.map(str::trim).filter(|w| !w.is_empty()) else {
             return self.libraries.first().ok_or_else(|| self.none());
@@ -72,10 +84,20 @@ impl Context {
         {
             return Ok(&self.libraries[n - 1]);
         }
-        self.libraries
+        let hits: Vec<&Library> = self
+            .libraries
             .iter()
-            .find(|l| l.id().0.to_string() == w || l.manifest.name.eq_ignore_ascii_case(w))
-            .ok_or_else(|| format!("no library `{w}` among the project's ({})", self.names()))
+            .filter(|l| l.id().0.to_string() == w || l.manifest.name.eq_ignore_ascii_case(w))
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(one),
+            [] => Err(format!("no library `{w}` among the project's ({})", self.names())),
+            many => Err(format!(
+                "`{w}` names {} of the project's libraries: name one by id or position ({})",
+                many.len(),
+                many.iter().map(|l| l.id().0.to_string()).collect::<Vec<_>>().join(", ")
+            )),
+        }
     }
 
     fn names(&self) -> String {
@@ -93,24 +115,50 @@ impl Context {
         m
     }
 
-    /// The library product a reference names: in `which`, or the first library (in order of
-    /// preference) that has it.
+    /// The library product a reference names (F01): in `which` (or a library-qualified
+    /// reference `lib:<library>/<reference>`), else the first library in order of preference
+    /// that has it. A reference ambiguous in a library stops the search there: a less preferred
+    /// library is never used for it. While a listed library could not be opened, an unqualified
+    /// reference is refused too: the preferred source may be the one missing.
     pub fn find(&self, which: Option<&str>, reference: &str) -> Result<(&Library, ecad_model::ProductId), String> {
+        use ecad_model::catalogue::Lookup;
+        let (which, reference) = match reference.trim().strip_prefix(LIBRARY_SELECTOR) {
+            Some(rest) => {
+                let (l, r) = rest
+                    .split_once('/')
+                    .ok_or_else(|| format!("`{reference}`: write {LIBRARY_SELECTOR}<library>/<product>"))?;
+                if which.is_some_and(|w| !w.trim().is_empty()) {
+                    return Err(format!("`{reference}` names its library; don't name another"));
+                }
+                (Some(l), r)
+            }
+            None => (which, reference),
+        };
         if which.is_some_and(|w| !w.trim().is_empty()) {
             let lib = self.library(which)?;
-            return lib.find(reference).map(|id| (lib, id));
-        }
-        let mut errors = Vec::new();
-        for lib in &self.libraries {
-            match lib.find(reference) {
-                Ok(id) => return Ok((lib, id)),
-                Err(e) => errors.push(e),
-            }
+            return lib.find(reference).map(|id| (lib, id)).map_err(|e| format!("library {}: {e}", lib.manifest.name));
         }
         if self.libraries.is_empty() {
             return Err(self.none());
         }
-        Err(errors.into_iter().next().unwrap_or_default())
+        if self.unavailable > 0 {
+            return Err(format!(
+                "{} of the project's libraries could not be opened ({}): name the library for `{reference}`",
+                self.unavailable,
+                self.problems.join("; ")
+            ));
+        }
+        let mut first = None;
+        for lib in &self.libraries {
+            match lib.find(reference) {
+                Ok(id) => return Ok((lib, id)),
+                Err(Lookup::Ambiguous(m)) => return Err(format!("library {}: {m}", lib.manifest.name)),
+                Err(Lookup::NotFound(m)) => {
+                    first.get_or_insert(m);
+                }
+            }
+        }
+        Err(format!("no listed library has `{}` ({})", reference.trim(), first.unwrap_or_default()))
     }
 
     pub fn provenance(&self, origin: Origin, source: &str) -> Provenance {
@@ -260,7 +308,9 @@ pub fn apply_import(
         summary: plan.summary(),
     };
     let change = Change {
+        library: plan.library,
         base_generation: plan.base_generation,
+        base_digest: plan.base_digest.clone(),
         by: actor.label(),
         kind: "import".into(),
         summary: format!("{}: {}", plan.file_name, plan.summary()),
@@ -280,7 +330,7 @@ pub fn apply_import(
 /// one transaction against `base_generation`.
 pub fn commit_products(
     dir: &Path,
-    base_generation: u64,
+    base: &Library,
     products: Vec<ecad_model::Part>,
     manufacturers: Vec<ecad_model::product::Manufacturer>,
     kind: &str,
@@ -291,13 +341,12 @@ pub fn commit_products(
         return Err("an assistant can't change a library".into());
     }
     let change = Change {
-        base_generation,
         by: actor.label(),
         kind: kind.into(),
         summary: summary.into(),
         manufacturers,
         products,
-        ..Change::default()
+        ..base.change()
     };
     library::commit(dir, change).map_err(|e| e.to_string())
 }
@@ -307,7 +356,7 @@ pub fn export_package(lib: &Library, selection: &[String]) -> Result<Vec<u8>, St
     let ids: Vec<ecad_model::ProductId> = if selection.is_empty() {
         lib.manifest.products.keys().copied().collect()
     } else {
-        selection.iter().map(|r| lib.find(r)).collect::<Result<_, _>>()?
+        selection.iter().map(|r| lib.find(r).map_err(|e| e.to_string())).collect::<Result<_, _>>()?
     };
     let products: Vec<ecad_model::Part> =
         ids.iter().map(|id| lib.product(*id).map(|(p, _)| p.clone())).collect::<Result<_, _>>()?;

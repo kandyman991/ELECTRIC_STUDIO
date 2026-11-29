@@ -100,6 +100,37 @@ fn xlsx(rows: &[&[&str]]) -> Vec<u8> {
     book.save_to_buffer().unwrap()
 }
 
+/// The Excel source of the first scenario (parsed in the contained worker).
+fn excel_source(dir: &Path) -> library::Library {
+    let book = xlsx(&[
+        &["Bestellnummer", "Bezeichnung", "Hersteller", "Breite"],
+        &["EX-RAIL-35", "Hutschiene 35 mm", "Example", "35"],
+        &["EX-GL-M20", "Kabelverschraubung M20", "Example", ""],
+    ]);
+    let xl = plan(
+        dir,
+        "liste.xlsx",
+        &book,
+        &ImportProfile { source: "Example DE".into(), ..ImportProfile::default() },
+        &Decisions::default(),
+    );
+    assert_eq!(xl.count(Action::Add), 1, "{}", xl.summary());
+    // The rail exists from another source: no base for this source, the differing
+    // description is a conflict (fail closed); width is new and added.
+    let rail = xl.entries.iter().find(|e| e.label.contains("EX-RAIL-35")).unwrap();
+    assert_eq!(rail.conflicts.iter().map(|c| c.field.as_str()).collect::<Vec<_>>(), ["description"]);
+    assert_eq!(rail.added, ["width"]);
+    let d = Decisions {
+        choices: [(format!("{}/description", rail.product.0), Choice::Ours)].into(),
+        ..Decisions::default()
+    };
+    let xl =
+        plan(dir, "liste.xlsx", &book, &ImportProfile { source: "Example DE".into(), ..ImportProfile::default() }, &d);
+    let l = apply(dir, &xl);
+    assert_eq!(l.manifest.reports.len(), 3);
+    l
+}
+
 /// Lower one registry operation with the libraries and apply it to `p`.
 fn op(ctx: &Context, p: &mut Project, name: &str, args: Value) -> Value {
     let l = registry::lower_with(ctx, p, name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -161,8 +192,7 @@ fn m9_imports_profiles_identities_conflicts_reports_and_packages() {
     let mut corrected = l.catalogue.products[&pb_id].clone();
     corrected.description = "Pushbutton green, 22 mm".into();
     corrected.provenance.insert("description".into(), ecad_model::catalogue::entered("person", "now"));
-    let l = lib::commit_products(&dir, l.manifest.generation, vec![corrected], vec![], "edit", "corrected", &actor())
-        .unwrap();
+    let l = lib::commit_products(&dir, &l, vec![corrected], vec![], "edit", "corrected", &actor()).unwrap();
 
     // December, with the saved profile only: the renumbered contactor keeps its id, the field
     // only the list changed (width) updates, the one both changed (description) is a conflict,
@@ -200,33 +230,19 @@ fn m9_imports_profiles_identities_conflicts_reports_and_packages() {
     // The old revisions are kept.
     assert_eq!(l.manifest.products[&pb_id].history.len(), 2);
 
-    // Excel, another source: the same maker's numbers are the same products.
-    let book = xlsx(&[
-        &["Bestellnummer", "Bezeichnung", "Hersteller", "Breite"],
-        &["EX-RAIL-35", "Hutschiene 35 mm", "Example", "35"],
-        &["EX-GL-M20", "Kabelverschraubung M20", "Example", ""],
-    ]);
-    let xl = plan(
-        &dir,
-        "liste.xlsx",
-        &book,
-        &ImportProfile { source: "Example DE".into(), ..ImportProfile::default() },
-        &Decisions::default(),
-    );
-    assert_eq!(xl.count(Action::Add), 1, "{}", xl.summary());
-    // The rail exists from another source: no base for this source, the differing
-    // description is a conflict (fail closed); width is new and added.
-    let rail = xl.entries.iter().find(|e| e.label.contains("EX-RAIL-35")).unwrap();
-    assert_eq!(rail.conflicts.iter().map(|c| c.field.as_str()).collect::<Vec<_>>(), ["description"]);
-    assert_eq!(rail.added, ["width"]);
-    let d = Decisions {
-        choices: [(format!("{}/description", rail.product.0), Choice::Ours)].into(),
-        ..Decisions::default()
+    // Excel, another source: the same maker's numbers are the same products. Parsed in the
+    // contained worker (Linux); refused elsewhere, where no containment exists (F04).
+    ecad_exchange::worker::use_worker(Some(env!("CARGO_BIN_EXE_table-worker").into()));
+    let l = if ecad_exchange::worker::supported() {
+        excel_source(&dir)
+    } else {
+        let book = xlsx(&[&["Bestellnummer"], &["EX-RAIL-35"]]);
+        let l = library::open(&dir).unwrap();
+        let e = lib::prepare_import(&l, "liste.xlsx", &book, &profile("Example DE"), &Decisions::default(), &actor())
+            .unwrap_err();
+        assert!(e.contains("only on Linux"), "{e}");
+        l
     };
-    let xl =
-        plan(&dir, "liste.xlsx", &book, &ImportProfile { source: "Example DE".into(), ..ImportProfile::default() }, &d);
-    let l = apply(&dir, &xl);
-    assert_eq!(l.manifest.reports.len(), 3);
 
     // A package of the library into a second library: same ids, every asset, hash-checked.
     let pkg = lib::export_package(&l, &[]).unwrap();
@@ -388,8 +404,7 @@ fn conveyor_with_library(root: &Path) -> (std::path::PathBuf, std::path::PathBuf
     let mut ex = by_number(&l, "Example", "EX-CT-9").clone();
     ex.realises = Some(generic.id);
     ex.provenance.insert("realises".into(), ecad_model::catalogue::entered("person", "now"));
-    lib::commit_products(&dir, l.manifest.generation, vec![generic, ex], vec![], "edit", "generic contactor", &actor())
-        .unwrap();
+    lib::commit_products(&dir, &l, vec![generic, ex], vec![], "edit", "generic contactor", &actor()).unwrap();
     let pdir = root.join("conveyor");
     let mut p = ecad_model::conveyor::conveyor().unwrap();
     let l = library::open(&dir).unwrap();
@@ -500,7 +515,9 @@ fn m9_generic_to_commercial_selection_keeps_the_device_and_reconciles_terminals(
     let call = OpCall { op: "verify_product".into(), args: json!({ "product": "EX-CT-9", "fields": "all" }) };
     let rev = ecad_project::state::committed(&pdir).unwrap();
     assert!(change::prepare_with(&ctx, &p, rev, assistant(), "", "", vec![call]).unwrap_err().contains("assistant"));
-    for product in ["EX-CT-9", "EX-AUX-11", &format!("id:{}", generic.0)] {
+    // So does the legacy data of the conveyor's safety devices, which carries no provenance:
+    // no provenance is never verification (F07).
+    for product in ["EX-CT-9", "EX-AUX-11", &format!("id:{}", generic.0), "EX-ES-2NC", "EX-SR-2CH"] {
         op(
             &ctx,
             &mut p,
@@ -558,7 +575,7 @@ fn m9_library_to_project_refresh_is_three_way_from_the_pinned_revision() {
     let l = library::open(&ldir).unwrap();
     let mut lp = l.catalogue.products[&id].clone();
     lp.width = Some(25.0);
-    lib::commit_products(&ldir, l.manifest.generation, vec![lp], vec![], "edit", "width", &actor()).unwrap();
+    lib::commit_products(&ldir, &l, vec![lp], vec![], "edit", "width", &actor()).unwrap();
     let ctx = Context::load(&pdir, &p, &actor());
     let preview = query(&ctx, &p, "preview_refresh", json!({ "product": "EX-PB-1" }));
     assert_eq!(preview["conflicts"][0]["field"], json!("width"));
@@ -695,12 +712,24 @@ fn m9_product_changes_carry_safety_impact_and_assistants_cant_weaken_it() {
     assert!(impact.safety(), "{impact:?}");
     // A person marks the pushbutton product a safety component: its users become
     // safety-related. An assistant can't take that back.
+    // A classification change of a product in use is a revision a person reviews (F03): the
+    // ordinary edit refuses it.
     let mut q = p.clone();
-    op(&ctx, &mut q, "edit_product", json!({ "product": "EX-PB-RED", "field": "safety", "value": "yes" }));
+    let e = registry::lower_with(
+        &ctx,
+        &q,
+        "edit_product",
+        &json!({ "product": "EX-PB-RED", "field": "safety", "value": "yes" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("revise_product"), "{e}");
+    op(&ctx, &mut q, "revise_product", json!({ "product": "EX-PB-RED", "field": "safety", "value": "yes" }));
     let s2 = q.device_by_tag("-S2").unwrap().id;
     assert!(q.is_safety_related(s2));
-    let call =
-        OpCall { op: "edit_product".into(), args: json!({ "product": "EX-PB-RED", "field": "safety", "value": "no" }) };
+    let call = OpCall {
+        op: "revise_product".into(),
+        args: json!({ "product": "EX-PB-RED", "field": "safety", "value": "no" }),
+    };
     let rev = ecad_project::state::committed(&pdir).unwrap();
     let err = change::prepare_with(&ctx, &q, rev.clone(), assistant(), "", "", vec![call.clone()]).unwrap_err();
     assert!(err.contains("weaken"), "{err}");
@@ -722,7 +751,7 @@ fn m9_product_changes_carry_safety_impact_and_assistants_cant_weaken_it() {
             "",
             "",
             vec![OpCall {
-                op: "edit_product".into(),
+                op: "revise_product".into(),
                 args: json!({ "product": "EX-PB-RED", "field": "safety", "value": "no" })
             }]
         )
@@ -773,7 +802,7 @@ fn m9_the_desktop_session_previews_confirms_and_agrees_with_the_registry() {
     let f = s.frame(None, [0, 0, 0]);
     assert!(f.product_change.is_some(), "{}", f.status);
     assert_eq!(f.parts.len(), before);
-    s.handle(UiEvent::ConfirmProductChange);
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
     assert_eq!(s.frame(None, [0, 0, 0]).parts.len(), before + 1);
     // A replacement shows its terminal mapping first.
     s.handle(UiEvent::Product {
@@ -802,4 +831,664 @@ fn m9_the_desktop_session_previews_confirms_and_agrees_with_the_registry() {
     let saved = ecad_project::load(&pdir).unwrap();
     assert_eq!(saved.unresolved_selections().len(), f.library.unresolved);
     assert!(saved.parts.values().any(|x| x.number == "EX-PB-1" && x.pin.is_some()));
+}
+
+// ---- M9 independent review corrections (F01–F09): one regression set per finding ----
+
+/// -K2 selected as Example's EX-CT-9 with the auxiliary block, its terminals reconciled.
+fn k2_selected(ctx: &Context, p: &mut Project) -> String {
+    let generic = ctx.libraries[0].catalogue.products.values().find(|x| x.kind == ProductKind::Generic).unwrap().id;
+    op(ctx, p, "take_product", json!({ "product": format!("id:{}", generic.0) }));
+    op(
+        ctx,
+        p,
+        "replace_product",
+        json!({ "device": "-K2", "product": format!("id:{}", generic.0), "accept_incompatible": "yes" }),
+    );
+    let ex = format!("id:{}", by_number(&ctx.libraries[0], "Example", "EX-CT-9").id.0);
+    op(ctx, p, "replace_product", json!({ "device": "-K2", "product": ex, "library": "1" }));
+    op(ctx, p, "take_product", json!({ "product": "EX-AUX-11" }));
+    op(ctx, p, "add_device_product", json!({ "device": "-K2", "product": "EX-AUX-11" }));
+    for t in ["13", "14", "21", "22"] {
+        op(ctx, p, "reconcile_terminal", json!({ "device": "-K2", "terminal": t, "action": "accept" }));
+    }
+    assert!(p.unreconciled_terminals().is_empty());
+    ex
+}
+
+fn rules(r: &ecad_rules::release::Release) -> Vec<&str> {
+    r.blocking.iter().map(|b| b.rule).collect()
+}
+
+#[test]
+fn f01_references_collect_every_reading_and_refuse_ambiguity_everywhere() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, ldir, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    // Two makers' EX-CT-9: the bare number is refused; the maker-qualified label, the id and
+    // the library-qualified reference each name one.
+    assert!(ctx.find(None, "EX-CT-9").unwrap_err().contains("names 2 products"));
+    let ex = by_number(&ctx.libraries[0], "Example", "EX-CT-9").id;
+    let other = by_number(&ctx.libraries[0], "Other", "EX-CT-9").id;
+    assert_eq!(ctx.find(None, "Example EX-CT-9").unwrap().1, ex);
+    assert_eq!(ctx.find(None, "Other EX-CT-9").unwrap().1, other);
+    assert_eq!(ctx.find(None, &format!("id:{}", ex.0)).unwrap().1, ex);
+    assert_eq!(ctx.find(None, "lib:Company library/Example EX-CT-9").unwrap().1, ex);
+    assert_eq!(ctx.find(None, "lib:1/Other EX-CT-9").unwrap().1, other);
+    // A less preferred library with a single EX-CT-9 is never used for the ambiguous one.
+    let second = root.path().join("second");
+    let s = library::create(&second, "Second", "test").unwrap();
+    let only = ecad_model::Part {
+        manufacturer: "Third".into(),
+        ..ecad_model::Part::fresh(ProductKind::Commercial, "EX-CT-9")
+    };
+    lib::commit_products(&second, &s, vec![only], vec![], "edit", "one", &actor()).unwrap();
+    let s = library::open(&second).unwrap();
+    p.apply(Command::SetLibraries(vec![
+        p.libraries[0].clone(),
+        ecad_model::product::LibraryRef { id: s.id(), name: "Second".into(), path: "../second".into() },
+    ]))
+    .unwrap();
+    let ctx = Context::load(&pdir, &p, &actor());
+    assert!(ctx.find(None, "EX-CT-9").unwrap_err().contains("names 2 products"), "stops at the preferred library");
+    assert!(ctx.find(Some("2"), "EX-CT-9").is_ok());
+    // Two listed libraries sharing a name: the name is refused, position and id work.
+    let mut same = p.clone();
+    same.apply(Command::SetLibraries(vec![
+        p.libraries[0].clone(),
+        ecad_model::product::LibraryRef { id: s.id(), name: "Company library".into(), path: "../second".into() },
+    ]))
+    .unwrap();
+    let ctx2 = Context::with(vec![ctx.libraries[0].clone(), library::open(&second).unwrap()], &actor());
+    let _ = same;
+    let mut renamed = ctx2.libraries[1].clone();
+    renamed.manifest.name = "Company library".into();
+    let ctx2 = Context::with(vec![ctx2.libraries[0].clone(), renamed], &actor());
+    assert!(ctx2.library(Some("Company library")).unwrap_err().contains("names 2"));
+    assert!(ctx2.library(Some("2")).is_ok());
+    // A listed library that can't be opened: an unqualified reference is refused (the
+    // preferred source may be the one missing); a qualified one works.
+    let mut broken = p.clone();
+    broken
+        .apply(Command::SetLibraries(vec![
+            ecad_model::product::LibraryRef {
+                id: ecad_model::product::LibraryId(ecad_model::ProductId::new().0),
+                name: "Gone".into(),
+                path: "../gone".into(),
+            },
+            p.libraries[0].clone(),
+        ]))
+        .unwrap();
+    let ctx3 = Context::load(&pdir, &broken, &actor());
+    assert!(ctx3.find(None, "EX-PB-1").unwrap_err().contains("could not be opened"));
+    assert!(ctx3.find(Some("Company library"), "EX-PB-1").is_ok());
+    // In the project: a number one product has and a code another has; an `id:` selector that
+    // is also some product's literal number. Both refused, in every operation.
+    let ctx = Context::load(&pdir, &p, &actor());
+    op(&ctx, &mut p, "create_product", json!({ "kind": "commercial", "number": "X-1", "manufacturer": "A" }));
+    op(&ctx, &mut p, "create_product", json!({ "kind": "custom", "code": "X-1", "description": "ours" }));
+    for name in ["product_details", "preview_refresh"] {
+        assert!(registry::query_with(&ctx, &p, name, &json!({ "product": "X-1" })).unwrap_err().contains("names 2"));
+    }
+    let e = registry::lower_with(
+        &ctx,
+        &p,
+        "edit_product",
+        &json!({ "product": "X-1", "field": "description", "value": "x" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("names 2"), "{e}");
+    let e =
+        registry::lower_with(&ctx, &p, "replace_product", &json!({ "device": "-K2", "product": "X-1" })).unwrap_err();
+    assert!(e.contains("names 2"), "an ambiguous project reference is never looked up in a library: {e}");
+    let a = registry::products::find_product(&p, "A X-1").unwrap();
+    op(
+        &ctx,
+        &mut p,
+        "create_product",
+        json!({ "kind": "commercial", "number": format!("id:{}", a.0), "manufacturer": "B" }),
+    );
+    assert!(registry::products::find_product(&p, &format!("id:{}", a.0)).unwrap_err().contains("names 2"));
+    // Taking by an ambiguous reference through MCP and the CLI goes through the same resolver.
+    let _ = ldir;
+}
+
+#[test]
+fn f02_compatibility_needs_the_data_and_an_accepted_draft_never_releases() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    let generic = ctx.libraries[0].catalogue.products.values().find(|x| x.kind == ProductKind::Generic).unwrap().id;
+    op(&ctx, &mut p, "take_product", json!({ "product": format!("id:{}", generic.0) }));
+    op(
+        &ctx,
+        &mut p,
+        "replace_product",
+        json!({ "device": "-K2", "product": format!("id:{}", generic.0), "accept_incompatible": "yes" }),
+    );
+    // A product without the ratings the definition requires: not compatible (a missing value
+    // never implies compatibility).
+    op(
+        &ctx,
+        &mut p,
+        "create_product",
+        json!({ "kind": "commercial", "number": "N-1", "manufacturer": "Example", "functions": "coil:A1-A2 main:1-2-3-4-5-6 no:13-14 nc:21-22", "realises": format!("id:{}", generic.0) }),
+    );
+    let e =
+        registry::lower_with(&ctx, &p, "replace_product", &json!({ "device": "-K2", "product": "N-1" })).unwrap_err();
+    assert!(e.contains("not compatible") && e.contains("rated_current"), "{e}");
+    // Unparsed is as bad as missing.
+    let preview = query(&ctx, &p, "preview_replacement", json!({ "device": "-K2", "product": "N-1" }));
+    assert_eq!(preview["compatible"], json!(false), "{preview}");
+    // A person's mapping must name real, unique terminals of the same role.
+    for bad in ["13=99", "13=A1", "13=14 14=14"] {
+        assert!(
+            registry::query_with(
+                &ctx,
+                &p,
+                "preview_replacement",
+                &json!({ "device": "-K2", "product": "N-1", "mapping": bad })
+            )
+            .is_err(),
+            "{bad}"
+        );
+    }
+    // Accepted as a draft: recorded with its findings, never releasable, after save and reopen.
+    op(&ctx, &mut p, "replace_product", json!({ "device": "-K2", "product": "N-1", "accept_incompatible": "yes" }));
+    let k2 = p.device_by_tag("-K2").unwrap().id;
+    assert!(!p.selection_issues(k2).is_empty());
+    assert!(rules(&ecad_rules::release::validate(&p)).contains(&"incompatible-selection"));
+    assert!(ecad_rules::check(&p).iter().any(|c| c.rule == "incompatible-selection"));
+    ecad_project::save(&p, &pdir).unwrap();
+    let mut p = ecad_project::load(&pdir).unwrap();
+    assert!(rules(&ecad_rules::release::validate(&p)).contains(&"incompatible-selection"), "after reopening");
+    // Evaluated again after an edit: with the ratings, the selection is compatible.
+    let ctx = Context::load(&pdir, &p, &actor());
+    op(&ctx, &mut p, "edit_product", json!({ "product": "N-1", "field": "spec:rated_current", "value": "9 A" }));
+    assert!(!p.selection_issues(k2).is_empty(), "coil voltage still missing");
+    op(&ctx, &mut p, "edit_product", json!({ "product": "N-1", "field": "spec:coil_voltage", "value": "24 V" }));
+    assert!(p.selection_issues(k2).is_empty(), "{:?}", p.selection_issues(k2));
+    assert!(!rules(&ecad_rules::release::validate(&p)).contains(&"incompatible-selection"));
+    // A lower rating edited later: incompatible again (the edit is a revision a person
+    // reviews, since it makes the selection incompatible).
+    let e = registry::lower_with(
+        &ctx,
+        &p,
+        "edit_product",
+        &json!({ "product": "N-1", "field": "spec:rated_current", "value": "6 A" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("revise_product"), "{e}");
+    op(&ctx, &mut p, "revise_product", json!({ "product": "N-1", "field": "spec:rated_current", "value": "6 A" }));
+    assert!(rules(&ecad_rules::release::validate(&p)).contains(&"incompatible-selection"));
+}
+
+#[test]
+fn f02_reconciliation_needs_a_real_target_and_wired_terminals_stay_flagged() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    let generic = ctx.libraries[0].catalogue.products.values().find(|x| x.kind == ProductKind::Generic).unwrap().id;
+    op(&ctx, &mut p, "take_product", json!({ "product": format!("id:{}", generic.0) }));
+    op(
+        &ctx,
+        &mut p,
+        "replace_product",
+        json!({ "device": "-K2", "product": format!("id:{}", generic.0), "accept_incompatible": "yes" }),
+    );
+    let ex = format!("id:{}", by_number(&ctx.libraries[0], "Example", "EX-CT-9").id.0);
+    op(&ctx, &mut p, "replace_product", json!({ "device": "-K2", "product": ex, "library": "1" }));
+    assert_eq!(p.unreconciled_terminals().len(), 4);
+    let try_op = |p: &Project, args: Value| registry::lower_with(&ctx, p, "reconcile_terminal", &args);
+    assert!(
+        try_op(&p, json!({ "device": "-K2", "terminal": "13", "action": "accept" }))
+            .unwrap_err()
+            .contains("wired or drawn")
+    );
+    assert!(
+        try_op(&p, json!({ "device": "-K2", "terminal": "13", "action": "map", "to": "99" }))
+            .unwrap_err()
+            .contains("no terminal 99")
+    );
+    assert!(
+        try_op(&p, json!({ "device": "-K2", "terminal": "13", "action": "map", "to": "A1" }))
+            .unwrap_err()
+            .contains("already another terminal")
+    );
+    assert_eq!(p.unreconciled_terminals().len(), 4, "nothing settled by refusals");
+    assert!(rules(&ecad_rules::release::validate(&p)).contains(&"unreconciled-terminal"));
+}
+
+#[test]
+fn f03_consequential_product_changes_are_reviewed_on_every_path() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    let ex = k2_selected(&ctx, &mut p);
+    // The same product id, its terminal pattern edited: refused as an ordinary edit.
+    let e = registry::lower_with(
+        &ctx,
+        &p,
+        "edit_product",
+        &json!({ "product": ex, "field": "functions", "value": "coil:A1-A2" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("no longer have it") && e.contains("revise_product"), "{e}");
+    // Revised by a person: the wired main poles stay, flagged, and release is blocked.
+    let mut q = p.clone();
+    op(&ctx, &mut q, "revise_product", json!({ "product": ex, "field": "functions", "value": "coil:A1-A2" }));
+    assert!(!q.unreconciled_terminals().is_empty());
+    assert!(rules(&ecad_rules::release::validate(&q)).contains(&"unreconciled-terminal"));
+    // Saved and reopened: still flagged (computed from the pattern, not a stored flag only).
+    ecad_project::save(&q, &pdir).unwrap();
+    assert_eq!(ecad_project::load(&pdir).unwrap().unreconciled_terminals(), q.unreconciled_terminals());
+    ecad_project::save(&p, &pdir).unwrap();
+    // Refresh, revision, removal and replacement are never trusted automation.
+    for name in ["refresh_product", "revise_product", "remove_device_product", "replace_product", "reconcile_terminal"]
+    {
+        assert_eq!(registry::find(name).unwrap().class.automation(), None, "{name}");
+    }
+    // A change set whose operations are ordinary but whose effect is consequential is a
+    // replacement: outside any automation scope.
+    let rev = ecad_project::state::committed(&pdir).unwrap();
+    let call =
+        OpCall { op: "add_device_product".into(), args: json!({ "device": "-K2", "product": ex, "quantity": 1 }) };
+    let cs = change::prepare_with(&ctx, &p, rev.clone(), actor(), "", "", vec![call]).unwrap();
+    assert!(!cs.scope.classes.contains(&registry::Class::Replace), "a quantity edit stays ordinary");
+    let kept = p.device(p.device_by_tag("-K2").unwrap().id).unwrap().parts.clone();
+    let removal = OpCall { op: "remove_device_product".into(), args: json!({ "device": "-K2", "product": ex }) };
+    let cs = change::prepare_with(&ctx, &p, rev.clone(), actor(), "", "", vec![removal]).unwrap();
+    assert!(cs.scope.classes.contains(&registry::Class::Replace));
+    // Automation refuses the consequential effect whichever operation brings it.
+    allow_automation(&pdir);
+    let e = change::automate(
+        &pdir,
+        "assign_device_parts",
+        &json!({ "id": p.device_by_tag("-K2").unwrap().id.0, "parts": kept }),
+        true,
+        Actor::cli(&[]),
+    );
+    assert!(e.is_err());
+    let e = change::automate(
+        &pdir,
+        "remove_device_product",
+        &json!({ "device": "-K2", "product": ex }),
+        true,
+        Actor::cli(&[]),
+    )
+    .unwrap_err();
+    assert!(e.contains("outside any automation scope"), "{e}");
+}
+
+/// A person allows edit and import automation in the app and saves.
+fn allow_automation(dir: &Path) {
+    use ecad_editor::session::{Session, UiEvent};
+    let mut s = Session::open(dir).unwrap();
+    s.handle(UiEvent::SetAutomation {
+        classes: vec![ecad_model::policy::AutomationClass::Edit, ecad_model::policy::AutomationClass::Import],
+    });
+    s.handle(UiEvent::Save);
+}
+
+#[test]
+fn f03_the_app_s_old_part_controls_preview_consequential_changes_with_their_safety_impact() {
+    use ecad_editor::session::{Session, UiEvent};
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    let ex = k2_selected(&ctx, &mut p);
+    ecad_project::save(&p, &pdir).unwrap();
+    let mut s = Session::open(&pdir).unwrap();
+    let id = registry::products::find_product(&p, &ex).unwrap();
+    // The old part editor sends the whole part: the pattern loses the main poles.
+    let mut part = p.parts[&id].clone();
+    part.functions.retain(|f| f.kind == ecad_model::product::FunctionKind::Coil);
+    s.handle(UiEvent::UpdatePart { part: part.clone() });
+    let f = s.frame(None, [0, 0, 0]);
+    let change = f.product_change.clone().expect("previewed, not applied");
+    assert!(change.issues.iter().any(|i| i.contains("no longer have it")), "{change:?}");
+    assert_eq!(f.parts.iter().find(|x| x.id == id).unwrap().functions, p.parts[&id].functions, "nothing changed yet");
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: !change.safety.is_empty() });
+    let f = s.frame(None, [0, 0, 0]);
+    assert_eq!(f.parts.iter().find(|x| x.id == id).unwrap().functions, part.functions);
+    // Undone in one step.
+    s.handle(UiEvent::Key { key: ecad_editor::session::KeyName::Undo });
+    assert_eq!(s.frame(None, [0, 0, 0]).parts.iter().find(|x| x.id == id).unwrap().functions, p.parts[&id].functions);
+    // An ordinary data edit of a non-safety product applies at once.
+    s.handle(UiEvent::Product {
+        op: "create_product".into(),
+        args: json!({ "kind": "commercial", "number": "SPARE-1", "manufacturer": "Example" }),
+    });
+    let mut spare = s.frame(None, [0, 0, 0]).parts.iter().find(|x| x.number == "SPARE-1").unwrap().clone();
+    spare.description = "spare relay".into();
+    s.handle(UiEvent::UpdatePart { part: spare.clone() });
+    let f = s.frame(None, [0, 0, 0]);
+    assert!(f.product_change.is_none(), "{}", f.status);
+    assert_eq!(f.parts.iter().find(|x| x.id == spare.id).unwrap().description, "spare relay");
+    // The safety relay's product, edited through the old control: shown with its safety
+    // impact, and applied only with the safety impact confirmed.
+    let mut sr = p.part_by_number("EX-SR-2CH").unwrap().clone();
+    sr.description = "Safety relay, revised".into();
+    s.handle(UiEvent::UpdatePart { part: sr.clone() });
+    let change = s.frame(None, [0, 0, 0]).product_change.clone().expect("safety previewed");
+    assert!(change.safety.iter().any(|x| x.contains("-K3")), "{change:?}");
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    assert!(s.frame(None, [0, 0, 0]).product_change.is_some(), "refused without the safety confirmation");
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: true });
+    let f = s.frame(None, [0, 0, 0]);
+    assert!(f.product_change.is_none());
+    assert_eq!(f.parts.iter().find(|x| x.id == sr.id).unwrap().description, "Safety relay, revised");
+}
+
+#[test]
+fn f06_a_direct_import_applies_exactly_what_was_previewed_and_is_reported() {
+    use ecad_editor::session::{Session, UiEvent};
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, _, p) = conveyor_with_library(root.path());
+    let sr = p.part_by_number("EX-SR-2CH").unwrap().id;
+    let list = root.path().join("list.csv");
+    std::fs::write(
+        &list,
+        "Order number;Manufacturer;Description\nEX-SR-2CH;Example;Safety relay, rev B\nEX-NEW-1;Example;New thing\n",
+    )
+    .unwrap();
+    let mut s = Session::open(&pdir).unwrap();
+    s.handle(UiEvent::ImportParts { path: list.clone() });
+    let change = s.frame(None, [0, 0, 0]).product_change.clone().expect("previewed");
+    assert!(!change.ready, "a difference from an existing product is a conflict to decide");
+    let key = format!("{}/description", sr.0);
+    // The project changes under the preview: the decision is refused, the import reported.
+    s.handle(UiEvent::SetAutomation { classes: vec![ecad_model::policy::AutomationClass::Edit] });
+    s.handle(UiEvent::DecideImport { key: key.clone(), take_incoming: true });
+    assert!(s.frame(None, [0, 0, 0]).status.contains("changed since"), "{}", s.frame(None, [0, 0, 0]).status);
+    // Again, decided: the safety product's change carries its safety impact and needs it
+    // confirmed.
+    s.handle(UiEvent::ImportParts { path: list.clone() });
+    s.handle(UiEvent::DecideImport { key: key.clone(), take_incoming: true });
+    let change = s.frame(None, [0, 0, 0]).product_change.clone().expect("previewed");
+    assert!(change.ready);
+    assert!(change.safety.iter().any(|x| x.contains("-K3")), "{change:?}");
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    assert!(s.frame(None, [0, 0, 0]).product_change.is_some());
+    // The file changes on disk after the preview: what applies is what was previewed.
+    std::fs::write(&list, "Order number;Manufacturer;Description\nEX-SR-2CH;Example;Something else\n").unwrap();
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: true });
+    let f = s.frame(None, [0, 0, 0]);
+    assert_eq!(f.parts.iter().find(|x| x.id == sr).unwrap().description, "Safety relay, rev B");
+    assert!(f.parts.iter().any(|x| x.number == "EX-NEW-1"));
+    // Unchanged and cancelled imports are reported too.
+    std::fs::write(&list, "Order number;Manufacturer;Description\nEX-SR-2CH;Example;Safety relay, rev B\n").unwrap();
+    s.handle(UiEvent::ImportParts { path: list.clone() });
+    std::fs::write(&list, "Order number;Manufacturer;Description\nEX-OTHER;Example;x\n").unwrap();
+    s.handle(UiEvent::ImportParts { path: list.clone() });
+    s.handle(UiEvent::CancelProductChange);
+    // Saved: the engineering change and the reports in one transaction.
+    s.handle(UiEvent::Save);
+    let records = change::records(&pdir).unwrap();
+    let imports: Vec<&str> =
+        records.iter().filter(|r| r.kind == change::RecordKind::Import).map(|r| r.outcome.as_str()).collect();
+    for outcome in ["refused: stale decision", "applied", "unchanged", "cancelled"] {
+        assert!(imports.contains(&outcome), "{outcome}: {imports:?}");
+    }
+    let applied = records.iter().find(|r| r.kind == change::RecordKind::Import && r.outcome == "applied").unwrap();
+    assert!(applied.steps.iter().any(|s| s.starts_with("plan ")) && applied.impact.is_some());
+    assert!(ecad_project::state::verify(&pdir, &ecad_project::state::Quiet).unwrap().clean());
+}
+
+#[test]
+fn f07_verification_covers_every_used_product_and_no_record_brings_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, ldir, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    // A generic product in a location: an unresolved selection, release blocked.
+    let loc = p.structure.locations.keys().next().copied().unwrap();
+    let designation = p.location_designation(loc);
+    op(&ctx, &mut p, "create_product", json!({ "kind": "generic", "description": "enclosure 600 x 400" }));
+    let enclosure = find_desc(&p, "enclosure 600 x 400");
+    op(&ctx, &mut p, "add_location_product", json!({ "location": designation, "product": enclosure }));
+    assert!(p.unresolved_selections().iter().any(|u| u.designation == designation), "{:?}", p.unresolved_selections());
+    assert!(rules(&ecad_rules::release::validate(&p)).contains(&"unresolved-selection"));
+    // A catalogue record can't bring a person's verification or completion.
+    let mut claimed = ecad_model::Part::fresh(ProductKind::Custom, "");
+    claimed.code = "OURS-1".into();
+    claimed.completed = Some(ecad_model::product::Verification {
+        by: "someone".into(),
+        on: "then".into(),
+        note: String::new(),
+        value: claimed.definition_hash(),
+    });
+    claimed.verified.insert(
+        "code".into(),
+        ecad_model::product::Verification {
+            by: "someone".into(),
+            on: "then".into(),
+            note: String::new(),
+            value: claimed.field_hash("code"),
+        },
+    );
+    let e = registry::lower_with(
+        &ctx,
+        &p,
+        "add_catalogue_part",
+        &json!({ "record": serde_json::to_value(&claimed).unwrap() }),
+    )
+    .unwrap_err();
+    assert!(e.contains("completed") || e.contains("verified"), "{e}");
+    // (The record's schema has no place for them at all.)
+    op(&ctx, &mut p, "create_product", json!({ "kind": "custom", "code": "OURS-1", "id": claimed.id.0.to_string() }));
+    // Completion is bound to the definition: a later edit makes it a placeholder again.
+    op(&ctx, &mut p, "complete_product", json!({ "product": "OURS-1" }));
+    assert!(!p.parts[&claimed.id].is_placeholder());
+    op(&ctx, &mut p, "edit_product", json!({ "product": "OURS-1", "field": "description", "value": "changed" }));
+    assert!(p.parts[&claimed.id].is_placeholder());
+    // Verification of a value no longer applies after it changes.
+    op(&ctx, &mut p, "verify_product", json!({ "product": "EX-SR-2CH", "fields": "all" }));
+    assert!(p.part_by_number("EX-SR-2CH").unwrap().unverified().is_empty());
+    let before = p.unverified_required().len();
+    let mut q = p.clone();
+    op(&ctx, &mut q, "edit_product", json!({ "product": "EX-SR-2CH", "field": "width", "value": "23" }));
+    assert!(q.unverified_required().len() > before);
+    // The policy is configurable by origin, never for safety equipment.
+    let entered = |q: &Project| q.unverified_required().into_iter().filter(|(_, _, o)| *o == Origin::Entered).count();
+    let relaxed = {
+        let mut r = q.clone();
+        op(&ctx, &mut r, "set_verification_policy", json!({ "imported": "no", "suggested": "no", "entered": "no" }));
+        r
+    };
+    assert!(
+        relaxed.unverified_required().iter().any(|(prod, f, _)| prod.contains("EX-SR-2CH") && f == "width"),
+        "safety can't be disabled"
+    );
+    let strict = {
+        let mut r = q.clone();
+        op(&ctx, &mut r, "set_verification_policy", json!({ "entered": "yes" }));
+        r
+    };
+    assert!(entered(&strict) > entered(&q));
+    assert!(registry::find("set_verification_policy").unwrap().class == registry::Class::Verify);
+    // A package's verification records are not taken: the receiving library's data is
+    // unverified until a person there verifies it.
+    let l = library::open(&ldir).unwrap();
+    let mut v = l.catalogue.products.values().find(|x| x.number == "EX-PB-1").unwrap().clone();
+    registry::products::verify_fields(&mut v, "all", "", "person", "now").unwrap();
+    let l = lib::commit_products(&ldir, &l, vec![v.clone()], vec![], "verify", "pb", &actor()).unwrap();
+    let pkg = lib::export_package(&l, &[format!("id:{}", v.id.0)]).unwrap();
+    let site_dir = root.path().join("site");
+    let site = library::create(&site_dir, "Site", "test").unwrap();
+    let (plan, _) = lib::prepare_package(&site, "p.zip", &pkg, &Decisions::default(), &actor()).unwrap();
+    assert!(plan.entries.iter().all(|e| e.result.verified.is_empty() && e.result.completed.is_none()));
+    // One policy: the registry's release check is the rules' release validation.
+    let q = registry::query(&p, "release_check", &json!({})).unwrap();
+    assert_eq!(q["releasable"], json!(ecad_rules::release::validate(&p).releasable()));
+}
+
+fn find_desc(p: &Project, description: &str) -> String {
+    format!("id:{}", p.parts.values().find(|x| x.description == description).unwrap().id.0)
+}
+
+#[test]
+fn f08_the_content_hash_is_the_referenced_closure_through_refresh_reopen_and_undo() {
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, ldir, mut p) = conveyor_with_library(root.path());
+    let ctx = Context::load(&pdir, &p, &actor());
+    op(&ctx, &mut p, "take_product", json!({ "product": "EX-PB-1" }));
+    let id = registry::products::find_product(&p, "EX-PB-1").unwrap();
+    let first = p.parts[&id].pin.clone().unwrap().revision;
+    ecad_project::save(&p, &pdir).unwrap();
+    assert_eq!(ecad_project::load(&pdir).unwrap().content_hash().unwrap(), p.content_hash().unwrap());
+    // Two library revisions later, refreshed twice: the earlier revisions stay retained in
+    // memory and on disk, but the hash is that of what the products reference.
+    for width in [30.0, 31.0] {
+        let l = library::open(&ldir).unwrap();
+        let mut lp = l.catalogue.products[&id].clone();
+        lp.width = Some(width);
+        lib::commit_products(&ldir, &l, vec![lp], vec![], "edit", "width", &actor()).unwrap();
+        let ctx = Context::load(&pdir, &p, &actor());
+        let before = p.clone();
+        op(&ctx, &mut p, "refresh_product", json!({ "product": "EX-PB-1" }));
+        assert!(p.objects.contains_key(&first), "history retained");
+        ecad_project::save(&p, &pdir).unwrap();
+        let q = ecad_project::load(&pdir).unwrap();
+        assert_eq!(q.content_hash().unwrap(), p.content_hash().unwrap(), "same content after reopening");
+        assert!(q.missing_objects().is_empty());
+        assert!(pdir.join("objects").join(&first).exists(), "durable history kept");
+        // Objects retained from before (what an undo returns to) aren't content.
+        let mut restored = before.clone();
+        restored.objects.extend(p.objects.clone());
+        assert_eq!(restored.content_hash().unwrap(), before.content_hash().unwrap(), "retained objects aren't content");
+    }
+    assert!(ecad_project::state::verify(&pdir, &ecad_project::state::Quiet).unwrap().clean());
+    // The pinned revision damaged on disk: reported on reopening, and an exact apply refuses.
+    let pinned = p.parts[&id].pin.clone().unwrap().revision;
+    std::fs::write(pdir.join("objects").join(&pinned), b"tampered").unwrap();
+    let q = ecad_project::load(&pdir).unwrap();
+    assert!(!q.missing_objects().is_empty());
+    assert!(
+        rules(&ecad_rules::release::validate(&q)).contains(&"missing-object"),
+        "{:?}",
+        ecad_rules::release::validate(&q)
+    );
+    allow_automation(&pdir);
+    let e = change::automate(
+        &pdir,
+        "create_product",
+        &json!({ "kind": "generic", "description": "x" }),
+        true,
+        Actor::cli(&[]),
+    );
+    assert!(e.is_err(), "{e:?}");
+}
+
+#[test]
+fn f09_libraries_are_authored_in_the_app_and_layout_items_migrate_to_product_ids() {
+    use ecad_editor::session::{Session, UiEvent};
+    let root = tempfile::tempdir().unwrap();
+    let (pdir, ldir, _) = conveyor_with_library(root.path());
+    let mut s = Session::open(&pdir).unwrap();
+    // A new library, listed for the project.
+    let newlib = root.path().join("site-lib");
+    s.handle(UiEvent::CreateLibrary { path: newlib.clone(), name: "Site library".into() });
+    assert!(
+        s.frame(None, [0, 0, 0]).library.libraries.contains(&"Site library".to_owned()),
+        "{}",
+        s.frame(None, [0, 0, 0]).status
+    );
+    // A product created in it: previewed, then one library revision.
+    s.handle(UiEvent::LibraryProduct {
+        library: "Site library".into(),
+        op: "create".into(),
+        args: json!({ "kind": "commercial", "number": "SITE-1", "manufacturer": "Example", "description": "Terminal block", "functions": "other:1-2" }),
+    });
+    assert!(s.frame(None, [0, 0, 0]).product_change.is_some());
+    assert!(library::open(&newlib).unwrap().catalogue.products.is_empty(), "nothing until confirmed");
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    let l = library::open(&newlib).unwrap();
+    assert_eq!(l.catalogue.products.len(), 1, "{}", s.frame(None, [0, 0, 0]).status);
+    // Edited and verified, each previewed and committed against the generation previewed.
+    s.handle(UiEvent::LibraryProduct {
+        library: "Site library".into(),
+        op: "edit".into(),
+        args: json!({ "product": "SITE-1", "field": "description", "value": "Terminal block 4 mm²" }),
+    });
+    // Someone else commits meanwhile: the stale preview is refused.
+    let l = library::open(&newlib).unwrap();
+    let other = ecad_model::Part::fresh(ProductKind::Commercial, "SITE-2");
+    lib::commit_products(&newlib, &l, vec![other], vec![], "edit", "meanwhile", &actor()).unwrap();
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    assert!(s.frame(None, [0, 0, 0]).status.contains("Not applied"), "{}", s.frame(None, [0, 0, 0]).status);
+    s.handle(UiEvent::LibraryProduct {
+        library: "Site library".into(),
+        op: "edit".into(),
+        args: json!({ "product": "SITE-1", "field": "description", "value": "Terminal block 4 mm²" }),
+    });
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    s.handle(UiEvent::LibraryProduct {
+        library: "Site library".into(),
+        op: "verify".into(),
+        args: json!({ "product": "SITE-1", "fields": "all" }),
+    });
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    let l = library::open(&newlib).unwrap();
+    let site1 = l.catalogue.products.values().find(|x| x.number == "SITE-1").unwrap();
+    assert_eq!(site1.description, "Terminal block 4 mm²");
+    assert!(site1.unverified().is_empty());
+    // A list imported into the company library with a conflict decided.
+    let list = root.path().join("dec.csv");
+    std::fs::write(&list, DECEMBER).unwrap();
+    s.handle(UiEvent::LibraryImport {
+        library: "Company library".into(),
+        path: list.clone(),
+        source: "Example price list".into(),
+    });
+    let change = s.frame(None, [0, 0, 0]).product_change.clone().expect("previewed");
+    for (key, ..) in change.conflicts.iter().filter(|c| c.3.is_none()) {
+        s.handle(UiEvent::DecideImport { key: key.clone(), take_incoming: true });
+    }
+    let generation = library::open(&ldir).unwrap().manifest.generation;
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    assert_eq!(
+        library::open(&ldir).unwrap().manifest.generation,
+        generation + 1,
+        "{}",
+        s.frame(None, [0, 0, 0]).status
+    );
+    // Layout rails by number migrate to product ids, explicitly, quantities and geometry kept.
+    s.handle(UiEvent::Product { op: "take_product".into(), args: json!({ "product": "EX-RAIL-35" }) });
+    s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
+    s.handle(UiEvent::Save);
+    let mut p = ecad_project::load(&pdir).unwrap();
+    let rails: Vec<ecad_model::panel::PanelItem> =
+        p.panel_items.values().filter(|i| matches!(i.kind, ecad_model::PanelItemKind::Rail)).cloned().collect();
+    for r in &rails {
+        p.apply(Command::UpdatePanelItem(ecad_model::panel::PanelItem { part: "EX-RAIL-35".into(), ..r.clone() }))
+            .unwrap();
+    }
+    let ctx = Context::load(&pdir, &p, &actor());
+    let cut_before = ecad_reports::panel_cut_list(&p);
+    // Two makers' EX-RAIL-35: refused, nothing guessed.
+    let mut amb = p.clone();
+    op(
+        &ctx,
+        &mut amb,
+        "create_product",
+        json!({ "kind": "commercial", "number": "EX-RAIL-35", "manufacturer": "Other" }),
+    );
+    assert!(
+        registry::lower_with(&ctx, &amb, "link_panel_products", &json!({})).unwrap_err().contains("several makers")
+    );
+    let r = op(&ctx, &mut p, "link_panel_products", json!({}));
+    assert_eq!(r["linked"].as_array().unwrap().len(), rails.len(), "{r}");
+    let rail = registry::products::find_product(&p, "EX-RAIL-35").unwrap();
+    for r in &rails {
+        let now = &p.panel_items[&r.id];
+        assert_eq!(
+            (now.product, now.at, now.length, now.vertical, now.part.as_str()),
+            (Some(rail), r.at, r.length, r.vertical, "EX-RAIL-35")
+        );
+    }
+    assert_eq!(ecad_reports::panel_cut_list(&p), cut_before, "the cut list orders the same rails");
+    let bom = ecad_reports::bom(&p);
+    assert!(bom.iter().any(|b| b.number == "EX-RAIL-35" && b.quantity == rails.len() as u32), "{bom:?}");
+    // The product is in use now: it can't be removed while a layout item names it.
+    assert!(p.clone().apply(Command::RemovePart(rail)).is_err());
 }

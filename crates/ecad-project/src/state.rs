@@ -461,17 +461,7 @@ pub fn load_committed(dir: &Path) -> Result<ecad_model::Project> {
     let mut project = crate::load(tmp.path())?;
     // Durable objects (M9) aren't in the last-commit cache: they are immutable, so the
     // folder's own are the committed ones.
-    let mut objects = BTreeMap::new();
-    for name in project.referenced_objects() {
-        if let Ok(Some(bytes)) = crate::objects::read(dir, &name) {
-            objects.insert(name, ecad_model::product::Object::new(bytes));
-        }
-    }
-    if !objects.is_empty() {
-        project
-            .apply(ecad_model::Command::AddObjects(objects))
-            .map_err(|source| ProjectError::Model { path: dir.join(crate::objects::DIR), source })?;
-    }
+    crate::load_closure(dir, &mut project)?;
     Ok(project)
 }
 
@@ -869,7 +859,7 @@ pub fn accept_locked(
     rewrite: Vec<(String, Vec<u8>)>,
 ) -> Result<(ecad_model::Project, Revision)> {
     let project = crate::load(dir)?;
-    let files = crate::render(&project)?;
+    let files = crate::render(&project, crate::written_format(&project, dir))?;
     // A changed workflow file is never adopted as it is: the manifest keeps what it committed.
     let v = verify(dir, &Quiet)?;
     if !v.unsafe_paths.is_empty() {

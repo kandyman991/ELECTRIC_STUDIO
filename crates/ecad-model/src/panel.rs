@@ -47,9 +47,12 @@ pub struct PanelItem {
     /// Runs up the plate instead of across (a device is turned a quarter).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vertical: bool,
-    /// The catalogue part of a rail or duct, for the cut list.
+    /// The catalogue part of a rail or duct, for the cut list, by number as people read it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub part: String,
+    /// The same product by id (M9): set by an explicit, previewed migration, never guessed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<crate::ProductId>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -248,6 +251,7 @@ mod tests {
             length,
             vertical: false,
             part: String::new(),
+            product: None,
         };
         // Items need the page's plate first.
         assert!(matches!(

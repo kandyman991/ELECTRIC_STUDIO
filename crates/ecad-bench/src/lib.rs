@@ -508,7 +508,9 @@ pub fn catalogue(size: Size) -> Result<serde_json::Value> {
     let (unparsed, suggested) = (plan.unparsed.len(), plan.warnings.iter().filter(|w| w.contains("suggested")).count());
     let admitted = ecad_model::catalogue::admit(&lib.catalogue, &plan)?;
     let change = ecad_project::library::Change {
+        library: plan.library,
         base_generation: plan.base_generation,
+        base_digest: plan.base_digest.clone(),
         by: "bench".into(),
         kind: "import".into(),
         summary: plan.summary(),

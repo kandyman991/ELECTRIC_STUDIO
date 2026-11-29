@@ -108,8 +108,19 @@ fn checks_find_nothing() {
     let errors = checks.iter().filter(|c| c.severity == Severity::Error).count();
     assert_eq!(errors, 0, "{checks:#?}");
     // Warnings are allowed by the acceptance criteria; the conveyor is drawn to have none, so a
-    // new one is a regression in the drawing or in a rule.
-    assert!(checks.is_empty(), "{checks:#?}");
+    // new one is a regression in the drawing or in a rule. The one exception, on purpose (M9,
+    // F07): the product data of its safety devices was never verified by a person, and missing
+    // provenance is never verification, so it is listed until someone verifies it.
+    let messages: Vec<&str> = checks.iter().map(|c| c.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "-S0: Example EX-ES-2NC has unverified description, manufacturer, number",
+            "-K3: Example EX-SR-2CH has unverified depth, description, height, manufacturer, number, width",
+        ],
+        "{checks:#?}"
+    );
+    assert!(checks.iter().all(|c| c.rule == "unverified-data"));
 }
 
 #[test]

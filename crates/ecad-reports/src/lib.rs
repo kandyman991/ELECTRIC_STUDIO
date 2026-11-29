@@ -250,6 +250,31 @@ pub fn bom(project: &Project) -> Vec<BomRow> {
             row.devices.push(project.location_designation(*id));
         }
     }
+    // Rails and ducts linked to a product (M9): one piece each, cut to length (the cut list),
+    // under the layout page.
+    for page in project.pages_in_order() {
+        for item in project.panel_items_on(page.id) {
+            let Some(product) = item.product.filter(|_| !matches!(item.kind, ecad_model::PanelItemKind::Device { .. }))
+            else {
+                continue;
+            };
+            let part = project.parts.get(&product);
+            let (number, maker) = part.map(|p| (bom_number(p), p.manufacturer.to_lowercase())).unwrap_or_default();
+            let row = rows.entry((number.clone(), maker, product)).or_insert_with(|| BomRow {
+                number,
+                manufacturer: part.map(|p| p.manufacturer.clone()).unwrap_or_default(),
+                description: part.map(|p| p.description.clone()).unwrap_or_default(),
+                quantity: 0,
+                devices: Vec::new(),
+                code: part.map(|p| p.code.clone()).unwrap_or_default(),
+                pages: Vec::new(),
+            });
+            row.quantity += 1;
+            if !row.pages.contains(&page.name) {
+                row.pages.push(page.name.clone());
+            }
+        }
+    }
     let order: Vec<String> = project.pages_in_order().iter().map(|p| p.name.clone()).collect();
     rows.into_values()
         .map(|mut r| {
@@ -672,7 +697,12 @@ pub fn panel_cut_list(project: &Project) -> Vec<CutRow> {
                 ecad_model::PanelItemKind::Duct { width, depth } => format!("duct {width} x {depth}"),
                 ecad_model::PanelItemKind::Device { .. } => continue,
             };
-            out.push(CutRow { page: page.name.clone(), item: what, part: item.part.clone(), length: item.length });
+            // Linked to a product (M9): ordered by it; otherwise the number as entered.
+            let part = match item.product.and_then(|id| project.parts.get(&id)) {
+                Some(p) => bom_number(p),
+                None => item.part.clone(),
+            };
+            out.push(CutRow { page: page.name.clone(), item: what, part, length: item.length });
         }
     }
     out
@@ -976,6 +1006,7 @@ mod tests {
                 length: 0.0,
                 vertical: false,
                 part: String::new(),
+                product: None,
             };
             p.apply(Command::AddPanelItem(item)).unwrap();
         }

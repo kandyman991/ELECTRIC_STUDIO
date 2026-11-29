@@ -225,7 +225,7 @@ pub fn run(args: &[String], all: &[String]) -> Result<ExitCode, String> {
         }
         ["show", dir, product] => {
             let l = open(dir)?;
-            let id = l.find(product)?;
+            let id = l.find(product).map_err(|e| e.to_string())?;
             let (part, revision) = l.product(id)?;
             let fields: Vec<serde_json::Value> = part
                 .fields()
@@ -350,6 +350,21 @@ pub fn run(args: &[String], all: &[String]) -> Result<ExitCode, String> {
                         .ok_or_else(|| format!("asset `{}` is missing", a.name))
                 })
                 .collect::<Result<_, _>>()?;
+            // The reviewed addition (F05): this library as it is (id, generation, manifest
+            // digest), this product's exact bytes and its assets' contents.
+            let rev = ecad_model::product::revision_bytes(&part)?;
+            let mut bound = format!(
+                "{}\n{}\n{}\n{}\n",
+                l.id().0,
+                l.manifest.generation,
+                l.catalogue.digest,
+                ecad_model::product::sha256_hex(&rev)
+            );
+            for a in &assets {
+                bound += &ecad_model::product::sha256_hex(a);
+                bound.push('\n');
+            }
+            let plan = format!("sha256:{}", ecad_model::product::sha256_hex(bound.as_bytes()));
             println!(
                 "adds {} (id:{}) to library {} at generation {}",
                 part.label(),
@@ -358,26 +373,25 @@ pub fn run(args: &[String], all: &[String]) -> Result<ExitCode, String> {
                 l.manifest.generation
             );
             if !o.apply {
-                eprintln!("dry run: nothing written (--apply --expect {})", l.manifest.generation);
+                eprintln!("dry run: nothing written (--apply --expect {plan})");
                 return Ok(ExitCode::SUCCESS);
             }
-            let expect: u64 = o
-                .expect
-                .as_deref()
-                .ok_or("--apply needs --expect <generation>")?
-                .parse()
-                .map_err(|_| "--expect: the generation")?;
+            let expect = o.expect.as_deref().ok_or("--apply needs --expect <plan> (from the dry run)")?;
             if actor.is_assistant() {
                 return Err("an assistant can't change a library".into());
             }
+            if expect != plan {
+                return Err(format!(
+                    "refused: the library or the product changed since it was reviewed (expected {expect}, now {plan}): review it again"
+                ));
+            }
             let change = library::Change {
-                base_generation: expect,
                 by: actor.label(),
                 kind: "add".into(),
                 summary: format!("{} added from {project}", part.label()),
                 products: vec![part],
                 assets,
-                ..library::Change::default()
+                ..l.change()
             };
             let l = library::commit(Path::new(dir), change).map_err(|e| e.to_string())?;
             println!("applied: library {} at generation {}", l.manifest.name, l.manifest.generation);

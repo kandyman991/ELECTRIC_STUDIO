@@ -125,7 +125,7 @@ impl Session {
         Revision {
             project: self.committed.project.clone(),
             generation: self.committed.generation + moved,
-            content: ecad_project::content_digest(self.editor.project()).unwrap_or_default(),
+            content: ecad_project::content_digest(self.editor.project(), &self.dir).unwrap_or_default(),
         }
     }
 

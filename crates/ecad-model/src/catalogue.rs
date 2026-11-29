@@ -87,6 +87,68 @@ pub struct ImportProfile {
     pub drop_unknown: bool,
 }
 
+/// Why a product reference names no single product.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    NotFound(String),
+    Ambiguous(String),
+}
+
+impl std::fmt::Display for Lookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Lookup::NotFound(m) | Lookup::Ambiguous(m) => f.write_str(m),
+        }
+    }
+}
+
+/// The selector of a product by id, collision-safe: `id:<UUID>`.
+pub const ID_SELECTOR: &str = "id:";
+
+/// The one product `reference` names among `parts` (M9, F01; the M8 resolver's rules): every
+/// reading is collected — its id (`id:<UUID>` or bare), its order number, company code, label
+/// (`Example EX-CT-9`: manufacturer-qualified) or another number it is known by — and the
+/// matches deduplicated. More than one product is refused, naming each by `id:<UUID>`; so is an
+/// `id:` selector that is also some product's literal number. An `id:` naming no product is
+/// not found, never guessed.
+pub fn resolve_product<'a>(
+    parts: impl Iterator<Item = &'a Part>,
+    reference: &str,
+) -> std::result::Result<ProductId, Lookup> {
+    let r = reference.trim();
+    if r.is_empty() {
+        return Err(Lookup::NotFound("an empty product reference".into()));
+    }
+    let id_text = r.strip_prefix(ID_SELECTOR).unwrap_or(r);
+    let uuid = Uuid::parse_str(id_text.trim()).ok();
+    let mut hits: Vec<&Part> = parts
+        .filter(|p| {
+            uuid.is_some_and(|u| p.id.0 == u)
+                || (!p.number.is_empty() && p.number == r)
+                || (!p.code.is_empty() && p.code == r)
+                || p.label() == r
+                || p.aliases
+                    .iter()
+                    .any(|a| matches!(a.kind, AliasKind::OrderNumber | AliasKind::OldNumber) && a.value == r)
+        })
+        .collect();
+    hits.sort_by_key(|p| p.id);
+    hits.dedup_by_key(|p| p.id);
+    match hits.as_slice() {
+        [one] => Ok(one.id),
+        [] if r.starts_with(ID_SELECTOR) => Err(Lookup::NotFound(format!("`{r}`: no product has that id"))),
+        [] => Err(Lookup::NotFound(format!("no product `{r}`"))),
+        many => {
+            let list: Vec<String> = many.iter().map(|p| format!("{} ({ID_SELECTOR}{})", p.label(), p.id.0)).collect();
+            Err(Lookup::Ambiguous(format!(
+                "`{r}` names {} products: {}; name one by {ID_SELECTOR}<UUID> or with its manufacturer",
+                many.len(),
+                list.join(", ")
+            )))
+        }
+    }
+}
+
 /// A column title as compared: lowercase, `_ - . / : ( ) [ ]` and repeated spaces as one
 /// space (`Width [mm]` is `width mm`).
 pub fn normalise_title(title: &str) -> String {
@@ -172,6 +234,9 @@ pub struct Catalogue {
     pub name: String,
     /// Advances with every committed change: a plan made against another generation is stale.
     pub generation: u64,
+    /// SHA-256 of the manifest as read: a plan is bound to it, so a same-generation change
+    /// outside Electric Studio, or another library in the folder, is refused (F05).
+    pub digest: String,
     pub manufacturers: BTreeMap<ManufacturerId, Manufacturer>,
     /// Current revision of each product.
     pub products: BTreeMap<ProductId, Part>,
@@ -354,6 +419,8 @@ impl Decisions {
 pub struct ImportPlan {
     pub library: LibraryId,
     pub base_generation: u64,
+    /// The manifest digest the plan was made against.
+    pub base_digest: String,
     pub source: String,
     pub file_name: String,
     pub file_sha256: String,
@@ -443,6 +510,7 @@ pub fn plan_import(
     let mut plan = ImportPlan {
         library: cat.id,
         base_generation: cat.generation,
+        base_digest: cat.digest.clone(),
         source: source.clone(),
         file_name: file_name.to_owned(),
         file_sha256: file_sha256.to_owned(),
@@ -737,6 +805,7 @@ pub fn plan_package(
     let mut plan = ImportPlan {
         library: cat.id,
         base_generation: cat.generation,
+        base_digest: cat.digest.clone(),
         source: source.to_owned(),
         file_name: file_name.to_owned(),
         file_sha256: file_sha256.to_owned(),
@@ -756,6 +825,10 @@ pub fn plan_package(
         let theirs = theirs_part.fields();
         let mut incoming = theirs_part.clone();
         incoming.pin = None;
+        // A package's verification and completion records are claims of another library, not
+        // a person's check here (F07): they never arrive as verified.
+        incoming.verified.clear();
+        incoming.completed = None;
         let entry = match cat.products.get(&theirs_part.id) {
             None => {
                 let mut part = incoming;
@@ -805,10 +878,7 @@ pub fn plan_package(
                 for f in from {
                     let p = theirs_part.provenance.get(f).cloned().unwrap_or_else(|| provenance.clone());
                     part.provenance.insert(f.clone(), p);
-                    match theirs_part.verified.get(f) {
-                        Some(v) => part.verified.insert(f.clone(), v.clone()),
-                        None => part.verified.remove(f),
-                    };
+                    part.verified.remove(f);
                 }
                 for a in &theirs_part.assets {
                     if !part.assets.contains(a) && fields.get("assets") == theirs.get("assets") {
@@ -860,7 +930,7 @@ pub fn admit(cat: &Catalogue, plan: &ImportPlan) -> std::result::Result<Admitted
     if plan.library != cat.id {
         return Err("the plan is for another library".into());
     }
-    if plan.base_generation != cat.generation {
+    if plan.base_generation != cat.generation || plan.base_digest != cat.digest {
         return Err(format!(
             "stale plan: made against generation {}, the library is at {}",
             plan.base_generation, cat.generation

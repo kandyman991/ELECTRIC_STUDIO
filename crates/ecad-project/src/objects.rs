@@ -93,10 +93,15 @@ fn write_one(dir: &Path, bytes: &[u8]) -> Result<String> {
         Err(_) => quarantine(dir, &name)?,
     }
     injected_fault(&path)?;
-    let tmp = objects.join(format!("{name}.ecad-new"));
+    // The staging file: checked like the object, created new (no link followed, F05).
+    let tmp_rel = format!("{DIR}/{name}.ecad-new");
+    let tmp = crate::library::guard(dir, &tmp_rel)?;
+    if tmp.exists() {
+        std::fs::remove_file(&tmp).map_err(io(&tmp))?;
+    }
     {
         use std::io::Write;
-        let mut f = std::fs::File::create(&tmp).map_err(io(&tmp))?;
+        let mut f = crate::library::create_new(&tmp)?;
         f.write_all(bytes).map_err(io(&tmp))?;
         f.sync_all().map_err(io(&tmp))?;
     }
@@ -139,15 +144,23 @@ fn read_checked(path: &Path, name: &str) -> Result<Option<Vec<u8>>> {
 
 /// Move a damaged object to `objects/damaged/<name>[.n]`: never overwritten, never deleted.
 pub fn quarantine(dir: &Path, name: &str) -> Result<()> {
-    let from = dir.join(DIR).join(name);
+    if !is_sha256(name) {
+        return Err(ProjectError::Canonical { path: dir.join(DIR).join(name), reason: "not an object name".into() });
+    }
+    let from = crate::library::guard(dir, &format!("{DIR}/{name}"))?;
+    crate::state::check_on_disk(dir, DAMAGED)
+        .map_err(|reason| ProjectError::Canonical { path: dir.join(DAMAGED), reason })?;
     let damaged = dir.join(DAMAGED);
     std::fs::create_dir_all(&damaged).map_err(io(&damaged))?;
-    let mut to = damaged.join(name);
-    let mut n = 1;
-    while to.exists() {
-        to = damaged.join(format!("{name}.{n}"));
+    let mut n = 0;
+    let to = loop {
+        let leaf = if n == 0 { name.to_owned() } else { format!("{name}.{n}") };
+        let to = crate::library::guard(dir, &format!("{DAMAGED}/{leaf}"))?;
+        if std::fs::symlink_metadata(&to).is_err() {
+            break to;
+        }
         n += 1;
-    }
+    };
     std::fs::rename(&from, &to).map_err(io(&from))?;
     crate::store::sync_dir(&damaged);
     Ok(())

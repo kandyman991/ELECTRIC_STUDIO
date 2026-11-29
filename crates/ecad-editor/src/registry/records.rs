@@ -217,7 +217,11 @@ pub(super) fn command(p: &Project, name: &str, args: &Value) -> Result<Command, 
             Command::AddSymbol(record)
         }
         "add_catalogue_part" => {
-            let record: Part = decode(args)?;
+            let mut record: Part = decode(args)?;
+            // A record can't bring a person's verification or completion with it (F07): only a
+            // person verifies, in this project.
+            record.verified.clear();
+            record.completed = None;
             Command::AddPart(record)
         }
         "assign_device_parts" => {

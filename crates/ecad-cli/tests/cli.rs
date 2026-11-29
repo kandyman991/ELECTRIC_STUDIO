@@ -259,6 +259,22 @@ fn a_library_is_created_imported_through_the_worker_packaged_and_used() {
     s.write(2, 1, "Numbered").unwrap();
     let xlsx = dir.path().join("list.xlsx");
     std::fs::write(&xlsx, book.save_to_buffer().unwrap()).unwrap();
+    // Workbooks are parsed only where the worker is contained (F04); elsewhere they are
+    // refused and the same list comes as CSV.
+    let xlsx = if ecad_exchange::worker::supported() {
+        xlsx
+    } else {
+        let o = ecad(&["library", "import", l, xlsx.to_str().unwrap(), "--source", "Example"]);
+        assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+        assert!(text(&o).contains("only on Linux"), "{}", text(&o));
+        let csv = dir.path().join("list.csv");
+        std::fs::write(
+            &csv,
+            "Order number;Description;Rated current;Notes\nEX-CT-9;Contactor;9 A;keep me\n4711;Numbered;;\n",
+        )
+        .unwrap();
+        csv
+    };
     let x = xlsx.to_str().unwrap();
     let args = ["library", "import", l, x, "--source", "Example", "--manufacturer", "Example", "--json"];
     let o = ecad(&args);
@@ -329,12 +345,30 @@ fn a_library_is_created_imported_through_the_worker_packaged_and_used() {
     let reference = format!("id:{}", generic.0);
     let o = ecad(&["library", "add", l, &start, &reference]);
     assert!(text(&o).contains("generation 2"), "{}", text(&o));
+    let reviewed = |o: &Output| text(o).split("--expect ").nth(1).unwrap().trim().trim_end_matches(')').to_owned();
+    let plan = reviewed(&o);
+    assert!(plan.starts_with("sha256:"), "bound to the exact addition, not a generation: {plan}");
     assert_eq!(
-        ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", "1"]).status.code(),
+        ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", "2"]).status.code(),
         Some(2),
-        "stale"
+        "a generation alone no longer binds it (F05)"
     );
-    let o = ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", "2"]);
+    // The product changes between review and apply: refused (F05).
+    let o = ecad(&[
+        "run",
+        &start,
+        "edit_product",
+        &format!("product={reference}"),
+        "field=description",
+        "value=contactor 12 A",
+        "--apply",
+    ]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", &plan]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("changed since it was reviewed"), "{}", text(&o));
+    let plan = reviewed(&ecad(&["library", "add", l, &start, &reference]));
+    let o = ecad(&["library", "add", l, &start, &reference, "--apply", "--expect", &plan]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(ecad_project::library::open(&lib).unwrap().catalogue.products.contains_key(&generic));
     // Verification is never trusted automation: refused with --apply.

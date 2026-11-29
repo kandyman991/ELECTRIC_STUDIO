@@ -1,7 +1,7 @@
 # Machine-centric platform: architecture proposal
 
-**Status: all architectural decisions D1–D44 resolved with conditions (27 Nov 2026; D44 on
-28 Nov 2026, during the M8 review); final
+**Status: all architectural decisions D1–D47 resolved with conditions (27 Nov 2026; D44 on
+28 Nov 2026, during the M8 review; D45–D47 on 29 Nov 2026, during the M9 review); final
 revision for independent architecture review.** Nothing here is implemented. No implementation work (including the component library
 in draft PR #32) starts until this revision is approved. The decision record, with each
 decision's approved conditions, is at the end: [Decision record](#decision-record). Where an
@@ -1677,6 +1677,24 @@ not implemented or validated features. The accepted D1–D43 direction is unchan
 | F07 | Explicit dependencies and staged fixtures (§10, ROADMAP) | Each milestone gates only capabilities available at that stage |
 | F08 | Common release-validation policy and draft export distinction (§11.4) | AI0/M9/M11/S1/M14: consistent blockers across available release paths |
 
+### M9 independent review corrections (29 Nov 2026)
+
+Review basis: `b9527f9b7c7c8169d58153f5835ff77004b9a2c3` (PR #53). Implemented in the same PR;
+regressions named in `tests/acceptance/tests/library.rs` (`f01_…` to `f09_…`), the crates' unit
+tests and `crates/ecad-cli/tests/worker.rs`.
+
+| Finding | Resolution | Regressions |
+| --- | --- | --- |
+| F01 | One resolver (`catalogue::resolve_product`) for project and library references: id (`id:`), number, code, manufacturer-qualified label, order and old numbers, deduplicated; ambiguity refused; `id:` collisions refused; a preferred library's ambiguity never falls through; `lib:<library>/<ref>`; duplicate library names refused; an unopenable listed library refuses unqualified references | `f01_references_…` |
+| F02 | Missing or unparsed required ratings are findings; the selection is recorded with its definition and accepted findings, re-evaluated on every check, release, edit, refresh and reopen (`incompatible-selection` blocks release); mapping targets validated for existence, role and uniqueness; accepting a wired terminal without a match refused | `f02_compatibility_…`, `f02_reconciliation_…` |
+| F03 | `Project::product_consequences` is the shared test: newly unmatched wired or drawn terminals, newly incompatible or outdated selections, first products for wired, drawn or safety devices, last products removed, classification changes of used products. Refresh, `revise_product` and `remove_device_product` are Replace; `edit_product` and `add_device_product` refuse consequences; change sets gain the Replace class from their effect; automation refuses; the app's old part controls preview with the impact, the mapping, the findings and an explicit safety confirmation; unmatched terminals are computed from the pattern, so no path drops one | `f03_…` (two tests) |
+| F04 | No in-process parse outside the crate's own tests; the worker contains itself (Linux: address-space, CPU, file-size, process and file-descriptor limits, Landlock with no filesystem or network access, fully enforced or refused), empty environment, one deadline, kill and reap before joining, capped reply, aggregate bounds; the parent admits by streaming without keeping contents. Elsewhere workbook import is refused | `crates/ecad-cli/tests/worker.rs` |
+| F05 | Every managed path guarded (links, reparse points, non-plain files refused), temporary files created exclusively; library changes bound to library id, generation and manifest digest; references, aliases, manufacturers and source keys validated before publishing; project-to-library additions bound to the product's exact bytes and asset contents | `ecad-project` library tests, CLI `library add` |
+| F06 | The session keeps the exact plan, commands, impact, project state and source digest; stale decisions and confirmations refused; safety consequences shown and confirmed; import reports (applied, unchanged, cancelled, refused) written with the next save | `f06_…` |
+| F07 | Used products everywhere (devices, definitions, locations, layouts) participate; no provenance is never verification; safety equipment's data always required; policy configurable by origin (`set_verification_policy`, a person's act); completion bound to the definition hash; records and packages bring no verification | `f07_…` |
+| F08 | The content hash covers the canonical object closure (pins, the pinned revisions' assets, current assets); retained objects aren't content; the closure is loaded to a fixed point; damaged or foreign pinned revisions reported; exact applies and automation refuse missing objects | `f08_…` |
+| F09 | Desktop library authoring: create and list a library, create, edit and verify its products, import with conflicts decided, each previewed and committed against the exact generation and digest; `link_panel_products` migrates layout rails and ducts to product ids, refusing ambiguity, keeping quantities and geometry; BOM and cut list use the id | `f09_…` |
+
 ## Decision record
 
 Reviewed by the owner with an independent technical reviewer on 27 Nov 2026: D1–D28 at
@@ -1730,6 +1748,9 @@ Reviewed by the owner with an independent technical reviewer on 27 Nov 2026: D1�
 | D42 | CLI automation | Read-only, **scoped trusted automation,** and AI/MCP proposal-only kept distinct; setting and `--apply` express configuration and intent, **not a complete security boundary;** batch, import and test automation supported; **exact reviewed change sets applied against an expected revision;** actor, scope and results recorded; no AI or MCP bypass through other interfaces; unrestricted agents outside the boundary; no enterprise authentication yet | 11.8 |
 | D43 | Outside-change detection | Content manifests and hashes; added, removed and modified files and assets detected; **verified at open, preview, apply, save, baseline verification and restoration, archive and restore;** manifests updated transactionally; stale change sets rejected; no silent overwrite; controlled reconciliation and revalidation; missing, damaged and unexpected files, path safety, object integrity defined; **not actor identity, not protection against an attacker who rewrites the manifest, not authentication or tamper-proof audit** | 11.8 |
 | D44 | Device numbering scope | **Project-wide uniqueness of product-aspect tags stays the default,** preserving existing projects and S0's guarantees; **section-scoped uniqueness becomes an optional project-level policy** in its own milestone (ROADMAP S2) before M11/M12, not in M8. Existing projects keep project-wide uniqueness unless the user explicitly changes the policy. The scoped milestone must give: stable UUID device identity; section-scoped allocation, reservation and retirement; unambiguous full reference designations; explicit refusal of ambiguous device references; drawing labels or explicit drawing context that stay unambiguous; compatibility with reusable circuit templates; an explicit, previewed and confirmed migration between policies; existing labels, connectivity and drawings preserved; no automatic renumbering of unrelated equipment | 3, 12.2, ROADMAP S2 |
+| D45 | Project format 3 | Projects with M9 component-library data are written in **format 3**; formats 1 and 2 stay readable, identities and content preserved. The upgrade is **explicit, when M9 data is first persisted,** with a migration notice before saving and the original project kept recoverable (`.ecad/backup-before-format-3`). Older versions refuse format 3; **never downgraded silently;** untouched format 2 projects are not rewritten. The migration is transactional and crash-safe; approvals are not reused across it (the committed revision changes) | 4.7, 9 |
+| D46 | Verify and Replace classes | **Person-controlled, with no unattended automation:** only a person verifies data or marks a custom product complete; assistants may prepare replacement proposals but never approve or apply them; a replacement approval includes the actual terminal mapping and the compatibility findings; **an accepted incompatible draft never becomes releasable;** a change whose effect is a replacement (terminal pattern, classification, first selection of a wired, drawn or safety device, removal) takes the Replace class whatever its operations; all AI0 authorisation and safety boundaries stay | 11.3, 11.5, 12.6 |
+| D47 | Direct catalogue imports | **Fail closed:** conflicts with existing data need explicit resolution and existing data is never silently overwritten; the confirmation is bound to the exact reviewed plan and commands (project state, source digest, decisions, impact); the import report and change records persist with the engineering change in one transaction (applied, unchanged, cancelled and refused imports alike); transactional rollback and undo preserved | 5.1, 11.4 |
 
 Also confirmed as foundational: **minimal-impact changes** across all workspaces, generators,
 library updates and AI operations, for unreleased projects too (section 12).
@@ -1742,5 +1763,8 @@ The approved conditions of D1–D29 stand, in particular:
 
 ### Open
 
-**None.** Every architectural decision raised so far (D1–D44) is resolved with conditions.
+**None.** Every architectural decision raised so far (D1–D47) is resolved with conditions.
+One limitation is recorded for an owner decision, not open as architecture: on Windows (and
+macOS) the workbook worker has no filesystem or network containment without unsafe code, so
+Excel import is refused there and CSV import used (section 5.1, LIBRARY.md).
 Details left to the milestones are listed in section 16.

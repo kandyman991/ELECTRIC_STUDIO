@@ -1,7 +1,7 @@
 # Roadmap: machine-centric platform
 
-**Status: architecture approved and merged (PR #31, 27 Nov 2026), all decisions D1–D44
-resolved. M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
+**Status: architecture approved and merged (PR #31, 27 Nov 2026), all decisions D1–D47
+resolved (D45–D47 approved by the owner during the M9 review, 29 Nov 2026). M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
 AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
 after independent review and focused resolver verification; M9 implemented, in review. D44: numbering
@@ -19,7 +19,7 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | AI0 engineering interface | **Accepted:** corrective PR #50 merged at `8e51bd9` after all six exact-head checks passed at `cb69a20`; full conveyor registry/MCP build, atomic forty-operation transaction, byte-exact undo and -F3 safety tests pass on Linux and Windows. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/50#issuecomment-7241059749). Save profiling #51 and qualified Legion #39 remain pre-release follow-ups. |
 | M8 machine structure | **Accepted:** PR #52 merged at `3efab31` after all six exact-head jobs passed at `e6480c6`. F01–F06 and focused resolver follow-up closed. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876). |
 | S2 section-scoped numbering | **Planned** (D44, approved 28 Nov 2026); not started |
-| M9 component library | **Implemented** in one PR from branch `m9-component-library` (M9a–M9e), open for independent milestone review; not accepted. [LIBRARY.md](LIBRARY.md); acceptance mapping and evidence in HANDOVER.md "M9 implementation". PR #32 kept as the historical reference. |
+| M9 component library | **Implemented, review corrections F01–F09 made** in PR #53 (branch `m9-component-library`), open for ChatGPT's verification; not accepted. Owner decisions D45 (format 3 for projects with M9 data), D46 (Verify and Replace person-controlled) and D47 (direct imports fail closed) recorded. [LIBRARY.md](LIBRARY.md); evidence in HANDOVER.md "M9 review corrections". PR #32 kept as the historical reference. Limitation for an owner decision: Excel import is refused on Windows and macOS (no worker containment without unsafe code); CSV works everywhere. |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.

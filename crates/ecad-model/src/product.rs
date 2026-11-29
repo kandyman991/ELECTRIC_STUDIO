@@ -527,8 +527,8 @@ impl crate::Part {
             ProductKind::Generic => {
                 Completeness::Placeholder("a generic product: select a commercial or custom one".into())
             }
-            ProductKind::Custom if self.completed.is_none() => {
-                Completeness::Placeholder("a custom product not marked complete".into())
+            ProductKind::Custom if self.completed.as_ref().is_none_or(|c| c.value != self.definition_hash()) => {
+                Completeness::Placeholder("a custom product not marked complete as it stands".into())
             }
             ProductKind::Custom if self.code.trim().is_empty() && self.number.trim().is_empty() => {
                 Completeness::Placeholder("a custom product without an article code".into())
@@ -618,6 +618,12 @@ impl crate::Part {
     /// Every field key it has values for.
     pub fn field_keys(&self) -> Vec<String> {
         self.fields().into_keys().collect()
+    }
+
+    /// The hash of every field's value: what a custom product's completion is bound to, so a
+    /// later change makes it a placeholder again.
+    pub fn definition_hash(&self) -> String {
+        value_hash(&serde_json::to_value(self.fields()).unwrap_or(Value::Null))
     }
 
     /// The hash of a field's current value, as a verification records it.
@@ -919,9 +925,54 @@ pub fn revision_from(bytes: &[u8]) -> std::result::Result<crate::Part, String> {
     serde_json::from_slice(bytes).map_err(|e| format!("not a product revision: {e}"))
 }
 
-/// A device whose product is a placeholder: an unresolved selection (D39).
+/// What a device was designed and selected with (M9, D39): the design definition (the generic
+/// product it was designed with) and the product selected, with the compatibility findings a
+/// person accepted for a draft. Kept so compatibility is re-evaluated after every edit,
+/// refresh and reopen; an accepted finding never makes a selection releasable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub product: ProductId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<ProductId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<String>,
+}
+
+/// Which data a release needs a person to have verified, besides everything a safety-related
+/// device's products carry, which is always required and can't be disabled (11.4, F08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VerificationPolicy {
+    pub imported: bool,
+    pub suggested: bool,
+    /// Typed by a person, or of unknown origin (no provenance: never taken as verified).
+    pub entered: bool,
+}
+
+impl Default for VerificationPolicy {
+    fn default() -> Self {
+        VerificationPolicy { imported: true, suggested: true, entered: false }
+    }
+}
+
+impl VerificationPolicy {
+    pub fn is_default(&self) -> bool {
+        *self == VerificationPolicy::default()
+    }
+    fn requires(&self, origin: Option<Origin>) -> bool {
+        match origin {
+            Some(Origin::Imported) => self.imported,
+            Some(Origin::Suggested) => self.suggested,
+            Some(Origin::Derived) => true,
+            Some(Origin::Entered) | None => self.entered,
+        }
+    }
+}
+
+/// A device or a location whose product is a placeholder: an unresolved selection (D39).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unresolved {
+    /// The device; [`crate::DeviceId::NONE`] for a product in a location or on a layout.
     pub device: crate::DeviceId,
     pub designation: String,
     pub product: crate::ProductId,
@@ -929,31 +980,63 @@ pub struct Unresolved {
 }
 
 impl crate::Project {
-    /// Every object a product references: pinned revisions and assets.
-    pub fn referenced_objects(&self) -> std::collections::BTreeSet<String> {
-        self.parts
-            .values()
-            .flat_map(|p| p.pin.iter().map(|pin| pin.revision.clone()).chain(p.assets.iter().map(|a| a.sha256.clone())))
-            .collect()
-    }
-
-    /// Referenced objects the project doesn't have, with the product that needs each.
-    pub fn missing_objects(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
+    /// The canonical object closure the products reference (F08): each pinned revision, its
+    /// assets (even those the current copy no longer names), and the current copy's assets,
+    /// with what needs each. Retained objects nothing references are not in it.
+    pub fn object_closure(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
         for p in self.parts.values() {
-            if let Some(pin) = &p.pin
-                && !self.objects.contains_key(&pin.revision)
-            {
-                out.push((p.label(), format!("pinned revision {}", short(&pin.revision))));
+            if let Some(pin) = &p.pin {
+                out.entry(pin.revision.clone()).or_insert_with(|| format!("{}: pinned revision", p.label()));
+                if let Some(o) = self.objects.get(&pin.revision)
+                    && let Ok(rev) = revision_from(o.bytes())
+                    && rev.id == p.id
+                {
+                    for a in &rev.assets {
+                        out.entry(a.sha256.clone()).or_insert_with(|| {
+                            format!("{}: {} `{}` of its pinned revision", p.label(), a.role, a.name)
+                        });
+                    }
+                }
             }
-            for a in p.assets.iter().filter(|a| !self.objects.contains_key(&a.sha256)) {
-                out.push((p.label(), format!("{} `{}` ({})", a.role, a.name, short(&a.sha256))));
+            for a in &p.assets {
+                out.entry(a.sha256.clone()).or_insert_with(|| format!("{}: {} `{}`", p.label(), a.role, a.name));
             }
         }
         out
     }
 
-    /// The pinned revision of a project's copy, read from its object (the base of a refresh).
+    /// Every object a product references ([`Project::object_closure`]).
+    pub fn referenced_objects(&self) -> std::collections::BTreeSet<String> {
+        self.object_closure().into_keys().collect()
+    }
+
+    /// Referenced objects missing or not what they claim (a pinned revision of another
+    /// product), with what needs each.
+    pub fn missing_objects(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (name, what) in self.object_closure() {
+            let (product, what) =
+                what.split_once(": ").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap_or((what, String::new()));
+            match self.objects.get(&name) {
+                None => out.push((product, format!("{what} ({})", short(&name)))),
+                Some(o) if o.name() != name => out.push((product, format!("{what} ({}): damaged", short(&name)))),
+                Some(_) => {}
+            }
+        }
+        for p in self.parts.values() {
+            if let Some(pin) = &p.pin
+                && let Some(o) = self.objects.get(&pin.revision)
+                && !revision_from(o.bytes()).is_ok_and(|r| r.id == p.id)
+            {
+                out.push((p.label(), format!("pinned revision ({}) is not a revision of it", short(&pin.revision))));
+            }
+        }
+        out
+    }
+
+    /// The pinned revision of a project's copy, read from its object and checked to be a
+    /// revision of the same product (the base of a refresh).
     pub fn pinned_revision(&self, product: crate::ProductId) -> std::result::Result<crate::Part, String> {
         let part = self.parts.get(&product).ok_or("no such product")?;
         let pin = part.pin.as_ref().ok_or_else(|| format!("{} was not taken from a library", part.label()))?;
@@ -961,56 +1044,204 @@ impl crate::Project {
             .objects
             .get(&pin.revision)
             .ok_or_else(|| format!("{}: its pinned revision {} is missing", part.label(), short(&pin.revision)))?;
-        revision_from(object.bytes())
+        let rev = revision_from(object.bytes())?;
+        if rev.id != product || object.name() != pin.revision {
+            return Err(format!("{}: its pinned revision {} is damaged", part.label(), short(&pin.revision)));
+        }
+        Ok(rev)
     }
 
-    /// Devices whose product is a generic or otherwise incomplete one (D39).
+    /// Every product in use: on a device, as a device's design definition, in a location, on
+    /// a layout.
+    pub fn used_products(&self) -> std::collections::BTreeSet<crate::ProductId> {
+        let mut out: std::collections::BTreeSet<crate::ProductId> = std::collections::BTreeSet::new();
+        for d in self.devices.values() {
+            out.extend(d.parts.iter().map(|r| r.product));
+            if let Some(s) = &d.selection {
+                out.extend(s.definition);
+            }
+        }
+        for l in self.structure.locations.values() {
+            out.extend(l.products.iter().map(|r| r.product));
+        }
+        out.extend(self.panel_items.values().filter_map(|i| i.product));
+        out
+    }
+
+    /// Devices, locations and layout items whose product is a generic or otherwise incomplete
+    /// one (D39).
     pub fn unresolved_selections(&self) -> Vec<Unresolved> {
         let mut out = Vec::new();
+        let placeholder = |id: &crate::ProductId| match self.parts.get(id).map(crate::Part::completeness) {
+            Some(Completeness::Placeholder(why)) => Some(why),
+            _ => None,
+        };
         for d in self.devices.values() {
             for r in &d.parts {
-                if let Some(p) = self.parts.get(&r.product)
-                    && let Completeness::Placeholder(why) = p.completeness()
-                {
-                    out.push(Unresolved { device: d.id, designation: self.full_designation(d.id), product: p.id, why });
+                if let Some(why) = placeholder(&r.product) {
+                    out.push(Unresolved {
+                        device: d.id,
+                        designation: self.full_designation(d.id),
+                        product: r.product,
+                        why,
+                    });
                 }
+            }
+        }
+        for (id, l) in &self.structure.locations {
+            for r in &l.products {
+                if let Some(why) = placeholder(&r.product) {
+                    out.push(Unresolved {
+                        device: crate::DeviceId::NONE,
+                        designation: self.location_designation(*id),
+                        product: r.product,
+                        why,
+                    });
+                }
+            }
+        }
+        for item in self.panel_items.values() {
+            if let Some(product) = item.product
+                && let Some(why) = placeholder(&product)
+            {
+                let page = self.page(item.page).map(|p| p.name.clone()).unwrap_or_default();
+                out.push(Unresolved {
+                    device: crate::DeviceId::NONE,
+                    designation: format!("layout {page} {}", item.part),
+                    product,
+                    why,
+                });
             }
         }
         out.sort_by(|a, b| a.designation.cmp(&b.designation));
         out
     }
 
-    /// Terminals a replacement left unmatched, by device designation.
+    /// Terminals waiting for reconciliation: flagged by a replacement, or wired or drawn and
+    /// not on the device's known terminal pattern (after a product edit, a refresh, a removal),
+    /// by device designation.
     pub fn unreconciled_terminals(&self) -> Vec<(String, crate::TerminalId, String)> {
+        // The terminals' use (connectivity) only when some device has a terminal off its
+        // known pattern.
+        let candidates: Vec<crate::DeviceId> = self
+            .devices
+            .keys()
+            .filter(|d| {
+                self.device_pattern(**d).is_some_and(|pattern| {
+                    self.terminals.values().any(|t| t.device == **d && !pattern.contains(&t.designation))
+                })
+            })
+            .copied()
+            .collect();
+        let used = if candidates.is_empty() { TerminalUse::default() } else { self.terminal_use() };
+        let unmatched: std::collections::BTreeSet<crate::TerminalId> =
+            candidates.iter().flat_map(|d| self.unmatched_with(*d, &used)).collect();
         let mut out: Vec<_> = self
             .terminals
             .values()
-            .filter(|t| t.unreconciled)
+            .filter(|t| t.unreconciled || unmatched.contains(&t.id))
             .map(|t| (self.full_designation(t.device), t.id, t.designation.clone()))
             .collect();
         out.sort();
         out
     }
 
-    /// Product data a release needs verified that no person verified (11.4, F08): imported
-    /// and suggested data, and every recorded value of a safety-related device's products.
-    /// Products without provenance (saved before M9) claim nothing either way.
+    /// The device's known terminal pattern: when one of its products declares functions, every
+    /// product's functions and contact blocks; `None` when no product declares any (a product
+    /// saved before M9, a strip terminal, a PLC card), which isn't checked.
+    pub fn device_pattern(&self, device: crate::DeviceId) -> Option<Vec<String>> {
+        let d = self.devices.get(&device)?;
+        let products: Vec<&crate::Part> = d.parts.iter().filter_map(|r| self.parts.get(&r.product)).collect();
+        if !products.iter().any(|p| !p.functions.is_empty()) {
+            return None;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for t in products.iter().flat_map(|p| p.terminal_pattern()) {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        Some(out)
+    }
+
+    /// Wires at each terminal (drawn or not) and the terminals some drawing shows.
+    pub fn terminal_use(&self) -> TerminalUse {
+        let c = self.connectivity();
+        let mut wires: BTreeMap<crate::TerminalId, usize> = BTreeMap::new();
+        for conn in self.connections.values() {
+            for r in [&conn.from, &conn.to] {
+                if let Some(crate::Endpoint::Terminal(t)) = c.endpoint(r) {
+                    *wires.entry(t).or_default() += 1;
+                }
+            }
+        }
+        for w in self.undrawn.values() {
+            for e in [w.from, w.to] {
+                if let crate::Endpoint::Terminal(t) = e {
+                    *wires.entry(t).or_default() += 1;
+                }
+            }
+        }
+        let drawn = c.terminals.iter().filter(|(_, t)| !t.drawings.is_empty()).map(|(id, _)| *id).collect();
+        (wires, drawn)
+    }
+
+    /// The device's wired or drawn terminals that aren't on its known terminal pattern.
+    pub fn unmatched_terminals(&self, device: crate::DeviceId) -> Vec<crate::TerminalId> {
+        let Some(pattern) = self.device_pattern(device) else { return Vec::new() };
+        if !self.terminals.values().any(|t| t.device == device && !pattern.contains(&t.designation)) {
+            return Vec::new();
+        }
+        self.unmatched_with(device, &self.terminal_use())
+    }
+
+    /// [`Project::unmatched_terminals`] with the terminals' use computed once.
+    pub fn unmatched_with(&self, device: crate::DeviceId, used: &TerminalUse) -> Vec<crate::TerminalId> {
+        let Some(pattern) = self.device_pattern(device) else { return Vec::new() };
+        let (wires, drawn) = used;
+        self.terminals
+            .values()
+            .filter(|t| t.device == device && !pattern.contains(&t.designation))
+            .filter(|t| wires.contains_key(&t.id) || drawn.contains(&t.id))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Product data a release needs verified that no person verified as it stands (11.4,
+    /// F08), for every product in use: everything a safety-related device's products carry,
+    /// whatever its provenance (no provenance is never verification), and otherwise what the
+    /// project's policy requires by origin.
     pub fn unverified_required(&self) -> Vec<(String, String, Origin)> {
         let mut out = Vec::new();
+        let used = self.used_products();
+        if used.is_empty() {
+            return out;
+        }
         let safety = self.safety_devices();
-        for p in self.parts.values() {
-            let users: Vec<&crate::Device> =
-                self.devices.values().filter(|d| d.parts.iter().any(|r| r.product == p.id)).collect();
-            let on_safety = users.iter().any(|d| safety.contains(&d.id));
-            for (field, origin) in p.unverified() {
-                if on_safety || matches!(origin, Origin::Imported | Origin::Suggested) {
-                    out.push((p.label(), field, origin));
+        let on_safety_products: std::collections::BTreeSet<crate::ProductId> = self
+            .devices
+            .values()
+            .filter(|d| safety.contains(&d.id))
+            .flat_map(|d| d.parts.iter().map(|r| r.product).chain(d.selection.as_ref().and_then(|s| s.definition)))
+            .collect();
+        for p in self.parts.values().filter(|p| used.contains(&p.id)) {
+            let on_safety = on_safety_products.contains(&p.id);
+            for field in p.field_keys() {
+                if p.is_verified(&field) {
+                    continue;
+                }
+                let origin = p.provenance.get(&field).map(|v| v.origin);
+                if on_safety || self.verification.requires(origin) {
+                    out.push((p.label(), field, origin.unwrap_or(Origin::Entered)));
                 }
             }
         }
         out
     }
 }
+
+/// Wires at each terminal and the terminals some drawing shows ([`Project::terminal_use`]).
+pub type TerminalUse = (BTreeMap<crate::TerminalId, usize>, std::collections::BTreeSet<crate::TerminalId>);
 
 /// The first twelve characters of a hash, for messages.
 pub fn short(hash: &str) -> &str {
@@ -1057,9 +1288,12 @@ mod tests {
         assert!(generic.is_placeholder());
         let mut custom = Part { kind: ProductKind::Custom, code: "INT-7".into(), ..Part::new("") };
         assert!(custom.is_placeholder());
-        custom.completed =
-            Some(Verification { by: "a".into(), on: "today".into(), note: String::new(), value: String::new() });
+        let value = custom.definition_hash();
+        custom.completed = Some(Verification { by: "a".into(), on: "today".into(), note: String::new(), value });
         assert!(!custom.is_placeholder());
+        // A later change makes it a placeholder again (F07).
+        custom.description = "changed".into();
+        assert!(custom.is_placeholder());
         let commercial = Part::new("EX-1");
         assert!(!commercial.is_placeholder());
         assert_eq!(commercial.warnings(), ["no manufacturer"]);

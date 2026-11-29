@@ -125,8 +125,16 @@ impl Editor {
         } else {
             Point::new(start.x.min(end.x), start.y - across / 2.0)
         };
-        let item =
-            PanelItem { id: PanelItemId::new(), page: self.page, kind, at, length, vertical, part: String::new() };
+        let item = PanelItem {
+            id: PanelItemId::new(),
+            page: self.page,
+            kind,
+            at,
+            length,
+            vertical,
+            part: String::new(),
+            product: None,
+        };
         let id = item.id;
         let label = format!("Draw {}", self.panel_item_name(&item));
         match self.execute(&label, Command::AddPanelItem(item)) {
@@ -149,6 +157,7 @@ impl Editor {
             length: 0.0,
             vertical: false,
             part: String::new(),
+            product: None,
         };
         let id = item.id;
         let label = format!("Place {}", self.panel_item_name(&item));
@@ -196,7 +205,9 @@ impl Editor {
             ref k => k.clone(),
         };
         let length = if matches!(kind, PanelItemKind::Device { .. }) { item.length } else { length };
-        let new = PanelItem { kind, length, part: part.trim().to_owned(), ..item.clone() };
+        // A new number unlinks the product id: the link is never kept for another number.
+        let product = if part.trim() == item.part { item.product } else { None };
+        let new = PanelItem { kind, length, part: part.trim().to_owned(), product, ..item.clone() };
         if new == item {
             return Ok(());
         }

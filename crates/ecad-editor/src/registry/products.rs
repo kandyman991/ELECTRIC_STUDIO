@@ -101,8 +101,8 @@ pub(super) const DEFS: &[Def] = &[
     Def {
         name: "refresh_product",
         title: "Refresh product",
-        description: "Update a product's project copy from its library three ways (see preview_refresh), deciding each conflict; pinned to the library's current revision.",
-        class: Class::Import,
+        description: "Update a product's project copy from its library three ways (see preview_refresh), deciding each conflict; pinned to the library's current revision. A refresh can change what devices use (terminals, classification), so a person reviews it: terminals it leaves without a match stay, flagged, until reconciled.",
+        class: Class::Replace,
         args: &[
             text("product", "The project's product"),
             opt("choices", "Conflict decisions: `description=library code=project`"),
@@ -132,12 +132,41 @@ pub(super) const DEFS: &[Def] = &[
     Def {
         name: "edit_product",
         title: "Edit product",
-        description: "Change one field of a project product (number, manufacturer, description, code, class, width, height, depth, contacts, mounting, mechanical, safety, functions, clearances, realises, spec:<key>, relation:<kind>). The value is entered data, unverified; a verification of the old value no longer applies. Empty clears.",
+        description: "Change one field of a project product (number, manufacturer, description, code, class, width, height, depth, contacts, mounting, mechanical, safety, functions, clearances, realises, spec:<key>, relation:<kind>). The value is entered data, unverified; a verification of the old value no longer applies. Empty clears. A change to what devices use (their terminals, a used product's classification) is refused here: revise_product.",
         class: Class::Edit,
         args: &[
             text("product", "The product"),
             text("field", "The field"),
             text("value", "Its new value; empty clears it"),
+        ],
+        mcp: true,
+    },
+    Def {
+        name: "revise_product",
+        title: "Revise product in use",
+        description: "Change a field of a product devices use where it changes what they use: its terminal pattern (functions, contacts), kind, class, safety, mechanical or realised definition. Previewed with every device it affects; terminals left without a match stay, flagged, until reconciled. A person reviews it.",
+        class: Class::Replace,
+        args: &[
+            text("product", "The product"),
+            text("field", "The field"),
+            text("value", "Its new value; empty clears it"),
+        ],
+        mcp: true,
+    },
+    Def {
+        name: "remove_device_product",
+        title: "Remove product from device",
+        description: "Remove a product from a device (or fewer of it). The device stays, with its terminals: those no product has any more stay, flagged, until reconciled. Removing the device's selected product clears its selection. A person reviews it.",
+        class: Class::Replace,
+        args: &[
+            text("device", "The device, like -K1"),
+            text("product", "The device's product"),
+            Arg {
+                name: "quantity",
+                kind: Kind::Number,
+                required: false,
+                description: "How many to remove (all if omitted)",
+            },
         ],
         mcp: true,
     },
@@ -160,6 +189,18 @@ pub(super) const DEFS: &[Def] = &[
         class: Class::Verify,
         args: &[text("product", "The custom product"), opt("note", "A note")],
         mcp: true,
+    },
+    Def {
+        name: "set_verification_policy",
+        title: "Set verification policy",
+        description: "Which product data a release needs a person to have verified, by origin: imported, suggested, entered (typed, or of unknown origin). Everything a safety-related device's products carry is always required, whatever the policy. A person's act.",
+        class: Class::Verify,
+        args: &[
+            Arg { name: "imported", kind: YES_NO, required: false, description: "Imported data needs verifying" },
+            Arg { name: "suggested", kind: YES_NO, required: false, description: "Suggested data needs verifying" },
+            Arg { name: "entered", kind: YES_NO, required: false, description: "Entered data needs verifying" },
+        ],
+        mcp: false,
     },
     Def {
         name: "replace_product",
@@ -197,7 +238,7 @@ pub(super) const DEFS: &[Def] = &[
     Def {
         name: "add_device_product",
         title: "Add product to device",
-        description: "Add a product to a device beside the ones it has (an accessory: an auxiliary block, a marker), or more of one it has. Replacing a device's product is replace_product.",
+        description: "Add a product to a device beside the ones it has (an accessory: an auxiliary block, a marker), or more of one it has. A device's first product is selected with replace_product; an accessory that leaves a wired terminal without a match is refused here.",
         class: Class::Edit,
         args: &[
             text("device", "The device, like -K1"),
@@ -216,6 +257,14 @@ pub(super) const DEFS: &[Def] = &[
             text("product", "The project's product"),
             Arg { name: "quantity", kind: Kind::Number, required: false, description: "How many (1 if omitted)" },
         ],
+        mcp: true,
+    },
+    Def {
+        name: "link_panel_products",
+        title: "Link layout items to products",
+        description: "Migrate the layouts' rails and ducts from part numbers to product ids (M9): each item whose number names exactly one project product is linked to it; quantities, positions, lengths and the number kept. Refused while a number names products of two makers: link each such item with item= and product=. Items whose number names no product are listed and left.",
+        class: Class::Edit,
+        args: &[opt("item", "One layout item's id (with product)"), opt("product", "The product to link that item to")],
         mcp: true,
     },
     Def {
@@ -247,28 +296,14 @@ pub fn is_product_op(name: &str) -> bool {
     is_product(name)
 }
 
-/// A project product by id, `id:<UUID>`, number or code; ambiguous references are refused.
+/// The one project product a reference names (M9, F01): its id (`id:<UUID>`), number, code,
+/// manufacturer-qualified label (`Example EX-CT-9`) or a number it is known by; every reading is
+/// collected and an ambiguous reference refused.
 pub fn find_product(p: &Project, reference: &str) -> Result<ProductId, String> {
-    let r = reference.trim();
-    let id_text = r.strip_prefix("id:").unwrap_or(r);
-    if let Ok(u) = uuid::Uuid::parse_str(id_text)
-        && p.parts.contains_key(&ProductId(u))
-    {
-        return Ok(ProductId(u));
-    }
-    let hits: Vec<&Part> = p
-        .parts
-        .values()
-        .filter(|x| (!x.number.is_empty() && x.number == r) || (!x.code.is_empty() && x.code == r))
-        .collect();
-    match hits.as_slice() {
-        [one] => Ok(one.id),
-        [] => Err(format!("the project has no product `{r}`")),
-        many => {
-            let list: Vec<String> = many.iter().map(|x| format!("{} (id:{})", x.label(), x.id.0)).collect();
-            Err(format!("`{r}` names {} products: {}; name one by id:<UUID>", many.len(), list.join(", ")))
-        }
-    }
+    ecad_model::catalogue::resolve_product(p.parts.values(), reference).map_err(|e| match e {
+        ecad_model::catalogue::Lookup::NotFound(m) => format!("the project: {m}"),
+        ecad_model::catalogue::Lookup::Ambiguous(m) => m,
+    })
 }
 
 fn summary(p: &Project, part: &Part) -> Value {
@@ -491,9 +526,17 @@ fn replacement(
     let reference = req(args, "product")?;
     let mut scratch = p.clone();
     let mut cmds = Vec::new();
-    let to = match find_product(p, reference) {
-        Ok(id) if s(args, "library").is_none() => id,
-        _ => {
+    // A reference the project resolves is the project's product; one it finds ambiguous is
+    // refused, never looked up in a library instead (F01).
+    let local = if s(args, "library").is_some() {
+        Err(ecad_model::catalogue::Lookup::NotFound(String::new()))
+    } else {
+        ecad_model::catalogue::resolve_product(p.parts.values(), reference)
+    };
+    let to = match local {
+        Ok(id) => id,
+        Err(ecad_model::catalogue::Lookup::Ambiguous(m)) => return Err(m),
+        Err(ecad_model::catalogue::Lookup::NotFound(_)) => {
             let (take, id) = take_commands(ctx, p, s(args, "library"), reference)?;
             for c in &take {
                 scratch.apply(c.clone()).map_err(|e| e.to_string())?;
@@ -582,8 +625,14 @@ fn mm(value: &str) -> Result<Option<f64>, String> {
         .ok_or_else(|| format!("`{value}` isn't a size in mm"))
 }
 
-/// Set one field of `part` as entered; returns the field key.
-fn set_field(p: &Project, part: &mut Part, field: &str, value: &str) -> Result<String, String> {
+/// Set one field of `part` as entered; returns the field key. `find` names the products a
+/// relation or a realised definition refers to (the project's, or a library's).
+fn set_field(
+    find: &dyn Fn(&str) -> Result<ProductId, String>,
+    part: &mut Part,
+    field: &str,
+    value: &str,
+) -> Result<String, String> {
     let v = value.trim();
     let yes = || match v {
         "yes" | "true" => Ok(true),
@@ -659,7 +708,7 @@ fn set_field(p: &Project, part: &mut Part, field: &str, value: &str) -> Result<S
             "clearances".into()
         }
         "realises" => {
-            part.realises = if v.is_empty() { None } else { Some(find_product(p, v)?) };
+            part.realises = if v.is_empty() { None } else { Some(find(v)?) };
             "realises".into()
         }
         f if f.starts_with("spec:") => set_spec(part, &f[5..], v)?,
@@ -668,7 +717,7 @@ fn set_field(p: &Project, part: &mut Part, field: &str, value: &str) -> Result<S
                 .ok_or_else(|| format!("`{}`: accessory, compatible, replaces or variant", &f[9..]))?;
             part.relations.retain(|r| r.kind != kind);
             for r in v.split_whitespace() {
-                part.relations.push(Relation { kind, product: find_product(p, r)? });
+                part.relations.push(Relation { kind, product: find(r)? });
             }
             part.relations.sort();
             "relations".into()
@@ -712,61 +761,57 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                     objects.insert(a.sha256.clone(), Object::new(lib.object(&a.sha256).map_err(|e| e.to_string())?));
                 }
             }
+            let cmds = vec![Command::AddObjects(objects), Command::UpdatePart(result)];
+            let found = consequences(p, &cmds)?;
             Ok((
-                vec![Command::AddObjects(objects), Command::UpdatePart(result)],
-                json!({ "product": r.label, "taken": r.merge.taken, "kept": r.merge.kept, "unverified_after": r.unverified }),
+                cmds,
+                json!({ "product": r.label, "taken": r.merge.taken, "kept": r.merge.kept, "unverified_after": r.unverified, "consequences": found }),
             ))
         }
         "create_product" => {
-            let kind = ProductKind::parse(req(args, "kind")?).ok_or("kind: commercial, generic or custom")?;
-            let mut part = Part::fresh(kind, s(args, "number").unwrap_or(""));
-            if let Some(id) = s(args, "id") {
-                part.id = ProductId(uuid::Uuid::parse_str(id).map_err(|_| format!("`{id}` is not a UUID"))?);
-            }
-            for f in ["manufacturer", "description", "code", "class", "functions", "realises"] {
-                if let Some(v) = s(args, f).filter(|v| !v.trim().is_empty()) {
-                    set_field(p, &mut part, f, v)?;
-                }
-            }
-            if s(args, "mechanical") == Some("yes") {
-                part.mechanical = true;
-            }
-            if let Some(specs) = s(args, "specs") {
-                for (key, raw) in parse_specs(specs)? {
-                    set_spec(&mut part, &key, &raw)?;
-                }
-            }
-            part.stamp(&entered(ctx));
+            let part = new_product(args, &|r| find_product(p, r), &entered(ctx))?;
             Ok((vec![Command::AddPart(part.clone())], json!({ "product": part.id.0, "label": part.label() })))
         }
-        "edit_product" => {
+        "edit_product" | "revise_product" => {
             let id = find_product(p, req(args, "product")?)?;
             let mut part = p.parts.get(&id).cloned().ok_or("no such product")?;
-            let key = set_field(p, &mut part, req(args, "field")?, req(args, "value")?)?;
+            let key = set_field(&|r| find_product(p, r), &mut part, req(args, "field")?, req(args, "value")?)?;
             part.provenance.insert(key.clone(), entered(ctx));
             part.tidy();
-            Ok((vec![Command::UpdatePart(part)], json!({ "field": key })))
+            let cmds = vec![Command::UpdatePart(part)];
+            let found = consequences(p, &cmds)?;
+            if name == "edit_product" && !found.is_empty() {
+                return Err(format!("{}: revise it with revise_product, which a person reviews", found.join("; ")));
+            }
+            Ok((cmds, json!({ "field": key, "consequences": found })))
+        }
+        "remove_device_product" => {
+            let device = find_device(p, req(args, "device")?)?;
+            let product = find_product(p, req(args, "product")?)?;
+            let d = p.device(device).map_err(|e| e.to_string())?;
+            let mut parts = d.parts.clone();
+            let at = parts
+                .iter()
+                .position(|r| r.product == product)
+                .ok_or_else(|| format!("{} doesn't use that product", p.full_designation(device)))?;
+            match args.get("quantity").map(|_| quantity(args)).transpose()? {
+                Some(q) if q < parts[at].quantity => parts[at].quantity -= q,
+                _ => {
+                    parts.remove(at);
+                }
+            }
+            let mut cmds = vec![Command::SetDeviceParts { id: device, parts: parts.clone() }];
+            if d.selection.as_ref().is_some_and(|s| !parts.iter().any(|r| r.product == s.product)) {
+                cmds.push(Command::SetSelection { device, selection: None });
+            }
+            let found = consequences(p, &cmds)?;
+            Ok((cmds, json!({ "device": p.full_designation(device), "consequences": found })))
         }
         "verify_product" => {
             let id = find_product(p, req(args, "product")?)?;
             let mut part = p.parts.get(&id).cloned().ok_or("no such product")?;
-            let fields: Vec<String> = match req(args, "fields")?.trim() {
-                "all" => part.field_keys(),
-                list => list.split_whitespace().map(str::to_owned).collect(),
-            };
-            let known = part.fields();
-            for f in &fields {
-                if !known.contains_key(f) {
-                    return Err(format!("{} has no field `{f}`", part.label()));
-                }
-                let v = Verification {
-                    by: ctx.actor.clone(),
-                    on: ctx.at.clone(),
-                    note: s(args, "note").unwrap_or("").to_owned(),
-                    value: part.field_hash(f),
-                };
-                part.verified.insert(f.clone(), v);
-            }
+            let fields =
+                verify_fields(&mut part, req(args, "fields")?, s(args, "note").unwrap_or(""), &ctx.actor, &ctx.at)?;
             Ok((vec![Command::UpdatePart(part)], json!({ "verified": fields })))
         }
         "complete_product" => {
@@ -782,9 +827,35 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                 by: ctx.actor.clone(),
                 on: ctx.at.clone(),
                 note: s(args, "note").unwrap_or("").into(),
-                value: String::new(),
+                // Bound to the definition as it stands: any later change makes it a
+                // placeholder again (F07).
+                value: part.definition_hash(),
             });
             Ok((vec![Command::UpdatePart(part)], json!({ "complete": true })))
+        }
+        "set_verification_policy" => {
+            let flag = |k: &str| -> Result<Option<bool>, String> {
+                match s(args, k) {
+                    None => Ok(None),
+                    Some("yes") => Ok(Some(true)),
+                    Some("no") => Ok(Some(false)),
+                    Some(other) => Err(format!("{k}: `{other}` (yes or no)")),
+                }
+            };
+            let mut policy = p.verification;
+            if let Some(v) = flag("imported")? {
+                policy.imported = v;
+            }
+            if let Some(v) = flag("suggested")? {
+                policy.suggested = v;
+            }
+            if let Some(v) = flag("entered")? {
+                policy.entered = v;
+            }
+            Ok((
+                vec![Command::SetVerificationPolicy(policy)],
+                json!({ "imported": policy.imported, "suggested": policy.suggested, "entered": policy.entered, "safety": "always required" }),
+            ))
         }
         "replace_product" => {
             let (mut cmds, scratch, plan) = replacement(ctx, p, args)?;
@@ -797,23 +868,41 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
             if plan.from == Some(plan.to) {
                 return Err("the device already uses that product".into());
             }
-            cmds.extend(scratch.replacement_commands(&plan).map_err(|e| e.to_string())?);
+            cmds.extend(
+                scratch
+                    .replacement_commands(&plan, s(args, "accept_incompatible") == Some("yes"))
+                    .map_err(|e| e.to_string())?,
+            );
             Ok((cmds, plan_json(&scratch, &plan)))
         }
         "reconcile_terminal" => {
             let device = find_device(p, req(args, "device")?)?;
             let t = terminal(p, device, req(args, "terminal")?)?;
             let entry = p.terminals.get(&t).ok_or("no such terminal")?;
-            if !entry.unreconciled {
+            let computed = p.unmatched_terminals(device).contains(&t);
+            if !entry.unreconciled && !computed {
                 return Err(format!("{} is not waiting for reconciliation", entry.designation));
             }
             let mut cmds = Vec::new();
             if req(args, "action")? == "map" {
                 let to = s(args, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or("map needs `to`")?;
+                p.check_reconcile_target(device, t, to).map_err(|e| e.to_string())?;
                 let parts = p.device(device).map_err(|e| e.to_string())?.parts.clone();
                 cmds.push(Command::ReplaceDevice { id: device, parts, designations: [(t, to.to_owned())].into() });
+            } else if p.terminal_in_use(t)
+                && !p.device_pattern(device).is_some_and(|pattern| pattern.contains(&entry.designation))
+            {
+                // Accepting doesn't reconcile a wired or drawn terminal no product of the device
+                // has: it stays flagged until it is mapped, a product with it is added, or its
+                // wires and drawings are moved or removed (F02).
+                return Err(format!(
+                    "{} is wired or drawn: map it to a terminal of the product, or move or remove its wires and drawings first",
+                    entry.designation
+                ));
             }
-            cmds.push(Command::MarkUnreconciled([(t, false)].into()));
+            if entry.unreconciled {
+                cmds.push(Command::MarkUnreconciled([(t, false)].into()));
+            }
             Ok((cmds, json!({ "terminal": t.0 })))
         }
         "add_device_product" => {
@@ -825,7 +914,12 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                 Some(r) => r.quantity += quantity,
                 None => parts.push(PartRef::to(product, quantity)),
             }
-            Ok((vec![Command::SetDeviceParts { id: device, parts }], json!({ "device": p.full_designation(device) })))
+            let cmds = vec![Command::SetDeviceParts { id: device, parts }];
+            let found = consequences(p, &cmds)?;
+            if !found.is_empty() {
+                return Err(format!("{}: select or replace the product with replace_product", found.join("; ")));
+            }
+            Ok((cmds, json!({ "device": p.full_designation(device) })))
         }
         "add_location_product" => {
             let id = super::structure::find_location(p, req(args, "location")?)?;
@@ -837,6 +931,49 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                 None => l.products.push(PartRef::to(product, quantity)),
             }
             Ok((vec![Command::UpdateLocation(l)], json!({ "location": p.location_designation(id) })))
+        }
+        "link_panel_products" => {
+            let mut cmds = Vec::new();
+            if let Some(item) = s(args, "item") {
+                let id = ecad_model::PanelItemId(
+                    uuid::Uuid::parse_str(item.trim().trim_start_matches("id:"))
+                        .map_err(|_| "item: a layout item's id")?,
+                );
+                let mut it = p.panel_items.get(&id).cloned().ok_or("no such layout item")?;
+                let product = find_product(p, s(args, "product").ok_or("item needs product")?)?;
+                it.product = Some(product);
+                cmds.push(Command::UpdatePanelItem(it));
+                return Ok((cmds, json!({ "linked": [id.0] })));
+            }
+            let (mut linked, mut unknown, mut ambiguous) = (Vec::new(), Vec::new(), Vec::new());
+            for it in p.panel_items.values().filter(|i| i.product.is_none() && !i.part.trim().is_empty()) {
+                let hits: Vec<&Part> = p.parts.values().filter(|x| x.number == it.part.trim()).collect();
+                match hits.as_slice() {
+                    [one] => {
+                        linked.push(
+                            json!({ "item": it.id.0, "part": it.part, "product": one.id.0, "label": one.label() }),
+                        );
+                        cmds.push(Command::UpdatePanelItem(ecad_model::panel::PanelItem {
+                            product: Some(one.id),
+                            ..it.clone()
+                        }));
+                    }
+                    [] => unknown.push(json!({ "item": it.id.0, "part": it.part })),
+                    many => ambiguous.push(format!(
+                        "item {} ({}): {}",
+                        it.id.0,
+                        it.part,
+                        many.iter().map(|x| format!("{} (id:{})", x.label(), x.id.0)).collect::<Vec<_>>().join(", ")
+                    )),
+                }
+            }
+            if !ambiguous.is_empty() {
+                return Err(format!(
+                    "these numbers name products of several makers: link each with item= and product=: {}",
+                    ambiguous.join("; ")
+                ));
+            }
+            Ok((cmds, json!({ "linked": linked, "unknown": unknown })))
         }
         "use_library" => {
             let id = ecad_model::product::LibraryId(uuid::Uuid::parse_str(req(args, "id")?).map_err(|_| "id: a UUID")?);
@@ -856,6 +993,73 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
         }
         other => Err(format!("unknown operation `{other}`")),
     }
+}
+
+/// A new user-created product from `create_product`'s arguments, its values entered.
+pub fn new_product(
+    args: &Value,
+    find: &dyn Fn(&str) -> Result<ProductId, String>,
+    provenance: &ecad_model::product::Provenance,
+) -> Result<Part, String> {
+    let kind = ProductKind::parse(req(args, "kind")?).ok_or("kind: commercial, generic or custom")?;
+    let mut part = Part::fresh(kind, s(args, "number").unwrap_or(""));
+    if let Some(id) = s(args, "id") {
+        part.id = ProductId(uuid::Uuid::parse_str(id).map_err(|_| format!("`{id}` is not a UUID"))?);
+    }
+    for f in ["manufacturer", "description", "code", "class", "functions", "realises"] {
+        if let Some(v) = s(args, f).filter(|v| !v.trim().is_empty()) {
+            set_field(find, &mut part, f, v)?;
+        }
+    }
+    if s(args, "mechanical") == Some("yes") {
+        part.mechanical = true;
+    }
+    if let Some(specs) = s(args, "specs") {
+        for (key, raw) in parse_specs(specs)? {
+            set_spec(&mut part, &key, &raw)?;
+        }
+    }
+    part.stamp(provenance);
+    Ok(part)
+}
+
+/// One field of `part` changed as entered (`edit_product`'s fields), its verification of the
+/// old value no longer applying.
+pub fn edit_field(
+    part: &mut Part,
+    field: &str,
+    value: &str,
+    find: &dyn Fn(&str) -> Result<ProductId, String>,
+    provenance: &ecad_model::product::Provenance,
+) -> Result<String, String> {
+    let key = set_field(find, part, field, value)?;
+    part.provenance.insert(key.clone(), provenance.clone());
+    part.tidy();
+    Ok(key)
+}
+
+/// A person's verification of `part`'s current values (`fields`: keys, or `all`).
+pub fn verify_fields(part: &mut Part, fields: &str, note: &str, by: &str, on: &str) -> Result<Vec<String>, String> {
+    let fields: Vec<String> = match fields.trim() {
+        "all" => part.field_keys(),
+        list => list.split_whitespace().map(str::to_owned).collect(),
+    };
+    let known = part.fields();
+    for f in &fields {
+        if !known.contains_key(f) {
+            return Err(format!("{} has no field `{f}`", part.label()));
+        }
+        let v = Verification { by: by.to_owned(), on: on.to_owned(), note: note.to_owned(), value: part.field_hash(f) };
+        part.verified.insert(f.clone(), v);
+    }
+    Ok(fields)
+}
+
+/// What `cmds` would do to product selections that only a person may settle (F03).
+fn consequences(p: &Project, cmds: &[Command]) -> Result<Vec<String>, String> {
+    let mut after = p.clone();
+    after.apply(Command::Batch(cmds.to_vec())).map_err(|e| e.to_string())?;
+    Ok(p.product_consequences(&after))
 }
 
 fn quantity(args: &Value) -> Result<u32, String> {

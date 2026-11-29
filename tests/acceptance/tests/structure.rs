@@ -83,6 +83,19 @@ fn sorted(mut v: Vec<String>) -> Vec<String> {
     v
 }
 
+/// The checks' findings, but for the one the conveyor has on purpose (M9, F07): its legacy
+/// safety products' data, never verified by a person.
+fn findings(p: &ecad_model::Project) -> Vec<String> {
+    ecad_rules::check(p)
+        .into_iter()
+        .filter(|c| {
+            !(c.rule == "unverified-data"
+                && (c.message.contains("Example EX-ES-2NC") || c.message.contains("Example EX-SR-2CH")))
+        })
+        .map(|c| c.message)
+        .collect()
+}
+
 #[test]
 fn the_conveyor_has_the_roadmap_structure_and_every_device_is_assigned() {
     let p = conveyor().unwrap();
@@ -110,8 +123,8 @@ fn the_conveyor_has_the_roadmap_structure_and_every_device_is_assigned() {
         assert_eq!(p.box_label(b), b.label);
     }
     // Clean: no device outside its box's location, none unassigned.
-    let checks = ecad_rules::check(&p);
-    assert!(checks.is_empty(), "{:?}", checks.iter().map(|c| &c.message).collect::<Vec<_>>());
+    let checks = findings(&p);
+    assert!(checks.is_empty(), "{checks:?}");
     // Reports print full designations.
     let bom = ecad_reports::csv(&p, "bom").unwrap().unwrap();
     assert!(bom.contains("=CONV.DRV+CAB.P-K1 =CONV.DRV+CAB.P-K2"), "{bom}");
@@ -314,7 +327,7 @@ fn reassigning_a_device_is_a_relabelling_and_keeps_everything_else() {
     );
     // Drawn inside the plate's box? It isn't: -Q1 is on page 1 outside any box; the checks
     // stay clean. Moving -M1 out of its box's location is reported.
-    assert!(ecad_rules::check(&q).is_empty());
+    assert!(findings(&q).is_empty(), "{:?}", findings(&q));
     s.handle(UiEvent::Save);
     assert_eq!(changed(&before_files, &files(dir)), ["devices.json"]);
     structure(&mut s, "assign_device", json!({ "tag": "-M1", "location": "+CAB.P" }));
@@ -353,7 +366,7 @@ fn renaming_a_location_relabels_its_devices_and_its_boxes() {
     structure(&mut s, "link_location_box", json!({ "box": b.id.0.to_string(), "location": "" }));
     let q = s.editor().project();
     assert_eq!(q.box_label(&q.boxes[&b.id]), "+CAB.D");
-    assert!(ecad_rules::check(q).is_empty());
+    assert!(findings(q).is_empty(), "{:?}", findings(q));
 }
 
 #[test]

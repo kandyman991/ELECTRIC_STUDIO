@@ -32,6 +32,10 @@ rust_xlsxwriter = { version = "0.104", default-features = false }
 calamine = { version = "0.38", default-features = false }
 # To check a tag table's unpacked size before reading it (the version calamine uses).
 zip = { version = "9", default-features = false }
+# The workbook worker's containment on Linux (M9, F04): resource limits and Landlock
+# (filesystem and network), applied by the worker to itself, no unsafe code of ours.
+rlimit = "0.10"
+landlock = "0.4"
 
 # CADCraft, used as a library and pinned to one upstream commit (see docs/CADCRAFT.md).
 # Only ecad-view may depend on these crates.

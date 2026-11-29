@@ -222,6 +222,11 @@ pub fn prepare_with(
     if actor.is_assistant() && weakens_safety(&commands) {
         return Err("an assistant can't remove or weaken a safety classification (D19)".into());
     }
+    // A change with product consequences is a replacement, whatever its operations (F03): only
+    // a person's reviewed approval applies it.
+    if !project.product_consequences(&scratch).is_empty() {
+        scope.classes.insert(Class::Replace);
+    }
     let title = if title.trim().is_empty() {
         ops.iter().filter_map(|c| registry::find(&c.op)).map(|d| d.title).collect::<Vec<_>>().join(", ")
     } else {
@@ -375,6 +380,11 @@ pub struct Impact {
     /// missed because the device records are the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Item>,
+    /// What the change does to product selections that only a person may settle (M9, F03,
+    /// [`Project::product_consequences`]): it makes the change a replacement, outside any
+    /// automation scope, previewed in the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consequences: Vec<String>,
     pub checks: CheckDelta,
     /// Safety-related items the change touches.
     pub safety_direct: Vec<String>,
@@ -763,6 +773,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     i.safety_direct.dedup();
     i.safety_indirect.sort();
     i.safety_indirect.dedup();
+    i.consequences = before.product_consequences(after);
     i.result = after.content_hash().map_err(|e| e.to_string())?;
     i.digest = format!("sha256:{}", state::sha256(&serde_json::to_vec(&i).unwrap_or_default()));
     progress.step(4, 4, "done");
@@ -914,6 +925,9 @@ pub enum RecordKind {
     Refusal,
     /// An approval issued for the CLI.
     Approval,
+    /// A list imported into the project's catalogue (M9, F06): applied, unchanged, cancelled
+    /// or refused, with the plan's hash, decisions and each row's outcome.
+    Import,
 }
 
 /// An engineering change record (D17), append-only, `changes/<id>.json`.
@@ -1255,6 +1269,10 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
         return Err(refuse("the proposal is outside the approved scope"));
     }
     let mut project = ecad_project::load(dir).map_err(project_err)?;
+    // The reviewed content includes its product objects (F08): missing or damaged ones refuse.
+    if let Some(why) = missing_objects(&project) {
+        return Err(refuse(&why));
+    }
     let impact = match preview(&project, &cs, &Quiet) {
         Ok(i) => i,
         Err(e) => return Err(refuse(&e)),
@@ -1286,6 +1304,18 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
     let extras = state::Extras { workflow: vec![json_file(approval_path(&consumed.id), &consumed), record.file()] };
     ecad_project::save_locked(&project, dir, extras).map_err(project_err)?;
     Ok(record)
+}
+
+/// Why the project's product objects (pinned revisions, assets) don't support an exact
+/// apply: missing or damaged (F08).
+fn missing_objects(p: &Project) -> Option<String> {
+    let missing = p.missing_objects();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "product objects are missing or damaged ({}): restore them first",
+            missing.iter().map(|(prod, what)| format!("{prod}: {what}")).collect::<Vec<_>>().join("; ")
+        )
+    })
 }
 
 /// What a trusted automation run did, or would do.
@@ -1327,6 +1357,9 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
             def.class
         )));
     };
+    if let Some(why) = missing_objects(&project) {
+        return Err(refuse(&why));
+    }
     if !project.automation.allowed.contains(&class) {
         return Err(refuse(&format!(
             "the project's automation scope doesn't allow {} operations (a person sets it in the app)",
@@ -1340,6 +1373,12 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
         return Err(refuse(
             "a change that relabels installed devices is outside any automation scope: use a reviewed change set",
         ));
+    }
+    if !impact.consequences.is_empty() {
+        return Err(refuse(&format!(
+            "the change affects product selections a person must review ({}): use a reviewed change set",
+            impact.consequences.join("; ")
+        )));
     }
     project.apply(Command::Batch(lowered.commands)).map_err(|e| e.to_string())?;
     let mut record = ChangeRecord::new(actor, RecordKind::Automation, def.title, "applied");

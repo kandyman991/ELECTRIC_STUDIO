@@ -5,16 +5,17 @@ merged PR.
 
 ## Where things stand
 
-- **Architecture:** approved and merged (PR #31). All decisions D1–D44 are resolved:
+- **Architecture:** approved and merged (PR #31). All decisions D1–D47 are resolved (D45–D47
+  approved by the owner in the M9 review, 29 Nov 2026):
   - docs/PLATFORM-ARCHITECTURE.md holds the architecture and its decision record;
   - docs/ROADMAP.md holds the milestones and acceptance criteria.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** M9, component library: **implemented** on branch
-  `m9-component-library` (one PR, five internal slices M9a–M9e), open for independent
-  milestone review; not accepted. PR #32 kept unchanged as the historical reference. See
-  "M9 implementation" below, [LIBRARY.md](LIBRARY.md) and the
+- **Current milestone:** M9, component library: **implemented, independent review corrections
+  F01–F09 made** in PR #53 (branch `m9-component-library`), open for ChatGPT's verification;
+  not accepted, not merged. PR #32 kept unchanged as the historical reference. See "M9
+  implementation" and "M9 review corrections" below, [LIBRARY.md](LIBRARY.md) and the
   [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
@@ -681,7 +682,8 @@ Large catalogue (`ecad-bench catalogue`, this sandbox, release build, unqualifie
 At full size every row becomes a product, every re-imported product is unchanged, there are
 no conflicts and every object is intact. The final PR gives the exact-head CI figures.
 
-**Known limitations and technical debt:**
+**Known limitations and technical debt** (as at `b9527f9`; format, library editing, layout
+items and the worker are superseded by "M9 review corrections" below):
 
 - Forward compatibility: format stays 2 (additive). A build from before M9 ignores the new
   product fields and `libraries.json` and would drop them if it saved the project. See the
@@ -702,7 +704,7 @@ no conflicts and every object is intact. The final PR gives the exact-head CI fi
 - BMEcat, ETIM xChange and geometry imports are follow-on milestones.
 - #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
 
-**Decisions for the owner (none blocking review):**
+**Decisions for the owner** (resolved 29 Nov 2026 as D45–D47; see "M9 review corrections"):
 
 1. **Format version.** Keep format 2 with additive M9 data (proposed: pre-release, no
    deployed older builds), or bump to format 3 so pre-M9 builds refuse M9 projects rather
@@ -711,3 +713,90 @@ no conflicts and every object is intact. The final PR gives the exact-head CI fi
    approves them in the app. Confirm this reading of 11.4 and 12.6.
 3. **Direct project-catalogue imports** now fail closed: differences are conflicts to decide,
    instead of the old update-on-import. Confirm, or ask for per-source bases in projects.
+
+## M9 review corrections
+
+Independent review of PR #53 at `b9527f9b7c7c8169d58153f5835ff77004b9a2c3`
+([review](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7256182288)):
+nine findings, F01–F09, all corrected in the same PR in one cycle. M9 is not accepted; PR #53
+stays open for verification; PR #32 stays the historical draft; #39 and #51 stay open.
+
+**Owner decisions** (29 Nov 2026), recorded as D45–D47 in PLATFORM-ARCHITECTURE.md:
+
+- **D45, format 3** for projects with M9 data. Formats 1 and 2 read; identities and content
+  kept; upgraded explicitly when M9 data is first saved, with a notice first (app save
+  message, CLI note) and the format 2 files kept in `.ecad/backup-before-format-3`; older
+  versions refuse format 3; never downgraded; untouched format 2 projects not rewritten;
+  transactional and crash-safe (staged backup, one rename, then the journalled commit);
+  approvals not reused across it (the committed revision changes).
+- **D46, Verify and Replace** are person-controlled classes with no unattended automation:
+  only a person verifies or completes; assistants propose replacements, never approve or apply
+  them; the approval shows the actual mapping and findings; an accepted incompatible draft
+  never releases; AI0's boundaries unchanged.
+- **D47, direct catalogue imports fail closed:** conflicts decided explicitly, nothing
+  overwritten silently, the confirmation bound to the exact plan, reports and records kept,
+  rollback and undo preserved.
+
+**Resolutions and regressions** (acceptance tests in `tests/acceptance/tests/library.rs`):
+
+| Finding | What changed | Regressions |
+| --- | --- | --- |
+| F01 references | `catalogue::resolve_product` everywhere (project and libraries, query, edit, replace, take, CLI, MCP): every reading collected and deduplicated, ambiguity and `id:` collisions refused, no fall-through past an ambiguous preferred library, `lib:<library>/<ref>`, maker-qualified labels, duplicate library names and unopenable libraries handled | `f01_references_collect_every_reading_and_refuse_ambiguity_everywhere` |
+| F02 compatibility | Missing or unparsed ratings are findings; `Device.selection` records product, definition and accepted findings; `incompatible-selection` check and release blocker, re-evaluated on every check; person's mapping validated (exists, role, unique); wired terminals can't be accepted unmatched | `f02_compatibility_needs_the_data_and_an_accepted_draft_never_releases`, `f02_reconciliation_needs_a_real_target_and_wired_terminals_stay_flagged` |
+| F03 bypasses | `Project::product_consequences`; `refresh_product` → Replace; `revise_product`, `remove_device_product` (Replace); `edit_product`/`add_device_product` refuse consequences; change sets gain Replace from their effect; automation refuses; the Session's old part controls (`AddPart`, `UpdatePart`, `PartSize`, `PartContacts`, `RemovePart`, device part edits) go through `product_commands`: previewed with mapping, findings and safety, `ConfirmProductChange { confirm_safety }`; unmatched terminals computed from patterns | `f03_consequential_product_changes_are_reviewed_on_every_path`, `f03_the_app_s_old_part_controls_preview_consequential_changes_with_their_safety_impact`; existing safety test now uses `revise_product` for a classification change (on purpose) |
+| F04 worker | Rewritten `ecad_exchange::worker`: no production in-process parse; Linux containment (rlimits AS 3 GiB, CPU, FSIZE 0, CORE 0, NPROC 0, NOFILE 8; Landlock ABI 4 over all filesystem and TCP access, fully enforced or refused); empty environment; one deadline; kill and reap before joining; capped reply (320 MB); aggregate bounds (5 M cells, 64 MB text); streaming parent admission (`zipsafe::scan`); debug-only misbehaviour hooks; workbook import refused on Windows and macOS. Acceptance uses a real worker binary (`tests/acceptance/src/bin/table-worker.rs`); MCP starts its own | `crates/ecad-cli/tests/worker.rs` (hang, never reads, flood, out-of-bounds reply, crash, Linux containment probe: no file read or write, no TCP, no exec; hostile sparse sheet and garbage in the worker; refusal elsewhere); `zipsafe` scan test (DTD split across chunks) |
+| F05 storage | Every managed library and object path guarded (links, reparse points, non-plain files refused), exclusive temporary files, quarantine validated; `Change` bound to library id, generation and manifest digest; references, aliases, manufacturers, source keys validated before publishing; `ecad library add --expect` bound to library, product bytes and asset contents | `library::tests::changes_are_bound_to_the_exact_library_and_manifest_reviewed`, `links_and_odd_files_in_a_library_are_refused` (Unix); CLI `a_library_is_created_…` (stale product refused) |
+| F06 imports | `ImportReview`: exact plan, commands, impact, project state, source digest; stale decisions and confirmations refused; safety shown and confirmed; reports (`RecordKind::Import`: applied, unchanged, cancelled, refused) written with the next save | `f06_a_direct_import_applies_exactly_what_was_previewed_and_is_reported` |
+| F07 verification | Used products everywhere; no provenance never verification; safety data always required; `VerificationPolicy` and `set_verification_policy` (Verify, not MCP); completion bound to the definition hash; records and packages bring none | `f07_verification_covers_every_used_product_and_no_record_brings_its_own`; conveyor tests updated on purpose (below) |
+| F08 objects | Hash over the canonical closure; closure loaded to a fixed point; pinned revisions validated (identity, damage); missing objects refuse exact applies and automation | `f08_the_content_hash_is_the_referenced_closure_through_refresh_reopen_and_undo` |
+| F09 authoring | Session `CreateLibrary`, `LibraryProduct` (create, edit, verify), `LibraryImport` with conflicts, each previewed and committed against generation and digest; the app's Library authoring panel; `link_panel_products` (PanelItem number → ProductId, ambiguity refused, geometry kept); BOM and cut list by id | `f09_libraries_are_authored_in_the_app_and_layout_items_migrate_to_product_ids` |
+| Format 3 | `written_format`, `backup_before_format_3`, `format_3_note` | `ecad-project` `format_3_only_with_m9_data_with_a_backup_never_downgraded` (no rewrite of format 2, upgrade with backup, interrupted migration, revision change, no downgrade, format 4 refused) |
+
+**Tests changed on purpose** (no acceptance criterion weakened):
+
+- The conveyor's two safety devices (`-S0` EX-ES-2NC, `-K3` EX-SR-2CH) carry legacy product
+  data without provenance. Under F07 that data is unverified and blocks release, so
+  `checks_find_nothing` now expects exactly those two `unverified-data` warnings,
+  `release_validation_is_one_policy_for_every_path` expects exactly those products'
+  verification blockers besides the check errors, and the structure tests ignore only those
+  two findings. The smoke benchmark baseline's `findings` counts change accordingly (conveyor
+  0 → 2, synthetic 0 → 8; content hashes unchanged).
+- The generic-to-commercial acceptance verifies those two products too before release.
+- `two_makers_products_with_one_number_save_and_load_by_id` expects format 2 (no M9 data).
+- `ConfirmProductChange` takes `confirm_safety`; `commit_products` takes the library.
+
+**Local validation** (rustc 1.97; CI uses 1.100.1, which can't be downloaded here):
+`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test
+--workspace` (all targets pass), the official MCP client check and its desktop approval test
+pass. Windows can't be built here; the Windows paths are compile-checked by CI's Windows
+jobs, and their behaviour (workbook refusal, CSV fallback) is in the tests above.
+
+**Benchmarks** (local, valgrind instructions, release build; same machine):
+
+| Measure | M8 main | M9 (b9527f9) | Corrected M9 |
+| --- | --- | --- | --- |
+| open | 13,997,353 | 14,281,445 | 14,064,168 |
+| save | 32,472,240 | 32,463,638 | 32,785,437 (+1.0% vs M8: the format decision reads `project.json`) |
+| check | 29,398,148 | 29,800,657 | 29,630,852 (the per-device scans of the library checks now done once) |
+| edit | — | — | 29,660,579 |
+| hash | 22,399,453 | 22,574,972 | 22,409,103 |
+
+Allocations: open 13,581 blocks (13,579 M8), save 12,208 (12,020 M8). The instruction tool
+warns that save is 11% over the AI0-era baseline file, as it was for M8 already; it is not a
+regression of this cycle. Smoke suite counts match the updated baseline. Large catalogue,
+full size (50,000 products): commit 34.2 s (was 37 s), reopen 1.3 s, re-plan 1.9 s, verify
+3.2 s, peak 1.09 GB (was 1.07 GB).
+
+**Limitations:**
+
+- Excel import is refused on Windows and macOS: no worker containment without unsafe code
+  (owner decision open on a Windows sandbox). CSV imports everywhere.
+- Landlock needs Linux 6.7+ (ABI 4) enabled in the kernel; elsewhere on Linux the worker
+  refuses and workbook import fails closed.
+- Library authoring in the app is a minimal form (create, edit a field, verify, import), not
+  a product editor; no geometry (C2).
+- Packages still aren't signed; real manufacturer files still not validated here.
+- #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
+
+**Final head and CI:** see the PR #53 comment for this cycle (exact head, six job results).
+

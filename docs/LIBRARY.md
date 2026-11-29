@@ -106,13 +106,28 @@ library and reused for the source's next file.
   - no DTD or entity declaration in any XML (XXE, entity expansion);
   - every sheet's extent (cell references and `dimension`) and cell count within bounds, so a
     sparse sheet naming a far-away cell is refused before anything allocates for it.
-- Workbooks are then parsed in the **worker process** (`--table-worker`, a copy of the program)
-  with a time limit and a capped reply checked as untrusted; a crash costs that import.
+- The parent admits a workbook **by streaming** (`zipsafe::scan`): every entry decompressed
+  through a small buffer and counted, its XML scanned for DTDs across chunk boundaries,
+  nothing kept. The worker admits it again in full, sheet extents included.
+- Workbooks are then parsed in the **contained worker** (`--table-worker`, a copy of the
+  program, F04). A subprocess alone is not a sandbox, so the worker contains itself before it
+  reads a byte:
+  - **Linux:** resource limits (3 GiB address space, CPU time, no file written, no core, no
+    new processes, eight file descriptors) and a Landlock ruleset (ABI 4) handling every
+    filesystem and TCP access with no rule allowing any: no file opened, created or executed,
+    no bind or connect. Anything short of full enforcement and it refuses to parse.
+  - **Windows and macOS:** no containment without unsafe code, which the workspace forbids,
+    so workbook import is refused there (CSV still imports). Open for an owner decision.
+  - The parent starts it with an empty environment in `/`, gives the whole exchange one
+    deadline (120 s), kills and reaps it before joining its pipe threads (a thread that still
+    doesn't finish is left, never waited for), caps the reply (320 MB) and checks it against
+    every bound in all: rows, columns, 5 million cells, 64 MB of cell text. A crash, a hang, a
+    worker that never reads, endless output or an out-of-bounds reply costs that import.
+  - Production has no in-process parse: without a worker an import is refused. Tests use the
+    real worker (`ecad`, or the acceptance crate's `table-worker`).
 - No formula is evaluated, no macro run, no external link followed. `.xls`, `.xlsb` and
   `.ods` are refused: save as `.xlsx` or `.csv`.
 - No network, no outside file reads.
-- The worker has no OS memory limit of its own (that needs per-platform system calls the
-  workspace's `unsafe_code = "forbid"` excludes); the admission bounds apply inside it.
 
 **Portable packages** (`package.rs`). One ZIP: `package.json` (format, version, library id and
 name, manufacturers, every product with its revision object, the object list with SHA-256 and
@@ -134,19 +149,72 @@ packages aren't signed yet.
   the project's copy, theirs the library's current revision. Fields only the library changed
   update, project edits are kept, both changed are conflicts (`choices=<field>=library|project`).
   A missing base refuses the refresh and blocks release.
+- **Product references** (F01) are resolved once, everywhere (`catalogue::resolve_product`):
+  `id:<UUID>` (or a bare UUID), the order number, the company code, the manufacturer-qualified
+  label (`Example EX-CT-9`) and the order and old numbers it is known by, all collected and
+  deduplicated. Two products are refused, naming each by id; so is an `id:` selector that is
+  also some product's literal number. In libraries, `lib:<library>/<reference>` names the
+  library; an ambiguous reference in the preferred library stops there (a less preferred one is
+  never used for it); while a listed library can't be opened, unqualified references are
+  refused; a name two listed libraries share is refused (use the id or position).
 - **Replace / select** keeps the device: id, tag, section, location, drawings, wires, PLC
   assignments, layout position. The plan proposes a mapping from each existing terminal to the
   new product's pattern, by designation and then by function; a person confirms or edits it
-  (`mapping=13=23 21=`). Mapped terminals keep their `TerminalId`s and so their wires;
-  unmatched ones are kept and flagged (`unreconciled-terminal`, a release blocker) until a
-  person maps or accepts them (`reconcile_terminal`). Compatibility is checked against the
-  generic definition (realised or declared compatible; ratings at least the definition's; the
-  same coil voltage), larger footprints and clearances are reported, and incompatible products
-  are refused unless accepted explicitly. Replacement and reconciliation are a new class,
-  `replace`: applied only after a person reviewed the mapping, never by automation alone.
+  (`mapping=13=23 21=`): each target must be a terminal of the new pattern, used once, of the
+  same role. Mapped terminals keep their `TerminalId`s and so their wires; unmatched ones are
+  kept and flagged (`unreconciled-terminal`, a release blocker) until a person maps them, adds
+  a product that has them or moves their wires and drawings: a wired or drawn terminal without
+  a match can't simply be accepted (F02).
+- **Compatibility** (F02) is checked against the design definition (the generic product the
+  device was designed with, or the one the new product realises): realised or declared
+  compatible; rated current, power and voltage at least the definition's; the same coil
+  voltage. A required rating that is missing or can't be read is a finding: absent data never
+  implies compatibility. Larger footprints and clearances are reported. An incompatible product
+  is refused unless accepted explicitly; the device's **selection** then records the product,
+  its definition and the findings accepted. The selection is evaluated again by every check and
+  release (after edits, refreshes and reopening): `incompatible-selection` blocks release while
+  a finding stands, so an accepted draft never becomes releasable. This is not M11's
+  requirements engine.
+- **Consequential changes** (F03, D46) go through one test, `Project::product_consequences`,
+  whatever the path (registry, change sets, CLI automation, the app's part controls): a wired
+  or drawn terminal newly without a terminal of the device's products; a selection newly
+  incompatible or no longer among the device's products; a first product for a device already
+  wired, drawn or safety-related; a device's last product removed; a used product's kind,
+  class, safety, mechanical or realised definition changed. Such a change is a replacement:
+  `refresh_product`, `revise_product` and `remove_device_product` are the `replace` class;
+  `edit_product` and `add_device_product` refuse it (ordinary data, accessory and quantity
+  edits stay ordinary); a change set gains the `replace` class from its effect; automation
+  refuses it; the app previews it with its mapping, findings and safety impact, a safety impact
+  confirmed explicitly. Unmatched terminals are computed from the products' terminal patterns,
+  not only stored as flags, so no path can drop one silently.
+- **Layout items** (F09): rails and ducts named their part by number. `link_panel_products`
+  migrates them to product ids, explicitly and previewed: each number naming exactly one
+  project product is linked (quantities, positions, lengths and the number kept); a number
+  two makers share is refused (link each item with `item=` and `product=`); unknown numbers
+  are listed and left. The BOM and the cut list order linked items by the product; a product a
+  layout item names can't be removed.
 - **User-created products** (`create_product`): generic, custom or commercial, entered and
   unverified. `complete_product` and `verify_product` are a person's acts (class `verify`):
-  assistants can't, automation can't `--apply` them.
+  assistants can't, automation can't `--apply` them. A completion is bound to the product's
+  definition as it stands (its hash): any later change makes it a placeholder again.
+- **Verification** (F07): every product in use participates (device products, design
+  definitions, location products, layout items). No provenance is never verification. All
+  data of a safety-related device's products is always required, whatever the policy; for
+  the rest the project's policy decides by origin (`set_verification_policy`, a person's act:
+  imported and suggested by default, entered optionally). A verification is bound to the value
+  verified. Records (`add_catalogue_part`), lists and packages bring no verification or
+  completion: only a person verifies, here.
+- **Direct imports into a project** (F06, D47): the preview keeps the exact plan, the exact
+  commands, their impact (product consequences and safety included), the project state and
+  the source's digest. Confirming applies those commands, only if the project is unchanged; a
+  decision on an older state is refused; a safety impact needs an explicit confirmation. Each
+  import (applied, unchanged, cancelled or refused) leaves a report, written with the
+  engineering files in the next save, one transaction.
+- **Objects** (F08): the content hash covers the canonical closure — each pinned revision, the
+  assets that revision names (even ones the current copy no longer does) and the current
+  assets — loaded to a fixed point on open. Earlier revisions retained after a refresh stay
+  in `objects/` (history) and aren't content. A missing, damaged or foreign pinned revision is
+  reported, blocks release and refuses exact applies and automation.
 - **Mechanical products** go in a location (`add_location_product`: an enclosure, plates,
   rails) and appear in the BOM under it; accessories go on a device beside its product
   (`add_device_product`).
@@ -165,8 +233,42 @@ packages aren't signed yet.
   (`library_search`, `preview_replacement`, `prepare_take_product`, ...). Library imports and
   `use_library` are not offered; verification proposals from assistants are refused.
 - Desktop: the Library window (search, take, refresh, preview a replacement, verify, the
-  project's products) and the product-change preview (terminal mapping, conflicts to decide,
-  safety impact); the Parts window's list import is previewed and confirmed the same way.
+  project's products) and the product-change preview (terminal mapping, compatibility and
+  consequence findings, conflicts to decide, safety impact with its own confirmation); the
+  Parts window's part controls and list import are previewed and confirmed the same way.
+  **Library authoring** (F09): create a library and list it for the project; create, edit and
+  verify its products; import a list with conflicts decided; each previewed and committed as
+  one revision against the generation and manifest digest previewed (a library changed
+  meanwhile refuses it). No CAD or geometry editing (C2).
+- `ecad library add <lib> <project> <product>`: the dry run prints the plan to pass to
+  `--apply --expect`: a digest of the library (id, generation, manifest digest), the
+  product's exact revision bytes and its assets' contents (F05). A generation alone no longer
+  binds it.
+
+## Project format 3 (D45)
+
+A project with M9 data (products beyond the format 2 fields, objects, libraries, selections,
+flagged terminals, location or layout products, a verification policy) is written in format
+3; one without is written in format 2, byte for byte as before, and an untouched format 2
+project is never rewritten. The first save that persists M9 data says so first (the app's
+save message, the CLI's note), copies the folder's format 2 files to
+`.ecad/backup-before-format-3` (staged, then one rename; an interrupted copy is cleaned and
+redone) and commits as always, transactionally. Formats 1, 2 and 3 are read; older versions
+refuse format 3; a format 3 project is never written back as format 2. The committed revision
+changes with the format, so an approval of the format 2 revision can't be applied after it.
+
+## Library storage integrity (F05)
+
+Every managed path — the manifest, its staging file, the objects folder, each object and its
+temporary file, quarantine targets, the format 3 backup — is checked before any I/O: a link
+(or a Windows reparse point) or anything other than a plain file or folder where one is
+expected is refused, never followed. Temporary files are created exclusively (`create_new`).
+A library change is bound to the library's id, generation and manifest digest, rechecked
+under the lock: a change made outside Electric Studio that kept the generation, or another
+library put in the folder, refuses it. Before publishing, a change is validated: no product
+twice, every manufacturer reference known, no number or order number naming two products of
+one maker, every source key naming a product the library will have, every asset present
+and matching its hash. History and recovery are unchanged.
 
 ## Known limitations
 
@@ -175,9 +277,10 @@ packages aren't signed yet.
 - A list imported straight into a project's catalogue (the Parts window) has no last-import
   base: every difference from an existing product is a conflict. Repeated imports belong in a
   library.
-- Panel items (`PanelItem.part`, rails and ducts on a layout) still name their part by number
-  for the cut list; mechanical BOM lines come from location products.
 - Packages aren't signed; manifests and hashes give integrity, not authentication.
-- The workbook worker has time and output limits but no OS memory limit.
+- Excel workbooks import only on Linux, where the worker is contained (Landlock and resource
+  limits); on Windows and macOS they are refused (no containment without unsafe code), CSV
+  works everywhere. A Windows sandbox (AppContainer or a job object with a restricted token)
+  needs an owner decision on a reviewed unsafe boundary or a vetted crate.
 - Real manufacturer files are not in the public repository; interoperability with them has not
   been validated here.

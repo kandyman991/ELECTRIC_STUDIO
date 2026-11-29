@@ -52,8 +52,48 @@ use serde::{Deserialize, Serialize};
 pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
-/// The format this program writes. It reads this and format 1.
-pub const FORMAT: u32 = 2;
+/// The newest format this program writes: format 3 for projects with M9 component-library
+/// data, so builds that read only format 2 refuse them rather than silently drop that data
+/// (owner decision, 29 Nov 2026). It reads formats 1, 2 and 3.
+pub const FORMAT: u32 = 3;
+/// The format written for a project without M9 data, never upgraded needlessly.
+pub const FORMAT_BASE: u32 = 2;
+
+/// Whether a project carries M9 component-library data that a format 2 reader would drop.
+pub fn uses_m9(project: &Project) -> bool {
+    let legacy = |p: &Part| {
+        let plain = Part {
+            id: p.id,
+            number: p.number.clone(),
+            manufacturer: p.manufacturer.clone(),
+            description: p.description.clone(),
+            code: p.code.clone(),
+            contacts: p.contacts.clone(),
+            width: p.width,
+            height: p.height,
+            depth: p.depth,
+            ..Part::new("")
+        };
+        plain == *p
+    };
+    !project.objects.is_empty()
+        || !project.libraries.is_empty()
+        || !project.verification.is_default()
+        || project.parts.values().any(|p| !legacy(p))
+        || project.devices.values().any(|d| d.selection.is_some())
+        || project.terminals.values().any(|t| t.unreconciled)
+        || project.structure.locations.values().any(|l| !l.products.is_empty())
+        || project.panel_items.values().any(|i| i.product.is_some())
+}
+
+/// The format a save of `project` into `dir` writes: 3 with M9 data or once the folder is
+/// format 3 (never downgraded), else 2 (a format 2 project without M9 data is left as it is).
+pub fn written_format(project: &Project, dir: &Path) -> u32 {
+    if uses_m9(project) || format_of(dir).is_ok_and(|f| f >= FORMAT) { FORMAT } else { FORMAT_BASE }
+}
+
+/// Where the first format 3 save keeps the folder's previous files, recoverable.
+pub const BACKUP: &str = ".ecad/backup-before-format-3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
@@ -131,6 +171,9 @@ struct ProjectFile {
     /// Operation classes trusted automation may apply (AI0, D42).
     #[serde(default, skip_serializing_if = "ecad_model::policy::Automation::is_empty")]
     automation: ecad_model::policy::Automation,
+    /// What a release needs verified besides safety data (M9, format 3).
+    #[serde(default, skip_serializing_if = "ecad_model::product::VerificationPolicy::is_default")]
+    verification: ecad_model::product::VerificationPolicy,
     pages: Vec<Page>,
 }
 
@@ -185,6 +228,9 @@ struct DeviceFile {
     section: Option<ecad_model::SectionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<ecad_model::LocationId>,
+    /// M9 (format 3): its design definition and selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<ecad_model::product::Selection>,
 }
 
 /// `structure.json` (M8): written only when the project has sections, locations or a
@@ -250,6 +296,7 @@ impl DeviceFile {
             parts,
             section: d.section,
             location: d.location,
+            selection: d.selection.clone(),
         }
     }
 
@@ -269,6 +316,7 @@ impl DeviceFile {
             parts,
             section: self.section,
             location: self.location,
+            selection: self.selection,
             ..Device::new(self.id, &self.tag, &self.description)
         }
     }
@@ -382,11 +430,11 @@ fn symbol_file_name(id: &str) -> Result<String> {
 }
 
 /// Every file of a project, as (path inside the folder, contents).
-pub(crate) fn render(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
+pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     let pages: Vec<Page> = project.pages_in_order().into_iter().cloned().collect();
     let head = ProjectFile {
-        format: FORMAT,
+        format,
         name: project.name.clone(),
         sheet: Some(project.sheet),
         info: project.info.clone(),
@@ -394,6 +442,7 @@ pub(crate) fn render(project: &Project) -> Result<Vec<(String, Vec<u8>)>> {
         wire_lengths: project.wire_length_settings,
         safety_related: project.safety_related.iter().copied().collect(),
         automation: project.automation.clone(),
+        verification: project.verification,
         pages,
     };
     files.push(("project.json".to_owned(), render_json(Path::new("project.json"), &head)?));
@@ -535,7 +584,7 @@ pub fn save_with(
     expected: Option<Fingerprint>,
     extras: state::Extras,
 ) -> Result<(Fingerprint, Revision)> {
-    let files = render(project)?;
+    let files = render(project, written_format(project, dir))?;
     for d in [dir.to_owned(), dir.join("pages"), dir.join("symbols"), dir.join("underlays")] {
         std::fs::create_dir_all(&d).map_err(io(&d))?;
     }
@@ -552,7 +601,7 @@ pub fn save_with(
 /// [`save_with`] for a caller that holds the folder's [`store::Lock`] and has recovered it
 /// (an apply that checked the folder, the proposal and its approval under the same lock).
 pub fn save_locked(project: &Project, dir: &Path, extras: state::Extras) -> Result<(Fingerprint, Revision)> {
-    let files = render(project)?;
+    let files = render(project, written_format(project, dir))?;
     for d in [dir.to_owned(), dir.join("pages"), dir.join("symbols"), dir.join("underlays")] {
         std::fs::create_dir_all(&d).map_err(io(&d))?;
     }
@@ -573,7 +622,7 @@ pub fn save_locked(project: &Project, dir: &Path, extras: state::Extras) -> Resu
             let uncertain = || ProjectError::CommitUncertain(dir.to_owned());
             store::recover(dir).map_err(|_| uncertain())?;
             let verification = state::verify(dir, &state::Quiet).map_err(|_| uncertain())?;
-            let expected = content_digest(project).map_err(|_| uncertain())?;
+            let expected = content_digest(project, dir).map_err(|_| uncertain())?;
             let revision = verification.committed.clone().ok_or_else(uncertain)?;
             if !verification.clean()
                 || revision.content != expected
@@ -599,6 +648,7 @@ fn commit_rendered(
     if !v.unsafe_paths.is_empty() || (v.committed.is_some() && !v.clean()) {
         return Err(ProjectError::External { dir: dir.to_owned(), summary: v.summary() });
     }
+    backup_before_format_3(dir, files)?;
     // Durable objects first (M9): staged before the products that name them are published;
     // an interrupted save leaves unreferenced objects at most, never a dangling reference.
     if !project.objects.is_empty() {
@@ -614,6 +664,42 @@ fn commit_rendered(
     Ok((fingerprint(dir)?, revision))
 }
 
+/// Before the first save in format 3 (M9 data persisted for the first time), keep the folder's
+/// previous engineering files in [`BACKUP`]: the original stays recoverable. Copied to a
+/// staging folder and moved into place in one rename; an interrupted copy leaves no backup and
+/// no change, and the commit that follows is the journalled transaction as always.
+fn backup_before_format_3(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let upgrading = files.iter().any(|(n, b)| n == "project.json" && format_in(b) == Some(FORMAT));
+    let Ok(old) = format_of(dir) else { return Ok(()) };
+    let backup = dir.join(BACKUP);
+    if !upgrading || old >= FORMAT || backup.exists() {
+        return Ok(());
+    }
+    let staging = dir.join(format!("{BACKUP}.ecad-new"));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(io(&staging))?;
+    }
+    for name in store::project_files(dir)? {
+        state::check_on_disk(dir, &name).map_err(|reason| ProjectError::Canonical { path: dir.join(&name), reason })?;
+        let to = staging.join(&name);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        }
+        std::fs::copy(dir.join(&name), &to).map_err(io(&to))?;
+    }
+    let note = format!(
+        "The project as it was in format {old}, before its first format 3 save (M9). To go back, copy these files over the project's.\n"
+    );
+    std::fs::write(staging.join("README.txt"), note).map_err(io(&staging))?;
+    std::fs::rename(&staging, &backup).map_err(io(&backup))?;
+    store::sync_dir(&dir.join(".ecad"));
+    Ok(())
+}
+
+fn format_in(project_json: &[u8]) -> Option<u32> {
+    serde_json::from_slice::<serde_json::Value>(project_json).ok()?.get("format")?.as_u64().map(|f| f as u32)
+}
+
 /// What a project folder holds now, to tell whether someone else saved over it: a hash of
 /// every project file's name and contents. An empty or missing folder has one too.
 pub type Fingerprint = u64;
@@ -621,8 +707,9 @@ pub type Fingerprint = u64;
 /// The folder's [`Fingerprint`].
 /// The engineering content identity of `project` as a committed revision names it (the digest
 /// of its rendered files): what the folder's revision would say if `project` were saved.
-pub fn content_digest(project: &Project) -> Result<String> {
-    let hashed: Vec<(String, String)> = render(project)?.into_iter().map(|(n, b)| (n, state::sha256(&b))).collect();
+pub fn content_digest(project: &Project, dir: &Path) -> Result<String> {
+    let hashed: Vec<(String, String)> =
+        render(project, written_format(project, dir))?.into_iter().map(|(n, b)| (n, state::sha256(&b))).collect();
     Ok(state::digest(hashed.iter().map(|(n, h)| (n.as_str(), h.as_str()))))
 }
 
@@ -670,9 +757,20 @@ pub fn format_of(dir: &Path) -> Result<u32> {
 /// the folder holds a project of an older format (it then no longer opens in older versions).
 pub fn upgrade_note(dir: &Path) -> Option<String> {
     let found = format_of(dir).ok()?;
-    (found < FORMAT).then(|| {
+    (found < FORMAT_BASE).then(|| {
         format!(
-            "this saves the project in format {FORMAT}; versions of Electric Studio that read only format {found} can't open it any more"
+            "this saves the project in format {FORMAT_BASE}; versions of Electric Studio that read only format {found} can't open it any more"
+        )
+    })
+}
+
+/// What to tell a person when saving `project` into `dir` upgrades it to format 3 (its first
+/// M9 data): older versions then refuse it, and the original is kept in [`BACKUP`].
+pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
+    let found = format_of(dir).ok()?;
+    (found < FORMAT && written_format(project, dir) == FORMAT).then(|| {
+        format!(
+            "this saves the project in format {FORMAT} (component-library data): versions of Electric Studio that read only format {found} refuse it; the format {found} files are kept in {BACKUP}"
         )
     })
 }
@@ -799,6 +897,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
     // Through the command, so a hand-edited file can't bring in settings the editor would refuse.
     project.apply(Command::SetWireLengthSettings(head.wire_lengths)).map_err(model(&path))?;
     project.apply(Command::SetAutomation(head.automation.clone())).map_err(model(&path))?;
+    project.apply(Command::SetVerificationPolicy(head.verification)).map_err(model(&path))?;
     let legacy = head.format < 2;
     let mut pages = head.pages;
     if legacy {
@@ -844,15 +943,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
     // Objects the products reference (M9), each checked against its name. A missing or damaged
     // one is left out: checks and release validation report it, and what depends on it (a
     // refresh) is refused; the project still opens.
-    let mut loaded = std::collections::BTreeMap::new();
-    for name in project.referenced_objects() {
-        if let Ok(Some(bytes)) = objects::read(dir, &name) {
-            loaded.insert(name, ecad_model::product::Object::new(bytes));
-        }
-    }
-    if !loaded.is_empty() {
-        project.apply(Command::AddObjects(loaded)).map_err(model(&dir.join(objects::DIR)))?;
-    }
+    load_closure(dir, &mut project)?;
     let path = dir.join("libraries.json");
     if path.exists() {
         let libraries: Vec<ecad_model::product::LibraryRef> = read_json(&path)?;
@@ -1233,6 +1324,29 @@ fn legacy_sheet(project: &Project) -> Sheet {
     Sheet::around(lo, hi)
 }
 
+/// Load the canonical object closure of `project`'s products from `dir` (F08): the pinned
+/// revisions first, then the assets they name (which a revision only reveals once read), until
+/// nothing new is referenced. Missing or damaged objects are left out for checks to report.
+pub(crate) fn load_closure(dir: &Path, project: &mut Project) -> Result<()> {
+    loop {
+        let mut loaded = std::collections::BTreeMap::new();
+        for name in project.referenced_objects() {
+            if project.objects.contains_key(&name) {
+                continue;
+            }
+            if let Ok(Some(bytes)) = objects::read(dir, &name) {
+                loaded.insert(name, ecad_model::product::Object::new(bytes));
+            }
+        }
+        if loaded.is_empty() {
+            return Ok(());
+        }
+        project
+            .apply(Command::AddObjects(loaded))
+            .map_err(|source| ProjectError::Model { path: dir.join(objects::DIR), source })?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,7 +1373,56 @@ mod tests {
         let q = load(dir.path()).unwrap();
         assert_eq!(q, p);
         assert_eq!(q.parts_numbered("EX-CT-24DC").len(), 2);
+        // No M9 data: written as format 2, readable by older versions (D45).
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_BASE);
+    }
+
+    /// D45: format 2 projects stay format 2 until M9 data is saved; then format 3, with the
+    /// format 2 files kept recoverable; never downgraded; a newer format refused.
+    #[test]
+    fn format_3_only_with_m9_data_with_a_backup_never_downgraded() {
+        let p = ecad_model::conveyor::conveyor().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        save(&p, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_BASE);
+        let untouched = std::fs::read(dir.path().join("project.json")).unwrap();
+        save(&load(dir.path()).unwrap(), dir.path()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("project.json")).unwrap(), untouched, "not rewritten");
+        assert!(!dir.path().join(BACKUP).exists());
+        assert!(format_3_note(&p, dir.path()).is_none());
+        // M9 data: a library listed. The note comes first; the save upgrades, keeping the
+        // original files.
+        let mut m9 = load(dir.path()).unwrap();
+        m9.apply(Command::SetLibraries(vec![ecad_model::product::LibraryRef {
+            id: ecad_model::product::LibraryId(uuid::Uuid::new_v4()),
+            name: "Company".into(),
+            path: "../lib".into(),
+        }]))
+        .unwrap();
+        assert!(format_3_note(&m9, dir.path()).unwrap().contains("format 3"));
+        let before = committed_digest(dir.path());
+        // An interrupted earlier migration left a staging folder: cleaned, then completed.
+        std::fs::create_dir_all(dir.path().join(format!("{BACKUP}.ecad-new"))).unwrap();
+        save(&m9, dir.path()).unwrap();
         assert_eq!(format_of(dir.path()).unwrap(), FORMAT);
+        assert_eq!(std::fs::read(dir.path().join(BACKUP).join("project.json")).unwrap(), untouched);
+        assert!(dir.path().join(BACKUP).join("README.txt").exists());
+        assert!(!dir.path().join(format!("{BACKUP}.ecad-new")).exists());
+        assert_eq!(load(dir.path()).unwrap(), m9, "identities and content kept");
+        // The revision changed: an approval of the format 2 revision can't be used.
+        assert_ne!(committed_digest(dir.path()), before);
+        // Never downgraded, even with the M9 data gone.
+        save(&p, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT);
+        // A newer format is refused, not read.
+        let path = dir.path().join("project.json");
+        let text = std::fs::read_to_string(&path).unwrap().replace("\"format\": 3", "\"format\": 4");
+        std::fs::write(&path, text).unwrap();
+        assert!(load(dir.path()).unwrap_err().to_string().contains("newer"));
+    }
+
+    fn committed_digest(dir: &Path) -> String {
+        format!("{:?}", state::committed(dir).unwrap())
     }
 
     #[test]

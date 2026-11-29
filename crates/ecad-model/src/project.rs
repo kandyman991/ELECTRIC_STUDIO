@@ -194,6 +194,10 @@ pub struct Device {
     /// Where it is installed (M8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationId>,
+    /// The design definition and product selection (M9): kept so compatibility is evaluated
+    /// again after every edit, refresh and reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<crate::product::Selection>,
 }
 
 impl Device {
@@ -205,6 +209,7 @@ impl Device {
             parts: Vec::new(),
             section: None,
             location: None,
+            selection: None,
         }
     }
 }
@@ -706,6 +711,13 @@ pub enum Command {
     RemoveObjects(Vec<String>),
     /// The libraries the project uses, in order of preference.
     SetLibraries(Vec<crate::product::LibraryRef>),
+    /// A device's design definition and product selection (`None`: none recorded).
+    SetSelection {
+        device: DeviceId,
+        selection: Option<crate::product::Selection>,
+    },
+    /// Which product data a release needs verified (safety-related data always).
+    SetVerificationPolicy(crate::product::VerificationPolicy),
     /// Flag terminals left unmatched by a replacement (`true`), or clear the flag once a person
     /// reconciled them (12.6).
     MarkUnreconciled(BTreeMap<TerminalId, bool>),
@@ -1064,6 +1076,10 @@ pub struct Project {
     /// (company library first): `libraries.json` (M9).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<crate::product::LibraryRef>,
+    /// What product data a release needs verified besides safety-related data, which is always
+    /// required (M9, 11.4); `project.json`.
+    #[serde(default, skip_serializing_if = "crate::product::VerificationPolicy::is_default")]
+    pub verification: crate::product::VerificationPolicy,
 }
 
 /// Title-block fields of a project. All free text.
@@ -2472,6 +2488,20 @@ impl Project {
                 }
                 Ok(Command::SetLibraries(std::mem::replace(&mut self.libraries, libraries)))
             }
+            Command::SetSelection { device, selection } => {
+                if let Some(s) = &selection {
+                    for id in std::iter::once(&s.product).chain(&s.definition) {
+                        if !self.parts.contains_key(id) {
+                            return Err(ModelError::UnknownPart(id.0.to_string()));
+                        }
+                    }
+                }
+                let d = self.devices.get_mut(&device).ok_or(ModelError::NoDevice(device))?;
+                Ok(Command::SetSelection { device, selection: std::mem::replace(&mut d.selection, selection) })
+            }
+            Command::SetVerificationPolicy(policy) => {
+                Ok(Command::SetVerificationPolicy(std::mem::replace(&mut self.verification, policy)))
+            }
             Command::MarkUnreconciled(flags) => {
                 for t in flags.keys() {
                     self.terminals.get(t).ok_or(ModelError::NoTerminal(t.0))?;
@@ -2489,8 +2519,12 @@ impl Project {
                 let mut users: Vec<&str> = self
                     .devices
                     .values()
-                    .filter(|d| d.parts.iter().any(|p| p.product == id))
+                    .filter(|d| {
+                        d.parts.iter().any(|p| p.product == id)
+                            || d.selection.as_ref().is_some_and(|s| s.definition == Some(id))
+                    })
                     .map(|d| d.tag.as_str())
+                    .chain(self.panel_items.values().filter(|i| i.product == Some(id)).map(|i| i.part.as_str()))
                     .chain(
                         self.structure
                             .locations

@@ -694,6 +694,7 @@ fn cabinet_layout(b: &mut Builder) -> Result<()> {
             length,
             vertical,
             part: String::new(),
+            product: None,
         }))
         .map(drop)
     };

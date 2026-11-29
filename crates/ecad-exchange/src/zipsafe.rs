@@ -122,6 +122,77 @@ pub fn admit(bytes: &[u8], limits: &Limits) -> Result<Admitted, String> {
     Ok(Admitted { entries })
 }
 
+/// [`admit`] without keeping anything (F04): every entry is still decompressed and counted,
+/// through a small buffer, and its XML scanned for DTDs across chunk boundaries; only the names
+/// are returned. For a parent that hands the archive to a worker, which admits it again in
+/// full.
+pub fn scan(bytes: &[u8], limits: &Limits) -> Result<Vec<String>, String> {
+    if bytes.len() > limits.max_file {
+        return Err(format!("the file is over {} MB", limits.max_file >> 20));
+    }
+    if !bytes.starts_with(b"PK\x03\x04") && !bytes.starts_with(b"PK\x05\x06") {
+        return Err("not a ZIP archive".into());
+    }
+    let mut zip =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a readable archive: {e}"))?;
+    if zip.len() > limits.max_entries {
+        return Err(format!("over {} entries in the archive", limits.max_entries));
+    }
+    let mut seen = BTreeSet::new();
+    let mut total = 0u64;
+    let mut names = Vec::new();
+    let mut buf = vec![0u8; 1 << 16];
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
+        let name = entry.name().map_err(|e| format!("entry {i}: {e}"))?.into_owned();
+        check_name(&name)?;
+        if entry.is_symlink() {
+            return Err(format!("`{name}` is a symbolic link: refused"));
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(format!("`{name}` appears twice (or differs only in case)"));
+        }
+        if entry.is_dir() {
+            continue;
+        }
+        let packed = entry.compressed_size();
+        let cap = limits.max_entry.min(limits.max_total - total.min(limits.max_total));
+        let lower = name.to_lowercase();
+        let xml = lower.ends_with(".xml") || lower.ends_with(".rels") || lower.ends_with(".vml");
+        // The last bytes of the previous chunk, so a declaration split across chunks is seen.
+        let mut tail: Vec<u8> = Vec::new();
+        let mut read = 0u64;
+        loop {
+            let n = entry.read(&mut buf).map_err(|e| format!("`{name}`: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            read += n as u64;
+            if read > cap {
+                return Err(format!(
+                    "`{name}` unpacks past the limit ({} MB per entry, {} MB in all): refused as a possible archive bomb",
+                    limits.max_entry >> 20,
+                    limits.max_total >> 20
+                ));
+            }
+            if xml {
+                let mut window = std::mem::take(&mut tail);
+                window.extend_from_slice(&buf[..n]);
+                if declares_dtd(&window) {
+                    return Err(format!("`{name}` declares a DTD or entities: refused (XXE)"));
+                }
+                tail = window[window.len().saturating_sub(16)..].to_vec();
+            }
+        }
+        total += read;
+        if read > (1 << 20) && packed > 0 && read / packed > limits.max_ratio {
+            return Err(format!("`{name}` unpacks {}:1: refused as a possible archive bomb", read / packed));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -157,5 +228,20 @@ pub(crate) mod tests {
         assert!(admit(&zip_of(&many, false), &LIMITS).is_err());
         assert!(admit(b"PK\x03\x04 not really", &LIMITS).is_err());
         assert!(admit(b"plain", &LIMITS).is_err());
+    }
+
+    #[test]
+    fn scanning_refuses_what_admitting_does_and_keeps_nothing() {
+        assert_eq!(scan(&zip_of(&[("a.txt", b"ok")], false), &LIMITS).unwrap(), vec!["a.txt".to_owned()]);
+        for name in ["../evil", "/abs", "a\\b", "c:/x", "a/./b", "con.txt"] {
+            assert!(scan(&zip_of(&[(name, b"x")], false), &LIMITS).is_err(), "{name}");
+        }
+        assert!(scan(&zip_of(&[("A.txt", b"1"), ("a.txt", b"2")], false), &LIMITS).is_err());
+        let bomb = vec![0u8; 3 << 20];
+        assert!(scan(&zip_of(&[("bomb", &bomb)], true), &LIMITS).unwrap_err().contains("bomb"));
+        // A DTD split across the scan's chunk boundary.
+        let mut xml = vec![b' '; (1 << 16) - 4];
+        xml.extend_from_slice(b"<!DOCTYPE x []><x/>");
+        assert!(scan(&zip_of(&[("x.xml", &xml)], false), &LIMITS).unwrap_err().contains("XXE"));
     }
 }

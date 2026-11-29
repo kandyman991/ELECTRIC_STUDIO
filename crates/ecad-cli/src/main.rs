@@ -171,7 +171,17 @@ fn automate(dir: &str, op: &str, v: serde_json::Value, a: &Args, args: &[String]
     if a.apply {
         before_save(dir, a.accept_conversion)?;
     }
+    let was = ecad_project::format_of(Path::new(dir)).ok();
     let done = ecad_editor::change::automate(Path::new(dir), op, &v, a.apply, ecad_editor::change::Actor::cli(args))?;
+    // The first save of M9 data upgraded the project to format 3 (D45): say so.
+    if let (Some(was), Ok(now)) = (was, ecad_project::format_of(Path::new(dir)))
+        && was < now
+    {
+        eprintln!(
+            "note: {dir}: saved in format {now} (component-library data): versions that read only format {was} refuse it; the format {was} files are kept in {}",
+            ecad_project::BACKUP
+        );
+    }
     if a.json {
         println!(
             "{}",

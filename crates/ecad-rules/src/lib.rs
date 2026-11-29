@@ -96,6 +96,11 @@ pub const RULES: &[(&str, Severity, &str)] = &[
     ),
     ("missing-object", Severity::Error, "A product's pinned library revision or asset is missing or damaged"),
     (
+        "incompatible-selection",
+        Severity::Warning,
+        "A device's selected product isn't compatible with its design definition (or a draft accepted findings): release is blocked",
+    ),
+    (
         "unverified-data",
         Severity::Warning,
         "Product data that needs a person's verification (imported, suggested, or on a safety-related device) has none",
@@ -198,20 +203,35 @@ impl Out<'_> {
 /// undrawn ones too.
 fn products(out: &mut Out) {
     let p = out.project;
-    let first = |d: ecad_model::DeviceId| p.functions_of(d).map(|f| f.id).min();
+    // Each device's first drawing, found once.
+    let mut firsts: std::collections::BTreeMap<ecad_model::DeviceId, ecad_model::FunctionId> =
+        std::collections::BTreeMap::new();
+    for f in p.functions.values() {
+        let e = firsts.entry(f.device).or_insert(f.id);
+        if f.id < *e {
+            *e = f.id;
+        }
+    }
+    let first = |d: ecad_model::DeviceId| firsts.get(&d).copied();
     for u in p.unresolved_selections() {
         if let Some(f) = first(u.device) {
             out.at_function("unresolved-selection", f, format!("{} is to be selected: {}", u.designation, u.why));
         }
     }
-    for t in p.terminals.values().filter(|t| t.unreconciled) {
-        let drawn = p.functions.values().filter(|f| f.terminals.values().any(|x| *x == t.id)).map(|f| f.id).min();
+    for (name, id, designation) in p.unreconciled_terminals() {
+        let Some(t) = p.terminals.get(&id) else { continue };
+        let drawn = p.functions.values().filter(|f| f.terminals.values().any(|x| *x == id)).map(|f| f.id).min();
         if let Some(f) = drawn.or_else(|| first(t.device)) {
-            let name = p.full_designation(t.device);
+            out.at_function("unreconciled-terminal", f, format!("{name}:{designation} has no terminal of its product"));
+        }
+    }
+    for d in p.devices.values() {
+        let issues = p.selection_issues(d.id);
+        if let (false, Some(f)) = (issues.is_empty(), first(d.id)) {
             out.at_function(
-                "unreconciled-terminal",
+                "incompatible-selection",
                 f,
-                format!("{name}:{} has no terminal of the new product", t.designation),
+                format!("{}: {}", p.full_designation(d.id), issues.join("; ")),
             );
         }
     }
@@ -776,6 +796,7 @@ mod tests {
                 "unreconciled-terminal",
                 "missing-object",
                 "unverified-data",
+                "incompatible-selection",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));

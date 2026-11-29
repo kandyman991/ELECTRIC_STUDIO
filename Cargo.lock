@@ -1303,6 +1303,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -1327,6 +1328,8 @@ version = "0.0.1"
 dependencies = [
  "calamine",
  "ecad-model",
+ "landlock",
+ "rlimit",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
@@ -2595,6 +2598,17 @@ dependencies = [
  "polycool",
  "serde",
  "smallvec",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3898,6 +3912,15 @@ dependencies = [
  "wayland-protocols",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rlimit"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7043b63bd0cd1aaa628e476b80e6d4023a3b50eb32789f2728908107bd0c793a"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

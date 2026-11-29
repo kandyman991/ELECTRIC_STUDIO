@@ -85,6 +85,23 @@ struct LibraryFields {
     accept: bool,
     /// Verify: product reference.
     verify: String,
+    /// Library authoring (F09): which library, a new library's folder and name, a product
+    /// to create (kind, number, manufacturer, description, class, functions), a field edit,
+    /// a list to import and its source.
+    lib: String,
+    new_lib_path: String,
+    new_lib_name: String,
+    kind: String,
+    number: String,
+    manufacturer: String,
+    description: String,
+    class: String,
+    functions: String,
+    lib_product: String,
+    field: String,
+    value: String,
+    import_path: String,
+    source: String,
 }
 
 /// The structure window's buffers: the new section's and location's designations, and the
@@ -1754,9 +1771,17 @@ impl App {
                 }
             });
             ui.add_space(12.0);
+            // A change touching safety is confirmed with its safety impact, explicitly.
+            let id = egui::Id::unique("product-change-safety");
+            let mut confirmed = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+            if !c.safety.is_empty() {
+                ui.checkbox(&mut confirmed, "I reviewed the safety impact");
+                ui.data_mut(|d| d.insert_temp(id, confirmed));
+            }
             ui.horizontal(|ui| {
-                if ui.add_enabled(c.ready, egui::Button::new("Apply")).clicked() {
-                    answer.push(UiEvent::ConfirmProductChange);
+                if ui.add_enabled(c.ready && (c.safety.is_empty() || confirmed), egui::Button::new("Apply")).clicked() {
+                    answer.push(UiEvent::ConfirmProductChange { confirm_safety: !c.safety.is_empty() && confirmed });
+                    ui.data_mut(|d| d.remove::<bool>(id));
                 }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     answer.push(UiEvent::CancelProductChange);
@@ -1838,6 +1863,88 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut f.verify).desired_width(160.0));
                 if ui.button("Verify").clicked() {
                     events.push(op("verify_product", serde_json::json!({ "product": f.verify, "fields": "all" })));
+                }
+            });
+            ui.separator();
+            egui::CollapsingHeader::new("Library authoring").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("New library: folder");
+                    ui.add(egui::TextEdit::singleline(&mut f.new_lib_path).desired_width(160.0));
+                    ui.label("name");
+                    ui.add(egui::TextEdit::singleline(&mut f.new_lib_name).desired_width(120.0));
+                    if ui.button("Create").clicked() {
+                        events.push(UiEvent::CreateLibrary {
+                            path: f.new_lib_path.clone().into(),
+                            name: f.new_lib_name.clone(),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Library (name, id or position)");
+                    ui.add(egui::TextEdit::singleline(&mut f.lib).hint_text("1").desired_width(120.0));
+                });
+                let which = if f.lib.trim().is_empty() { "1".to_owned() } else { f.lib.clone() };
+                ui.horizontal(|ui| {
+                    ui.label("New product");
+                    ui.add(egui::TextEdit::singleline(&mut f.kind).hint_text("commercial").desired_width(80.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.number).hint_text("number").desired_width(80.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.manufacturer).hint_text("manufacturer").desired_width(90.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut f.description).hint_text("description").desired_width(140.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.class).hint_text("class").desired_width(80.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.functions).hint_text("coil:A1-A2 no:13-14").desired_width(140.0));
+                    if ui.button("Preview").clicked() {
+                        let kind = if f.kind.trim().is_empty() { "commercial".to_owned() } else { f.kind.clone() };
+                        events.push(UiEvent::LibraryProduct {
+                            library: which.clone(),
+                            op: "create".into(),
+                            args: serde_json::json!({
+                                "kind": kind, "number": f.number, "manufacturer": f.manufacturer,
+                                "description": f.description, "class": f.class, "functions": f.functions,
+                            }),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Edit");
+                    ui.add(egui::TextEdit::singleline(&mut f.lib_product).hint_text("product").desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.field).hint_text("field").desired_width(80.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.value).hint_text("value").desired_width(110.0));
+                    if ui.button("Preview").clicked() {
+                        events.push(UiEvent::LibraryProduct {
+                            library: which.clone(),
+                            op: "edit".into(),
+                            args: serde_json::json!({ "product": f.lib_product, "field": f.field, "value": f.value }),
+                        });
+                    }
+                    if ui.button("Verify all").clicked() {
+                        events.push(UiEvent::LibraryProduct {
+                            library: which.clone(),
+                            op: "verify".into(),
+                            args: serde_json::json!({ "product": f.lib_product, "fields": "all" }),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Import list");
+                    ui.add(egui::TextEdit::singleline(&mut f.import_path).hint_text("file.csv or .xlsx").desired_width(160.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.source).hint_text("source").desired_width(100.0));
+                    if ui.button("Preview").clicked() {
+                        events.push(UiEvent::LibraryImport {
+                            library: which.clone(),
+                            path: f.import_path.clone().into(),
+                            source: f.source.clone(),
+                        });
+                    }
+                });
+                ui.small("Each change is previewed and committed as one library revision; projects keep their pinned copies until refreshed (Refresh, above).");
+                if ui
+                    .button("Link layout rails and ducts to products")
+                    .on_hover_text("From part numbers to product ids: previewed; ambiguous numbers are refused")
+                    .clicked()
+                {
+                    events.push(op("link_panel_products", serde_json::json!({})));
                 }
             });
             ui.separator();
