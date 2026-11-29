@@ -762,6 +762,8 @@ stays open for verification; PR #32 stays the historical draft; #39 and #51 stay
   two findings. The smoke benchmark baseline's `findings` counts change accordingly (conveyor
   0 → 2, synthetic 0 → 8; content hashes unchanged).
 - The generic-to-commercial acceptance verifies those two products too before release.
+- CI's `ecad check out/conveyor --strict` step now expects exactly those two warnings (and
+  the failing exit `--strict` gives for them) and nothing else.
 - `two_makers_products_with_one_number_save_and_load_by_id` expects format 2 (no M9 data).
 - `ConfirmProductChange` takes `confirm_safety`; `commit_products` takes the library.
 

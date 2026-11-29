@@ -48,6 +48,8 @@ pub const MISBEHAVE_ARG: &str = "--misbehave=";
 
 static WORKER: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+const UNSUPPORTED: &str = "Excel workbooks are imported only on Linux, where their parser runs contained; save the sheet as CSV (owner decision pending on a Windows sandbox)";
+
 /// Whether this system can import workbooks: only where the worker is contained (Linux).
 pub fn supported() -> bool {
     cfg!(target_os = "linux")
@@ -96,18 +98,18 @@ fn worker() -> Option<PathBuf> {
 
 /// The sheets of a workbook, parsed in the contained worker. Refused where workbooks can't be
 /// parsed contained, and when no worker is set (no in-process parse outside this crate's own
-/// tests).
+/// unit tests, which exercise the parser itself on every system).
 pub fn read_workbook(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     if bytes.len() > MAX_FILE {
         return Err(format!("over {} MB", MAX_FILE >> 20));
     }
-    if !supported() {
-        return Err("Excel workbooks are imported only on Linux, where their parser runs contained; save the sheet as CSV (owner decision pending on a Windows sandbox)".into());
-    }
     match worker() {
+        Some(_) if !supported() => Err(UNSUPPORTED.into()),
         Some(program) => run(&program, bytes, &Bounds::default()),
         #[cfg(test)]
         None => parse_workbook(bytes).and_then(|s| check_sheets(&s).map(|()| s)),
+        #[cfg(not(test))]
+        None if !supported() => Err(UNSUPPORTED.into()),
         #[cfg(not(test))]
         None => Err("no import worker is set: workbook import refused".into()),
     }
