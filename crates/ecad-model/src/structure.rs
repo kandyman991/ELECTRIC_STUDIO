@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+/// Prefix for an explicit device UUID in a textual reference.
+pub const ID_SELECTOR: &str = "id:";
+
 /// A functional section: a function the machine performs, independent of where it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
@@ -574,6 +577,38 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Resolve a textual equipment reference across the UUID, tag and designation namespaces.
+    /// A reference matching multiple devices must be qualified by the caller.
+    pub fn device_reference(&self, reference: &str) -> std::result::Result<Option<DeviceId>, String> {
+        let r = reference.trim();
+        // By identity: the explicit `id:<UUID>` or a bare UUID.
+        let id_text = r.strip_prefix(ID_SELECTOR).unwrap_or(r);
+        let by_id = Uuid::parse_str(id_text.trim()).ok().map(DeviceId).filter(|d| self.devices.contains_key(d));
+        let mut matches = self.devices_named(r);
+        if r.starts_with(ID_SELECTOR) && by_id.is_none() && matches.is_empty() {
+            return Err(format!("`{r}`: no device has that id"));
+        }
+        // By text, always: a tag or full designation equal to the reference, even if it reads as
+        // a UUID or starts with `id:`.
+        matches.extend(by_id);
+        matches.sort();
+        matches.dedup();
+        match matches.as_slice() {
+            [] => Ok(None),
+            [d] => Ok(Some(*d)),
+            many => {
+                let which: Vec<String> = many
+                    .iter()
+                    .map(|d| {
+                        let tag = self.device(*d).map(|d| d.tag.as_str()).unwrap_or("");
+                        format!("{tag} ({ID_SELECTOR}{})", d.0)
+                    })
+                    .collect();
+                Err(format!("`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`", many.len(), which.join(", ")))
+            }
+        }
     }
 
     /// The devices a reference names: by tag or by full designation (normally one; more only

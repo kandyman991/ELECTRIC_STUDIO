@@ -40,37 +40,11 @@ pub fn find_device(project: &Project, reference: &str) -> Result<DeviceId, Strin
 }
 
 /// The explicit canonical selector's prefix: `id:<UUID>`.
-pub const ID_SELECTOR: &str = "id:";
+pub use ecad_model::structure::ID_SELECTOR;
 
 /// [`find_device`], with `None` for a reference no device has.
 pub fn device_reference(project: &Project, reference: &str) -> Result<Option<DeviceId>, String> {
-    let r = reference.trim();
-    // By identity: the explicit `id:<UUID>` or a bare UUID.
-    let id_text = r.strip_prefix(ID_SELECTOR).unwrap_or(r);
-    let by_id = uuid::Uuid::parse_str(id_text.trim()).ok().map(DeviceId).filter(|d| project.devices.contains_key(d));
-    if r.starts_with(ID_SELECTOR) && by_id.is_none() && project.devices_named(r).is_empty() {
-        return Err(format!("`{r}`: no device has that id"));
-    }
-    // By text, always: a tag or full designation equal to the reference, even if it reads as
-    // a UUID or starts with `id:`.
-    let mut matches = project.devices_named(r);
-    matches.extend(by_id);
-    matches.sort();
-    matches.dedup();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [d] => Ok(Some(*d)),
-        many => {
-            let which: Vec<String> = many
-                .iter()
-                .map(|d| {
-                    let tag = project.device(*d).map(|d| d.tag.as_str()).unwrap_or("");
-                    format!("{tag} ({ID_SELECTOR}{})", d.0)
-                })
-                .collect();
-            Err(format!("`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`", many.len(), which.join(", ")))
-        }
-    }
+    project.device_reference(reference)
 }
 
 /// A connection point written `TAG:POINT` as drawn (`-K1:A1`, `-X1:3`, `-Q1:2`): the point is
