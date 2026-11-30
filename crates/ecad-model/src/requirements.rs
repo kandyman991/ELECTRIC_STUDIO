@@ -152,6 +152,12 @@ pub enum RequirementError {
     UnknownReference,
     #[error("cannot fingerprint parameter inputs: {0}")]
     Fingerprint(String),
+    #[error("no requirement is linked to this device")]
+    UnlinkedDevice,
+    #[error("a selection assessment requires at least one explicit constraint")]
+    MissingConstraints,
+    #[error("replacement preview failed: {0}")]
+    Replacement(String),
 }
 
 fn valid_key(key: &str) -> bool {
@@ -376,6 +382,67 @@ impl ProductConstraint {
     }
 }
 
+/// A constraint for a parameter of the requirement linked to the device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterConstraint {
+    pub parameter: String,
+    pub constraint: ProductConstraint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterFinding {
+    pub parameter: String,
+    pub finding: ConstraintFinding,
+}
+
+/// Read-only assessment using both requirement constraints and the existing M9
+/// replacement planner. This is not an approval or a release result: the caller
+/// must supply the complete kind contract and enforce verification/authority.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionAssessment {
+    pub requirement: RequirementId,
+    pub findings: Vec<ParameterFinding>,
+    pub replacement: crate::replace::ReplacementPlan,
+}
+
+impl Requirements {
+    /// Assess a product already present in the project catalogue, without changing
+    /// any device, terminal, wire or drawing. Library candidates must first be
+    /// resolved through the existing library/product admission path.
+    pub fn assess_selection(
+        &self,
+        project: &crate::Project,
+        device: crate::DeviceId,
+        from: Option<crate::ProductId>,
+        to: crate::ProductId,
+        constraints: &[ParameterConstraint],
+        terminal_mapping: &BTreeMap<crate::TerminalId, Option<String>>,
+    ) -> Result<SelectionAssessment, RequirementError> {
+        self.validate(project)?;
+        let requirement = *self.device_links.get(&device).ok_or(RequirementError::UnlinkedDevice)?;
+        if constraints.is_empty() {
+            return Err(RequirementError::MissingConstraints);
+        }
+        let product = project
+            .parts
+            .get(&to)
+            .ok_or_else(|| RequirementError::Replacement(format!("unknown product {}", to.0)))?;
+        let mut findings = Vec::new();
+        for entry in constraints {
+            let reference = ParameterRef { requirement, parameter: entry.parameter.clone() };
+            let resolved = self.resolve(&reference)?;
+            if let Err(finding) = entry.constraint.check(&resolved, product) {
+                findings.push(ParameterFinding { parameter: entry.parameter.clone(), finding });
+            }
+        }
+        let replacement = project
+            .plan_replacement(device, from, to, terminal_mapping)
+            .map_err(|e| RequirementError::Replacement(e.to_string()))?;
+        Ok(SelectionAssessment { requirement, findings, replacement })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +637,49 @@ mod tests {
         let exact = ProductConstraint::Exact { spec: "trip_min".into() };
         assert_eq!(exact.check(&value(Some(current(1000.0, "mA"))), &part), Ok(()));
         assert_eq!(exact.check(&value(Some(current(1.1, "A"))), &part), Err(ConstraintFinding::Incompatible));
+    }
+
+    #[test]
+    fn assessment_reuses_replacement_preview_without_mutating_the_project() {
+        let (mut requirements, motor_ref, protector_ref) = dependency_fixture();
+        let mut project = crate::Project::new("Requirements fixture");
+        project.apply(crate::Command::AddSection(crate::structure::Section::new(motor().section, "DRV", None))).unwrap();
+        let device = crate::DeviceId::from_u128(8);
+        let old = protector(1.0, 1.6);
+        let old_id = old.id;
+        let mut next = protector(2.5, 4.0);
+        next.id = crate::ProductId::from_u128(9);
+        next.number = "synthetic replacement".into();
+        let next_id = next.id;
+        project.apply(crate::Command::AddPart(old)).unwrap();
+        project.apply(crate::Command::AddPart(next)).unwrap();
+        let mut equipment = crate::Device::new(device, "-Q1", "Protector");
+        equipment.parts.push(crate::PartRef::to(old_id, 1));
+        project.apply(crate::Command::AddDevice(equipment)).unwrap();
+        requirements.device_links.insert(device, protector_ref.requirement);
+        let constraints = [ParameterConstraint {
+            parameter: protector_ref.parameter.clone(),
+            constraint: ProductConstraint::Covers { minimum: "trip_min".into(), maximum: "trip_max".into() },
+        }];
+        let original = project.clone();
+        let assess = |requirements: &Requirements, product| {
+            requirements.assess_selection(&project, device, Some(old_id), product, &constraints, &BTreeMap::new())
+        };
+        let before = assess(&requirements, old_id).unwrap();
+        assert!(before.findings.is_empty());
+        assert_eq!(before.replacement.device, device);
+        requirements.items.get_mut(&motor_ref.requirement).unwrap()
+            .parameters.get_mut(&motor_ref.parameter).unwrap().value = Some(current(2.6, "A"));
+        assert_eq!(assess(&requirements, old_id).unwrap().findings[0].finding, ConstraintFinding::Incompatible);
+        let preview = assess(&requirements, next_id).unwrap();
+        assert!(preview.findings.is_empty());
+        assert_eq!(preview.replacement.from, Some(old_id));
+        assert_eq!(preview.replacement.to, next_id);
+        assert_eq!(project, original);
+        assert!(matches!(
+            requirements.assess_selection(&project, device, Some(old_id), next_id, &[], &BTreeMap::new()),
+            Err(RequirementError::MissingConstraints)
+        ));
     }
 
 }
