@@ -12,7 +12,7 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** S1 — baselines, engineering states and change impact; authorized by the owner on 30 Nov 2026, **implemented in PR #54 and awaiting independent milestone review (not accepted)**. See "S1 implementation" below. Do not start S2, M11, M12 or other milestones as part of S1.
+- **Latest accepted milestone:** S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below. **No new milestone authorized:** S2 is the recommended next milestone, pending separate owner authorization. Do not start S2, M11 or M12 yet.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
@@ -943,10 +943,11 @@ PR #53 merged with expected-head guard at `e56bb67af4256da4888e7c5c6b95b4b4fe32a
 
 **S1 authorized:** baselines, engineering states, modification packages and change impact; archive/restore and object integrity, exact revision approval, installed versus released state and retrofit acceptance as specified in ROADMAP. Maintain stable identifiers, transactional writes and AI0 authority. Use milestone-based independent review; no unrelated redesign.
 
-## S1 implementation (PR #54, awaiting independent review)
+## S1 implementation (PR #54, initial implementation evidence)
 
-Branch `s1-engineering-lifecycle` from accepted main `fffcc2d`. One PR, slices S1a–S1g. Not
-merged, not accepted. Issues #39 and #51 stay open.
+Branch `s1-engineering-lifecycle` from accepted main `fffcc2d`. One PR, slices S1a–S1g.
+The following records the original implementation before independent review; see the correction
+checkpoint and final acceptance below. Issues #39 and #51 stay open.
 
 ### What was built
 
@@ -982,7 +983,7 @@ merged, not accepted. Issues #39 and #51 stay open.
 | Removed object reported missing with what needs it; corrupted quarantined; cleanup removes an orphan, never a referenced object | cumulative 16 (forged plan naming every root deletes none; grace period); CLI test |
 | Adversarial: stale approvals, tampering, missing objects, interrupted writes, unauthorized operations, conflicting changes, deletion of referenced objects | `tampered_records_stale_reviews_conflicts_and_interruptions_are_refused`, `every_interface_…`, `ecad-exchange` `an_archive_round_trips_and_every_tampering_is_refused`, hostile archive (traversal) and partial archive restores refused with nothing written |
 
-### Validation (local, Linux, rustc 1.97.0)
+### Validation (original implementation, local Linux, rustc 1.97.0)
 
 - `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `cargo test --workspace`: 463 passed, 0 failed, 3 ignored (M9: 455; S1 adds 8 tests).
@@ -1053,10 +1054,10 @@ reopen).
 
 ## S1 independent review correction checkpoint
 
-PR #54 stays open and S1 is **not accepted**. The independent review of `f080558` identified
-F01–F09. The corrective source and regression tests are submitted together; the owner explicitly
-authorized hosted CI-only validation because the development machines and Claude allowance
-are unavailable. No local compilation, formatting check or test execution is claimed.
+At the correction checkpoint, PR #54 remained open and S1 was not yet accepted. The independent
+review of `f080558` identified F01–F09. The corrective source and regression tests were submitted
+together in `81837be`; the owner explicitly authorized hosted CI-only validation. No local
+compilation, formatting check or test execution of the corrections is claimed.
 
 - F01/F04: commissioning uses a three-way comparison with the exact released snapshot; a
   conflicting or invalid merge leaves the entire working state unchanged and reports the
@@ -1078,5 +1079,14 @@ are unavailable. No local compilation, formatting check or test execution is cla
 
 Regression cases are in `tests/acceptance/tests/lifecycle.rs` (s1_f01_f04 through s1_f09);
 the existing cumulative retrofit and authority tests now use the exact review token.
-Results are pending exact-head hosted CI and focused verification. Do not start S2 or merge
-until this checkpoint passes. #39 and #51 remain outstanding.
+The correction checkpoint is complete; see the final acceptance below.
+
+## S1 final acceptance (30 Nov 2026)
+
+Owner authorized merge of PR #54 at exact head `7963ee35161c45234374d4b3df5a0364232902e5` and formal S1 acceptance. Independent milestone review of `f080558` identified F01–F09; the corrective commit `81837be` addressed them in one cycle. CI #1183 passed both platform test suites, MCP, benchmarks and Windows build but failed rustfmt. The follow-up `7963ee3` applied the four exact rustfmt corrections only; no tests, behavior or CI safeguards were changed.
+
+The final exact-head checkpoint passed all six jobs: [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434929751) and [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434930345). Both Ubuntu and Windows job logs were inspected and confirmed execution of all seven new corrective regression tests covering F01–F09, the cumulative conveyor retrofit, person-controlled authority, tampered records, stale reviews and interrupted transactions. Formatting and Clippy also passed. All nine findings are closed for milestone acceptance. Original local implementation measurements above do not constitute local validation of the corrective commits; the final checkpoint is hosted CI under the owner-authorized exception.
+
+PR #54 merged with expected-head guard at `0005f0ca58df4b3b52321f5f39dfef7edbc02dae`. **S1 formally accepted.** D26–D29, D36, D38, D40 and D43 retained; no new architecture decisions. Existing limitations remain, including manual Windows desktop acceptance, no dedicated commissioning-deviation editor or baseline-restore button, and incomplete issued-document coverage. Qualified Legion performance [#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39) and save/history profiling [#51](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/51) remain outstanding before production release. Milestone acceptance is not production release or electrical safety certification.
+
+**Next milestone recommended: S2 (D44), section-scoped numbering.** Project-wide numbering remains the default. S2 is planned, not started and not authorized by this acceptance action. Await separate owner authorization; no M11/M12 or other implementation started.
