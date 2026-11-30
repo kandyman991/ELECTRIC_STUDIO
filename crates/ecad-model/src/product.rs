@@ -229,7 +229,13 @@ const UNITS: &[(&str, &str, f64)] = &[
     ("Nm", "Nm", 1.0),
 ];
 
-pub(crate) fn unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
+/// Strict SI spelling for typed engineering data. Do not silently interpret
+/// an unknown prefix (for example, MA as mA) using a case-insensitive match.
+pub(crate) fn exact_unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
+    UNITS.iter().find(|(u, _, _)| *u == name).copied()
+}
+
+fn unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
     let n = name.trim();
     UNITS.iter().find(|(u, _, _)| *u == n).or_else(|| UNITS.iter().find(|(u, _, _)| u.eq_ignore_ascii_case(n))).copied()
 }
