@@ -25,6 +25,7 @@ pub mod product;
 pub mod project;
 pub mod reference;
 pub mod renumber;
+pub mod requirements;
 pub mod replace;
 pub mod sample;
 pub mod sheet;
