@@ -836,6 +836,11 @@ impl Project {
             Command::Retire(records) => {
                 let mut seen = BTreeSet::new();
                 for r in &records {
+                    // Scoped tags have a live namespace, unlike historic unscoped identifiers.
+                    // Enforce the same scope and syntax on retirement and on reservation.
+                    if matches!(&r.id, Identifier::SectionTag { .. }) {
+                        self.check_identifier(&r.id)?;
+                    }
                     if !seen.insert(&r.id) || self.numbering.retired.contains_key(&r.id) {
                         return Err(ModelError::AlreadyRetired(self.describe_identifier(&r.id)));
                     }

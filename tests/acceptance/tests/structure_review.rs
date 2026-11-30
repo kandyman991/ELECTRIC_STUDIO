@@ -1086,3 +1086,37 @@ fn a_duplicate_tag_reviews_existing_safety_drawing_labels_and_requires_confirmat
     assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: false }).is_err());
     assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: true }).is_ok());
 }
+
+#[test]
+fn s2_retirement_rejects_invalid_section_namespaces_on_edit_and_load() {
+    use ecad_model::numbering::{Record, TagScope};
+    use ecad_model::renumber::Scope;
+    use ecad_model::Identifier;
+
+    let mut p = Project::new("retirement");
+    let existing = section(&mut p, "A", None);
+    let unknown = SectionId::new();
+    let scoped = |section, tag: &str| Identifier::SectionTag { section, tag: tag.into() };
+    let retire = |id| Command::Retire(vec![Record::new(id, "removed")]);
+    let before = p.clone();
+    assert!(p.apply(retire(scoped(Some(existing), "-K1"))).is_err());
+    assert_eq!(p, before);
+
+    let preview = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&preview).unwrap();
+    let before = p.clone();
+    for invalid in [scoped(Some(unknown), "-K1"), scoped(Some(existing), ""), scoped(None, " -K1")] {
+        assert!(p.apply(retire(invalid)).is_err());
+        assert_eq!(p, before);
+    }
+
+    p.apply(retire(scoped(Some(existing), "-K1"))).unwrap();
+    p.apply(retire(scoped(None, "-K1"))).unwrap();
+    let dir = saved(&p);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+
+    let mut corrupt = p.numbering.clone();
+    corrupt.retired.insert(scoped(Some(unknown), "-K2"), "invalid section".into());
+    std::fs::write(dir.path().join("numbering.json"), serde_json::to_vec(&corrupt).unwrap()).unwrap();
+    assert!(ecad_project::load(dir.path()).is_err());
+}
