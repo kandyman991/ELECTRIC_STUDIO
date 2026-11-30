@@ -97,3 +97,45 @@ requirement/parameter references for dependencies. These are provisional
 implementation choices within D12/D14/D39; kind contracts, dependency evaluation,
 hash-bound verification, file-format admission and safety authority still require
 implementation and tests. No new owner architecture decision is claimed.
+
+
+## Subsequent implementation checkpoint (30 November 2026)
+
+Source head `2e036e51905b817eb70a90c6861ce3e19e33e2b4` extends the core:
+- `Requirements` stores independent requirement records and explicit device links.
+  It validates map identities and existing sections, locations, devices, and requirement
+  references against the current Project.
+- Bounded iterative parameter resolution refuses missing references, dependency cycles,
+  conflicting literal/dependency sources, nonfinite quantities and unknown units.
+  A missing literal remains unresolved. The SHA-256 fingerprint covers the complete
+  dependency path and its provenance; changing an upstream input invalidates a
+  downstream verification's value hash. This is a hash-match helper, not issuance
+  authority.
+- Explicit exact/minimum/range constraints compare typed catalogue values, reject
+  ambiguous, missing and malformed specs and refuse wrong dimensions. Counts and
+  booleans have explicit typed representations. Physical unit matching is strict
+  and case-sensitive for new requirements; M9's existing import behavior is unchanged.
+- Read-only `assess_selection` combines the supplied requirement constraints and
+  the existing M9 replacement preview. It never mutates the project or authorizes
+  a selection. The complete authoritative kind-to-constraint contract and caller
+  authority are still missing; the caller-provided constraints are not a release gate.
+- Nine model tests in total, including the 1.5 A to 2.6 A motor-current change,
+  protector-range refusal/reselection, stale verification, graph cycles, missing
+  references, ambiguous catalogue data, exact/minimum constraints, device links,
+  and a replacement preview against the real project model with no mutation.
+  These tests are written, not executed.
+
+**Still open:** M11a command and transactional persistence integration, authoritative
+kind contracts for R1–R10, catalogue field mapping, persistent selection and
+compatibility enforcement, person-only verification and safety impact, release
+blocking, lifecycle integration, registry/CLI/MCP, desktop requirements panel,
+and the complete conveyor acceptance. No format upgrade or release behavior has
+been enabled by the new module. Do not treat this source as M11 acceptance.
+
+Execution constraints were rechecked: no Cargo/rustc in the chat container,
+GitHub DNS/network unavailable there, and both remote devices disconnected from
+Desktop Commander. GitHub API source editing worked. No PR was opened and no
+hosted CI was triggered, consistent with the earlier milestone-level CI plan.
+The next development environment must compile and test this checkpoint before
+connecting it to the canonical model and safety-critical paths. No M12 work,
+no changes to main, no new owner decision and no acceptance of S2 or M11.
