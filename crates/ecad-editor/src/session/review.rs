@@ -156,6 +156,7 @@ impl Session {
             Err(e) => self.message = Some(format!("The folder's committed state can't be read: {e}")),
         }
         self.refresh_proposals();
+        self.refresh_lifecycle();
     }
 
     pub(super) fn note_outside_changes(&mut self, v: &Verification, unloadable: Option<String>) {
@@ -380,7 +381,8 @@ impl Session {
         record.result = Some(impact.result.clone());
         record.impact = Some(impact.clone());
         self.editor.run(&cs.label(), cs.commands.clone()).map_err(|e| e.to_string())?;
-        let extras = state::Extras { workflow: vec![change::approval_file(&approval), record.file()] };
+        let extras =
+            state::Extras { workflow: vec![change::approval_file(&approval), record.file()], ..Default::default() };
         match ecad_project::save_locked(self.editor.project(), &self.dir, extras) {
             Ok((seen, revision)) => {
                 self.seen = Some(seen);

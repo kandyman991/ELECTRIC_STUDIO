@@ -6,7 +6,11 @@
 //! [`tia`]: the TIA Portal PLC tag table. The schematic's PLC channels go out as tags (name,
 //! data type, address, comment) that TIA Portal imports; symbols and comments renamed in TIA
 //! Portal come back by address.
+//!
+//! [`archive`]: project archives (S1), admitted through [`zipsafe`] and checked against their
+//! manifest.
 
+pub mod archive;
 pub mod csv;
 pub mod package;
 pub mod products;

@@ -45,6 +45,7 @@ use ecad_model::{
 };
 
 pub mod library;
+pub mod lifecycle;
 pub mod objects;
 pub mod state;
 pub mod store;
@@ -129,6 +130,12 @@ pub enum ProjectError {
     StaleLibrary { dir: PathBuf, expected: u64, found: u64 },
     #[error("{dir}: {reason}")]
     Library { dir: PathBuf, reason: String },
+    #[error(
+        "{0}: an as-built baseline exists, so engineering changes belong to a modification package: open one first (title and reason), then make the change"
+    )]
+    PackageRequired(PathBuf),
+    #[error("{dir}: {reason}")]
+    Lifecycle { dir: PathBuf, reason: String },
 }
 
 /// Largest underlay file read back: a little over what [`ecad_model::underlay::MAX_POINTS`]
@@ -1709,6 +1716,7 @@ mod tests {
                     ("approvals/x.json".into(), consumed.clone()),
                     ("changes/r.json".into(), record.clone()),
                 ],
+                ..Default::default()
             };
             store::FAIL_AT.with(|f| f.set(Some(n)));
             let result = save_with(&b, dir.path(), None, extras);
@@ -1750,7 +1758,8 @@ mod tests {
             let lock = store::Lock::take(dir.path()).unwrap();
             let record = ("changes/test.json".into(), b"{}".to_vec());
             store::FAIL_AT.with(|f| f.set(Some(n)));
-            let result = save_locked(&b, dir.path(), state::Extras { workflow: vec![record.clone()] });
+            let result =
+                save_locked(&b, dir.path(), state::Extras { workflow: vec![record.clone()], ..Default::default() });
             let injected = store::FAIL_AT.with(|f| f.replace(None)).is_none();
             drop(lock);
             let back = load(dir.path()).unwrap();

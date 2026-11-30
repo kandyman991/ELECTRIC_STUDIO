@@ -20,11 +20,14 @@ pub use session::{
 };
 pub use view::Viewport;
 
+pub mod archive;
 pub mod change;
 pub mod library;
+pub mod lifecycle;
 /// The workbook worker (M9): a program that imports product lists starts copies of itself.
 pub use ecad_exchange::worker as table_worker;
 pub mod registry;
+pub mod report;
 pub mod script;
 pub mod session;
 pub mod task;
@@ -168,6 +171,9 @@ pub struct Editor {
     bend_drag: Option<BendDrag>,
     /// A panel item being moved: as it was, and where it was grabbed (plate mm from its corner).
     panel_drag: Option<(ecad_model::PanelItem, Point, bool)>,
+    /// Why engineering edits are closed (S1, D40: an as-built baseline and no open package);
+    /// viewing, selecting, zooming and exporting stay open.
+    locked: Option<String>,
     /// The start of a rail or duct being drawn, plate mm.
     panel_start: Option<Point>,
     /// A box being moved: the box as it was and where it was grabbed (from its corner).
@@ -241,6 +247,7 @@ impl Editor {
             drag: None,
             bend_drag: None,
             panel_drag: None,
+            locked: None,
             panel_start: None,
             box_drag: None,
             box_start: None,
@@ -314,6 +321,15 @@ impl Editor {
     pub fn mark_saved(&mut self) {
         self.saved_at = Some(self.history.depth());
         self.actions.clear();
+    }
+    /// Close engineering edits with the reason shown when one is attempted (S1, D40), or open
+    /// them again.
+    pub fn set_locked(&mut self, why: Option<String>) {
+        self.locked = why;
+    }
+    /// Why engineering edits are closed, if they are.
+    pub fn locked(&self) -> Option<&str> {
+        self.locked.as_deref()
     }
     /// The last message for the user (an error, or what undo/redo did).
     pub fn status(&self) -> &str {
@@ -771,6 +787,17 @@ impl Editor {
 
     pub fn pointer_move(&mut self, p: Point) {
         self.cursor = p;
+        if let Some(why) = &self.locked
+            && (self.drag.is_some() || self.bend_drag.is_some() || self.box_drag.is_some() || self.panel_drag.is_some())
+        {
+            // Moving is an engineering change: nothing moves while edits are closed.
+            self.status = why.clone();
+            self.drag = None;
+            self.bend_drag = None;
+            self.box_drag = None;
+            self.panel_drag = None;
+            return;
+        }
         if self.panel_pointer_move(p) {
             return;
         }
@@ -979,6 +1006,9 @@ impl Editor {
 
     /// Undo the last change; its label, or `None` if there was nothing to undo.
     pub fn undo(&mut self) -> Result<Option<String>, ModelError> {
+        if let Some(why) = &self.locked {
+            return Err(ModelError::Locked(why.clone()));
+        }
         let label = self.history.undo(&mut self.project)?;
         if let Some(l) = &label {
             self.actions.push(format!("Undo: {l}"));
@@ -990,6 +1020,9 @@ impl Editor {
 
     /// Redo the last undone change; its label, or `None` if there was nothing to redo.
     pub fn redo(&mut self) -> Result<Option<String>, ModelError> {
+        if let Some(why) = &self.locked {
+            return Err(ModelError::Locked(why.clone()));
+        }
         let label = self.history.redo(&mut self.project)?;
         if let Some(l) = &label {
             self.actions.push(format!("Redo: {l}"));
@@ -1532,6 +1565,9 @@ impl Editor {
     }
 
     fn execute(&mut self, label: &str, cmd: Command) -> Result<(), ModelError> {
+        if let Some(why) = &self.locked {
+            return Err(ModelError::Locked(why.clone()));
+        }
         let depth = self.history.depth();
         let copy = self.recorded.is_some().then(|| cmd.clone());
         self.history.execute(&mut self.project, label, cmd)?;

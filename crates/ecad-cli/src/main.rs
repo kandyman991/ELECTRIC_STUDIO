@@ -4,6 +4,7 @@
 //! couldn't run (bad arguments, a project that doesn't load, a file that can't be written).
 
 mod library;
+mod lifecycle;
 
 use ecad_model::Project;
 use ecad_view::Formats;
@@ -453,11 +454,14 @@ fn check(project: &Project, json: bool, strict: bool) -> Result<ExitCode, String
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") || args.first().is_some_and(|a| a == "help") {
-        println!("{USAGE}\n\n{}", library::USAGE);
+        println!("{USAGE}\n\n{}\n\n{}", library::USAGE, lifecycle::USAGE);
         return Ok(ExitCode::SUCCESS);
     }
     if args.first().is_some_and(|a| a == "library") {
         return library::run(&args[1..], args);
+    }
+    if args.first().is_some_and(|a| lifecycle::handles(a)) {
+        return lifecycle::run(args, args);
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("ecad {}", env!("CARGO_PKG_VERSION"));

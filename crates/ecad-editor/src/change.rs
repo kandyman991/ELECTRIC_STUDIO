@@ -928,6 +928,12 @@ pub enum RecordKind {
     /// A list imported into the project's catalogue (M9, F06): applied, unchanged, cancelled
     /// or refused, with the plan's hash, decisions and each row's outcome.
     Import,
+    /// A baseline created, released or restored (S1).
+    Baseline,
+    /// A modification package opened, approved, cancelled or reopened (S1).
+    Package,
+    /// Physical installation confirmed by a person, with its as-built baseline (S1, D40).
+    Installation,
 }
 
 /// An engineering change record (D17), append-only, `changes/<id>.json`.
@@ -1301,7 +1307,10 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
     record.impact = Some(impact);
     let mut consumed = approval.clone();
     consumed.state = ApprovalState::Consumed { by: actor, at: now(), record: record.id.clone() };
-    let extras = state::Extras { workflow: vec![json_file(approval_path(&consumed.id), &consumed), record.file()] };
+    let extras = state::Extras {
+        workflow: vec![json_file(approval_path(&consumed.id), &consumed), record.file()],
+        ..Default::default()
+    };
     ecad_project::save_locked(&project, dir, extras).map_err(project_err)?;
     Ok(record)
 }
@@ -1387,7 +1396,8 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
     record.result = Some(impact.result.clone());
     record.steps = vec![format!("{op} {args}")];
     record.impact = Some(impact.clone());
-    ecad_project::save_locked(&project, dir, state::Extras { workflow: vec![record.file()] }).map_err(project_err)?;
+    ecad_project::save_locked(&project, dir, state::Extras { workflow: vec![record.file()], ..Default::default() })
+        .map_err(project_err)?;
     Ok(Automated { impact, result: lowered.result, record: Some(record) })
 }
 

@@ -17,6 +17,7 @@ use ecad_model::policy::AutomationClass;
 use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
+pub mod lifecycle;
 pub mod products;
 mod records;
 mod structure;
@@ -43,6 +44,9 @@ pub enum Class {
     /// Replaces a device's product or reconciles its terminals (M9, 12.6): applied only after a
     /// person reviewed the terminal mapping.
     Replace,
+    /// Baselines and modification packages (S1): never lowered into a change set, never offered
+    /// to assistants; run by [`crate::lifecycle`] with the actor trusted code assigns.
+    Lifecycle,
 }
 
 impl Class {
@@ -53,7 +57,7 @@ impl Class {
             Class::Edit => Some(AutomationClass::Edit),
             Class::Numbering => Some(AutomationClass::Numbering),
             Class::Import => Some(AutomationClass::Import),
-            Class::Query | Class::Global | Class::Safety | Class::Verify | Class::Replace => None,
+            Class::Query | Class::Global | Class::Safety | Class::Verify | Class::Replace | Class::Lifecycle => None,
         }
     }
 }
@@ -384,7 +388,7 @@ const CORE: &[Def] = &[
 
 /// Every query and operation.
 pub fn defs() -> impl Iterator<Item = &'static Def> {
-    CORE.iter().chain(structure::DEFS).chain(products::DEFS)
+    CORE.iter().chain(structure::DEFS).chain(products::DEFS).chain(lifecycle::DEFS)
 }
 
 /// A machine structure entry (M8): the structure panel's and the inspector's operations.
@@ -480,6 +484,13 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if products::is_product(name) {
         return products::query(ctx, p, name, args);
     }
+    if lifecycle::is_lifecycle(name) {
+        let dir = ctx
+            .dir
+            .as_deref()
+            .ok_or("this query reads the project folder's baselines and packages: open a project folder")?;
+        return lifecycle::query(dir, p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -519,6 +530,11 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     let def = find(name).ok_or_else(|| format!("unknown operation `{name}`"))?;
     if def.class == Class::Query {
         return Err(format!("`{name}` is a query"));
+    }
+    if def.class == Class::Lifecycle {
+        return Err(format!(
+            "`{name}` is a lifecycle operation (baselines, modification packages): a person carries it out in the app, never as a change set"
+        ));
     }
     validate(def, args)?;
     if products::is_product(name) {

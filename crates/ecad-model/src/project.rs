@@ -1000,6 +1000,10 @@ pub enum ModelError {
     DuplicatePlcSymbol(String, String),
     #[error("id {0} is already used")]
     DuplicateId(Uuid),
+    /// Engineering edits are closed (S1, D40): an as-built baseline exists and no modification
+    /// package is open.
+    #[error("{0}")]
+    Locked(String),
 }
 
 pub type Result<T> = std::result::Result<T, ModelError>;

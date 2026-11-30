@@ -73,6 +73,26 @@ struct App {
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
+    /// The engineering states window (S1) and its fields.
+    show_states: bool,
+    states: StatesFields,
+}
+
+/// The engineering states window's buffers (S1).
+#[derive(Default)]
+struct StatesFields {
+    title: String,
+    reason: String,
+    baseline_name: String,
+    issue: bool,
+    release_name: String,
+    install_baseline: String,
+    deviations: String,
+    as_built_name: String,
+    since: String,
+    archive_file: String,
+    restore_file: String,
+    restore_folder: String,
 }
 
 /// The library window's buffers.
@@ -352,6 +372,21 @@ impl App {
                 .clicked()
             {
                 self.show_structure = !self.show_structure;
+            }
+            let states = match (&frame.lifecycle.needs_package, frame.lifecycle.status["open"]["title"].as_str()) {
+                (Some(_), _) => egui::RichText::new("States: open a package").color(WARNING),
+                (None, Some(t)) => egui::RichText::new(format!("States: {t}")),
+                (None, None) => egui::RichText::new("States"),
+            };
+            if ui
+                .selectable_label(self.show_states, states)
+                .on_hover_text("Baselines, the modification package, approval, release, installation, change reports, archive and restore")
+                .clicked()
+            {
+                self.show_states = !self.show_states;
+                if self.show_states {
+                    self.send(UiEvent::RefreshLifecycle);
+                }
             }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
             let label = if pending > 0 { format!("Proposals ({pending})") } else { "Proposals".to_owned() };
@@ -2197,6 +2232,195 @@ impl App {
         }
     }
 
+    /// Engineering states (S1): baselines, the modification package and its approval,
+    /// release, installation, cancel and reopen, change reports, archive and restore. Every
+    /// binding action is reviewed first and confirmed after.
+    fn states_window(&mut self, ctx: &egui::Context, frame: &Frame) {
+        let mut open = self.show_states;
+        let mut events = Vec::new();
+        let st = &frame.lifecycle.status;
+        let f = &mut self.states;
+        egui::Window::new("Engineering states").open(&mut open).default_size([680.0, 560.0]).show(ctx, |ui| {
+            ui.small(format!("Committed revision {}", frame.committed));
+            if let Some(why) = &frame.lifecycle.needs_package {
+                ui.colored_label(WARNING, why);
+            }
+            match st["as_built"]["name"].as_str() {
+                Some(n) => ui.label(format!("As built: {n}")),
+                None => ui.label("No as-built baseline yet: the project is worked on directly"),
+            };
+            for b in st["awaiting_installation"].as_array().into_iter().flatten() {
+                ui.label(format!(
+                    "Awaiting installation: {} {} ({})",
+                    b["kind"].as_str().unwrap_or(""),
+                    b["name"].as_str().unwrap_or(""),
+                    b["id"].as_str().unwrap_or("")
+                ));
+            }
+            ui.separator();
+            match st["open"].as_object() {
+                Some(p) => {
+                    ui.strong(format!(
+                        "Open package: {} ({})",
+                        p.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        p.get("status").and_then(|v| v.as_str()).unwrap_or("")
+                    ));
+                    if st["approval_valid"].as_bool() == Some(true) {
+                        ui.label("Approval valid at the current revision");
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Review for approval").clicked() {
+                            events.push(UiEvent::ReviewPackage);
+                        }
+                        ui.text_edit_singleline(&mut f.release_name).on_hover_text("Release name");
+                        if ui.button("Review release").clicked() {
+                            events.push(UiEvent::ReviewRelease { name: f.release_name.clone() });
+                        }
+                        if ui.button("Review cancel").clicked() {
+                            events.push(UiEvent::ReviewCancelPackage);
+                        }
+                    });
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.label("Title");
+                        ui.text_edit_singleline(&mut f.title);
+                        ui.label("Reason");
+                        ui.text_edit_singleline(&mut f.reason);
+                        if ui.add_enabled(!f.title.trim().is_empty(), egui::Button::new("Open package")).clicked() {
+                            events.push(UiEvent::OpenPackage { title: f.title.clone(), reason: f.reason.clone() });
+                        }
+                    });
+                    if st["as_built"].is_null() {
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut f.release_name).on_hover_text("Release name");
+                            if ui.button("Review first release").clicked() {
+                                events.push(UiEvent::ReviewRelease { name: f.release_name.clone() });
+                            }
+                        });
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Installed baseline id");
+                ui.text_edit_singleline(&mut f.install_baseline);
+                ui.label("As-built name");
+                ui.text_edit_singleline(&mut f.as_built_name);
+            });
+            ui.label("Commissioning deviations (JSON operations, empty for none):");
+            ui.add(egui::TextEdit::multiline(&mut f.deviations).desired_rows(2).code_editor());
+            if ui.add_enabled(!f.install_baseline.trim().is_empty(), egui::Button::new("Review installation")).clicked()
+            {
+                events.push(UiEvent::ReviewInstallation {
+                    baseline: f.install_baseline.clone(),
+                    deviations: f.deviations.clone(),
+                    name: f.as_built_name.clone(),
+                });
+            }
+            if let Some(r) = &frame.lifecycle.review {
+                ui.separator();
+                ui.heading(&r.title);
+                ui.small(format!("Binds to revision {}", r.revision));
+                egui::ScrollArea::vertical().id_salt("lifecycle-review").max_height(200.0).show(ui, |ui| {
+                    for l in &r.lines {
+                        ui.monospace(l);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!r.blocked, egui::Button::new("Confirm")).clicked() {
+                        events.push(UiEvent::ConfirmLifecycle);
+                    }
+                    if ui.button("Close").clicked() {
+                        events.push(UiEvent::DismissLifecycle);
+                    }
+                });
+            }
+            ui.separator();
+            ui.collapsing("Baselines", |ui| {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.baseline_name).on_hover_text("Name");
+                    ui.checkbox(&mut f.issue, "with issued documents");
+                    if ui.button("Create draft baseline").clicked() {
+                        events.push(UiEvent::CreateBaseline { name: f.baseline_name.clone(), issue: f.issue });
+                    }
+                });
+                egui::Grid::new("baselines").striped(true).show(ui, |ui| {
+                    for b in st["baselines"].as_array().into_iter().flatten() {
+                        let id = b["id"].as_str().unwrap_or("").to_owned();
+                        ui.label(b["kind"].as_str().unwrap_or(""));
+                        ui.label(b["name"].as_str().unwrap_or(""));
+                        ui.small(&id);
+                        if ui.small_button("Report since").clicked() {
+                            f.since = id.clone();
+                            events.push(UiEvent::ShowChangeReport { since: id.clone() });
+                        }
+                        if ui.small_button("Use for installation").clicked() {
+                            f.install_baseline = id;
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.collapsing("Packages", |ui| {
+                for p in st["packages"].as_array().into_iter().flatten() {
+                    ui.horizontal(|ui| {
+                        ui.label(p["status"].as_str().unwrap_or(""));
+                        ui.strong(p["title"].as_str().unwrap_or(""));
+                        let status = p["status"].as_str().unwrap_or("");
+                        if (status == "cancelled" || status.starts_with("released"))
+                            && ui.small_button("Review reopen").clicked()
+                        {
+                            events.push(UiEvent::ReviewReopenPackage {
+                                package: p["id"].as_str().unwrap_or("").to_owned(),
+                            });
+                        }
+                    });
+                    for e in p["events"].as_array().into_iter().flatten() {
+                        ui.small(e.as_str().unwrap_or(""));
+                    }
+                }
+            });
+            if let Some(report) = &frame.lifecycle.report {
+                ui.collapsing("Change report", |ui| {
+                    egui::ScrollArea::vertical().id_salt("change-report").max_height(220.0).show(ui, |ui| {
+                        ui.monospace(report);
+                    });
+                });
+            }
+            ui.collapsing("Archive, restore and objects", |ui| {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.archive_file)
+                        .on_hover_text("Archive file, outside the project folder");
+                    if ui.button("Archive").clicked() {
+                        events.push(UiEvent::ArchiveProject { file: f.archive_file.clone() });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.restore_file).on_hover_text("Archive file");
+                    ui.text_edit_singleline(&mut f.restore_folder).on_hover_text("New folder");
+                    if ui.button("Restore").clicked() {
+                        events.push(UiEvent::RestoreArchive {
+                            file: f.restore_file.clone(),
+                            folder: f.restore_folder.clone(),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Verify objects").clicked() {
+                        events.push(UiEvent::VerifyObjects { repair: false });
+                    }
+                    if ui.button("Quarantine damaged objects").clicked() {
+                        events.push(UiEvent::VerifyObjects { repair: true });
+                    }
+                });
+            });
+        });
+        self.show_states = open;
+        for e in events {
+            self.send(e);
+        }
+    }
+
     /// Outside changes found at opening (D43): restore the committed files or accept them.
     fn reconcile(&mut self, ui: &mut egui::Ui, r: &ecad_editor::session::ReconcileInfo) {
         ui.colored_label(ERROR, format!("Changed outside Electric Studio: {}", r.summary));
@@ -2453,6 +2677,13 @@ impl eframe::App for App {
             if self.show_proposals {
                 self.proposals_window(&ctx, &frame);
             }
+            // The first engineering change with no package open shows the one step (D40).
+            if frame.lifecycle.needs_package.as_deref().is_some_and(|m| frame.status == m) {
+                self.show_states = true;
+            }
+            if self.show_states {
+                self.states_window(&ctx, &frame);
+            }
             if frame.close && !self.close_sent {
                 self.close_sent = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2522,6 +2753,8 @@ fn main() -> eframe::Result {
                 structure_fields: StructureFields::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),
+                show_states: false,
+                states: StatesFields::default(),
             }))
         }),
     )

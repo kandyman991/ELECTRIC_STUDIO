@@ -40,8 +40,9 @@ pub const MANIFEST: &str = ".ecad/state.json";
 pub const OBJECTS: &str = ".ecad/objects";
 /// Files moved aside by a restore, never deleted.
 pub const QUARANTINE: &str = ".ecad/quarantine";
-/// Workflow folders: proposals, approvals and change records.
-pub const WORKFLOW: [&str; 3] = ["proposals", "approvals", "changes"];
+/// Workflow folders: proposals, approvals, change records, baselines and modification
+/// packages (S1).
+pub const WORKFLOW: [&str; 5] = ["proposals", "approvals", "changes", "baselines", "modifications"];
 
 /// The committed revision: what an approval and a preview are bound to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -470,6 +471,9 @@ pub fn load_committed(dir: &Path) -> Result<ecad_model::Project> {
 #[derive(Default)]
 pub struct Extras {
     pub workflow: Vec<(String, Vec<u8>)>,
+    /// A lifecycle transition (cancel, reopen, installation, restoring a baseline) carried out
+    /// by its own operation: the modification-package gate doesn't apply (S1, D40).
+    pub lifecycle: bool,
 }
 
 /// Write objects for `files` that aren't retained yet; synced before the manifest names them.
@@ -574,6 +578,12 @@ fn commit_inner(
         entries.push((name.clone(), entry, bytes.as_slice()));
     }
     let content = digest(entries.iter().map(|(n, e, _)| (n.as_str(), e.sha256.as_str())));
+    // Engineering content changes once an as-built baseline exists need the open package, and
+    // invalidate its approval (S1, D40, 12.7): decided before anything is written.
+    let gated = match &old {
+        Some(m) if m.content != content || reconcile => crate::lifecycle::gate(dir, extras, m)?,
+        _ => Vec::new(),
+    };
     write_objects(dir, &entries)?;
     let (project, generation) = match &old {
         Some(m) if m.content == content && !reconcile => (m.project.clone(), m.generation),
@@ -589,7 +599,8 @@ fn commit_inner(
             summary: "workflow files exist without a committed manifest".into(),
         });
     }
-    for (name, bytes) in &extras.workflow {
+    let extra_workflow: Vec<(String, Vec<u8>)> = extras.workflow.iter().cloned().chain(gated).collect();
+    for (name, bytes) in &extra_workflow {
         check_path(name).map_err(|reason| ProjectError::Canonical { path: dir.join(name), reason })?;
         if !is_workflow(name) {
             return Err(ProjectError::Canonical { path: dir.join(name), reason: "not a workflow file".into() });
@@ -601,7 +612,7 @@ fn commit_inner(
     // bytes, never adopt a changed or missing approval as authoritative.
     for (name, entry) in &workflow {
         let object = dir.join(OBJECTS).join(&entry.sha256);
-        if let Some((_, bytes)) = extras.workflow.iter().find(|(path, _)| path == name) {
+        if let Some((_, bytes)) = extra_workflow.iter().find(|(path, _)| path == name) {
             write_objects(dir, &[(name.clone(), entry.clone(), bytes.as_slice())])?;
         } else if !matches!(file_sha256(&object), Ok((h, size)) if h == entry.sha256 && size == entry.size) {
             check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: dir.join(name), reason })?;
@@ -624,7 +635,7 @@ fn commit_inner(
     let text = serde_json::to_vec_pretty(&manifest)
         .map_err(|source| ProjectError::Json { path: dir.join(MANIFEST), source })?;
     let mut all: Vec<(String, Vec<u8>)> = files.to_vec();
-    all.extend(extras.workflow.iter().cloned());
+    all.extend(extra_workflow.iter().cloned());
     all.push((MANIFEST.to_owned(), text));
     for w in WORKFLOW {
         let d = dir.join(w);
@@ -709,7 +720,7 @@ pub fn commit_workflow_locked(dir: &Path, workflow: Vec<(String, Vec<u8>)>) -> R
             files
         }
     };
-    commit(dir, &files, &Extras { workflow }, false)
+    commit(dir, &files, &Extras { workflow, ..Default::default() }, false)
 }
 
 /// The compatibility path for a folder saved before AI0: commit its current contents as
@@ -873,7 +884,7 @@ pub fn accept_locked(
     }
     let mut workflow = rewrite;
     workflow.push(record);
-    let revision = commit_inner(dir, &files, &Extras { workflow }, false, true)?;
+    let revision = commit_inner(dir, &files, &Extras { workflow, ..Default::default() }, false, true)?;
     Ok((project, revision))
 }
 

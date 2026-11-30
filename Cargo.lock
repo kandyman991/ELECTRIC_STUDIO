@@ -1302,6 +1302,7 @@ dependencies = [
  "ecad-rules",
  "ecad-view",
  "rust_xlsxwriter",
+ "serde",
  "serde_json",
  "tempfile",
  "zip",
