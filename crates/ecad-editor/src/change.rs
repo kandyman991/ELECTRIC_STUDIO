@@ -604,11 +604,18 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         }
     }
     for (id, item) in before.panel_items.iter().chain(&after.panel_items) {
-        if before.panel_items.get(id) != after.panel_items.get(id) {
-            pages.insert(item.page);
-            if let ecad_model::PanelItemKind::Device { device } = item.kind {
+        let item_changed = before.panel_items.get(id) != after.panel_items.get(id);
+        if let ecad_model::PanelItemKind::Device { device } = item.kind {
+            // A footprint can show a changed device label without its placement changing.
+            if changed_devices.contains(&device) {
+                pages.insert(item.page);
+            }
+            if item_changed {
                 changed_devices.insert(device);
             }
+        }
+        if item_changed {
+            pages.insert(item.page);
         }
     }
     for (id, location) in before.boxes.iter().chain(&after.boxes) {

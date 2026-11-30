@@ -1045,6 +1045,8 @@ fn a_duplicate_tag_reviews_existing_safety_drawing_labels_and_requires_confirmat
     assert!(p.is_safety_related(safety));
     let full = p.full_designation(safety);
     let mut pages = p.functions_of(safety).map(|f| p.page(f.page).unwrap().name.clone()).collect::<Vec<_>>();
+    let panel_page = p.panel_item_of(safety).unwrap().page;
+    pages.push(p.page(panel_page).unwrap().name.clone());
     pages.sort();
     pages.dedup();
     assert!(pages.iter().any(|page| page != "4"));
@@ -1080,6 +1082,7 @@ fn a_duplicate_tag_reviews_existing_safety_drawing_labels_and_requires_confirmat
     assert!(impact.relabelled.iter().any(|i| i.id == safety.0.to_string() && i.before == "-K3" && i.after == full));
     assert!(pages.iter().all(|page| impact.pages.contains(page)), "{impact:?}");
     assert!(impact.safety_direct.iter().any(|label| label.contains(&full)), "{impact:?}");
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: false, safety: true }).is_err());
     assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: false }).is_err());
     assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: true }).is_ok());
 }
