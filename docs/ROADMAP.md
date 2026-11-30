@@ -4,7 +4,7 @@
 resolved (D45–D48 approved by the owner during the M9 review, 29 Nov 2026). M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
 AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
-after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 remains planned, not authorized to start. D44: numbering
+after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 is in development on PR #55. D44: numbering
 stays project-wide by default; section-scoped numbering is the optional S2 milestone.** Pairs with
 [PLATFORM-ARCHITECTURE.md](PLATFORM-ARCHITECTURE.md).
 
@@ -18,7 +18,7 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | S0 stable numbering | Implemented: S0a (#44), S0b (#45), S0c (#46); **accepted on verified corrective merge** (see HANDOVER.md) |
 | AI0 engineering interface | **Accepted:** corrective PR #50 merged at `8e51bd9` after all six exact-head checks passed at `cb69a20`; full conveyor registry/MCP build, atomic forty-operation transaction, byte-exact undo and -F3 safety tests pass on Linux and Windows. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/50#issuecomment-7241059749). Save profiling #51 and qualified Legion #39 remain pre-release follow-ups. |
 | M8 machine structure | **Accepted:** PR #52 merged at `3efab31` after all six exact-head jobs passed at `e6480c6`. F01–F06 and focused resolver follow-up closed. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876). |
-| S2 section-scoped numbering | **Planned** (D44, approved 28 Nov 2026); not started; implementation authorization pending |
+| S2 section-scoped numbering | **In development** on PR #55 (D44, approved 28 Nov 2026) |
 | M9 component library | **Accepted:** PR #53 merged at `e56bb67a` on 30 Nov 2026 following independent focused F04 verification and six successful exact-head checks at `40e774f1`. F01–F09 closed; D45–D48 preserved. [Final validation](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7273188972). PR #32 closed without merge as superseded. [LIBRARY.md](LIBRARY.md); see HANDOVER.md for acceptance and remaining limitations. |
 | S1 baselines, engineering states and change impact | **Accepted:** PR #54 merged at `0005f0c` on 30 Nov 2026 after independent milestone review, F01–F09 corrections and six successful exact-head checks at `7963ee3`. Seven corrective regression tests and the cumulative retrofit passed on Ubuntu and Windows. [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434929751); [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434930345). See HANDOVER.md "S1 final acceptance"; user guide [ENGINEERING-STATES.md](ENGINEERING-STATES.md). #39 and #51 remain pre-release follow-ups. |
 

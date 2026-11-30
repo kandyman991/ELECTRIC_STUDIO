@@ -182,6 +182,14 @@ const CORE: &[Def] = &[
         args: &[],
         mcp: true,
     },
+    Def {
+        name: "preview_numbering_scope",
+        title: "Preview numbering scope",
+        description: "Check a numbering policy against the current equipment, print convention and numbering holds.",
+        class: Class::Query,
+        args: &[text("scope", "project or section")],
+        mcp: true,
+    },
     // Identity-preserving construction operations.
     records::ADD_PAGE_EXACT,
     records::REMOVE_EMPTY_PAGE,
@@ -505,6 +513,20 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         }
         "list_symbols" => Ok(queries::list_symbols(p, s(args, "search"))),
         "numbering" => Ok(queries::numbering(p)),
+        "preview_numbering_scope" => {
+            use ecad_model::numbering::TagScope;
+            let scope = match req(args, "scope")? {
+                "project" => TagScope::Project,
+                "section" => TagScope::Section,
+                _ => return Err("scope must be project or section".into()),
+            };
+            let preview = p
+                .preview_renumbering(ecad_model::renumber::Scope::TagScope(scope))
+                .map_err(|e| e.to_string())?;
+            let changes: Vec<_> =
+                preview.changes.iter().map(|c| json!({ "what": c.what, "from": c.from, "to": c.to })).collect();
+            Ok(json!({ "current": p.tag_scope, "target": scope, "changes": changes }))
+        }
         "list_structure" => Ok(structure::list(p)),
         other => Err(format!("unknown query `{other}`")),
     }

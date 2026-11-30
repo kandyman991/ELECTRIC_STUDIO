@@ -602,7 +602,6 @@ pub fn save_with(
     expected: Option<Fingerprint>,
     extras: state::Extras,
 ) -> Result<(Fingerprint, Revision)> {
-    let files = render(project, written_format(project, dir))?;
     for d in [dir.to_owned(), dir.join("pages"), dir.join("symbols"), dir.join("underlays")] {
         std::fs::create_dir_all(&d).map_err(io(&d))?;
     }
@@ -613,6 +612,7 @@ pub fn save_with(
     {
         return Err(ProjectError::Changed(dir.to_owned()));
     }
+    let files = render(project, written_format(project, dir))?;
     commit_rendered(dir, &files, &extras, project)
 }
 
@@ -666,7 +666,6 @@ fn commit_rendered(
     if !v.unsafe_paths.is_empty() || (v.committed.is_some() && !v.clean()) {
         return Err(ProjectError::External { dir: dir.to_owned(), summary: v.summary() });
     }
-    backup_before_format_3(dir, files)?;
     // Durable objects first (M9): staged before the products that name them are published;
     // an interrupted save leaves unreferenced objects at most, never a dangling reference.
     if !project.objects.is_empty() {
@@ -682,11 +681,10 @@ fn commit_rendered(
     Ok((fingerprint(dir)?, revision))
 }
 
-/// Before the first save in format 3 (M9 data persisted for the first time), keep the folder's
-/// previous engineering files in [`BACKUP`]: the original stays recoverable. Copied to a
+/// Keep the previous engineering files recoverable before an authorized format upgrade. Copied to a
 /// staging folder and moved into place in one rename; an interrupted copy leaves no backup and
 /// no change, and the commit that follows is the journalled transaction as always.
-fn backup_before_format_3(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
     let Some(target) = files.iter().find(|(n, _)| n == "project.json").and_then(|(_, b)| format_in(b)) else {
         return Ok(());
     };

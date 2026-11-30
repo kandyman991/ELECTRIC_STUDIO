@@ -200,3 +200,7 @@ checked at open, preview, apply and save:
 `crates/ecad-mcp/tests/client/check.py` drives the server with the official MCP Python SDK. CI
 runs it, and then approves the client's proposal in a desktop session and undoes it
 (`tests/pilot.rs`).
+
+## Previewing a numbering policy change
+
+Read `numbering` for the active policy. Call `preview_numbering_scope` with `scope` set to `project` or `section` to check the migration against the current project. Confirm the migration in desktop project settings. After an as-built baseline exists, saving the change requires an open modification package.
