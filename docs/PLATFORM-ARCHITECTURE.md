@@ -303,7 +303,7 @@ my-machine/
   instances.json      template and module instances, parameters, generation state, deletion overrides   new
   numbering.json      numbering policy, reserved and retired identifiers        new
   changes/<id>.json   engineering change and approval records (append-only)     new
-  modifications.json  modification packages and their states (section 12.7)     new
+  modifications/<id>.json  modification packages and their states (section 12.7)  new (S1: one record per package)
   baselines/<id>.json baseline manifests: name, kind, state, format, file hashes   new
   objects/<sha256>    immutable content: baseline files, library revisions, assets, issued exports   new
   .ecad/state.json    content manifest: every file and referenced object with its hash, committed with the files (11.8)   new
@@ -1694,6 +1694,34 @@ tests and `crates/ecad-cli/tests/worker.rs`.
 | F07 | Used products everywhere (devices, definitions, locations, layouts) participate; no provenance is never verification; safety equipment's data always required; policy configurable by origin (`set_verification_policy`, a person's act); completion bound to the definition hash; records and packages bring no verification | `f07_…` |
 | F08 | The content hash covers the canonical object closure (pins, the pinned revisions' assets, current assets); retained objects aren't content; the closure is loaded to a fixed point; damaged or foreign pinned revisions reported; exact applies and automation refuse missing objects | `f08_…` |
 | F09 | Desktop library authoring: create and list a library, create, edit and verify its products, import with conflicts decided, each previewed and committed against the exact generation and digest; `link_panel_products` migrates layout rails and ducts to product ids, refusing ambiguity, keeping quantities and geometry; BOM and cut list use the id | `f09_…` |
+
+### S1 implementation notes (30 Nov 2026)
+
+Implemented within D26–D29, D36, D38, D40 and D43; no new architectural decision. Notes for the
+milestone review:
+
+- **Package records.** Section 4.6 named one `modifications.json`. S1 keeps one workflow
+  record per package, `modifications/<id>.json`, like proposals, approvals and change records:
+  each is listed with its hash in the committed manifest, retained, verified and refused when
+  changed outside Electric Studio, and a package transition rewrites only its own record.
+  History is kept in the record's events and in append-only change records.
+- **The gate is in the commit path** (`state::commit`), not in each interface: every route
+  that commits engineering content (the app's save, `ecad apply`, `--apply` automation,
+  reconciliation of outside changes, imports) meets it. Lifecycle transitions are marked as
+  such and pass.
+- **A package's base** is the baseline the working project holds exactly when it opens (the
+  latest as-built, or a released revision not installed yet); cancel returns to it, and
+  installation of that revision rebases the package onto the new as-built. Comparison with the
+  as-built current at opening (D36) is kept in the record.
+- **Reopen** reapplies a cancelled package three-way by stable id (base → snapshot onto the
+  current project); any entity changed both ways is a conflict and reopening is refused. No
+  automatic resolution.
+- **Issued documents** stored with every release are the CSV reports and the drawings PDF;
+  reissue detection regenerates the same kind and compares bytes.
+- **Cleanup roots** are the working project's references and every baseline's files, objects
+  and issued documents. Packages, approvals and change records name baselines (which are
+  roots); the last committed generation's retained contents are a separate store
+  (`.ecad/objects`), as in AI0.
 
 ## Decision record
 

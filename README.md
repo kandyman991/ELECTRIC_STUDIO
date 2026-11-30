@@ -40,6 +40,12 @@ ecad import-tia my-project tags.xlsx       # PLC symbols and comments renamed in
 ecad report my-project bom > bom.csv       # one report on stdout: wire-list, bom, terminal-diagram,
                                            # plc-io-list, cable-list, table-of-contents,
                                            # devices-without-parts, panel-cut-list, wire-totals, netlist
+ecad states my-project                     # baselines, packages, what awaits installation
+ecad baseline create my-project --name "Before retrofit" --issue
+ecad change-report my-project --since "As built" --csv
+ecad package open my-project --title "Second conveyor" --reason "Customer order 42"
+ecad archive my-project my-project.zip     # the project and every object it needs, verified
+ecad restore my-project.zip restored       # into a new folder, verified before it is put in place
 ecad --help
 ```
 

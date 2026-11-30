@@ -4,7 +4,7 @@
 resolved (D45–D48 approved by the owner during the M9 review, 29 Nov 2026). M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
 AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
-after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 authorized, not started. D44: numbering
+after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 implemented in PR #54, awaiting independent milestone review (not accepted). D44: numbering
 stays project-wide by default; section-scoped numbering is the optional S2 milestone.** Pairs with
 [PLATFORM-ARCHITECTURE.md](PLATFORM-ARCHITECTURE.md).
 
@@ -20,7 +20,7 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | M8 machine structure | **Accepted:** PR #52 merged at `3efab31` after all six exact-head jobs passed at `e6480c6`. F01–F06 and focused resolver follow-up closed. [Acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876). |
 | S2 section-scoped numbering | **Planned** (D44, approved 28 Nov 2026); not started |
 | M9 component library | **Accepted:** PR #53 merged at `e56bb67a` on 30 Nov 2026 following independent focused F04 verification and six successful exact-head checks at `40e774f1`. F01–F09 closed; D45–D48 preserved. [Final validation](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7273188972). PR #32 closed without merge as superseded. [LIBRARY.md](LIBRARY.md); see HANDOVER.md for acceptance and remaining limitations. |
-| S1 baselines, engineering states and change impact | **Authorized** (30 Nov 2026); implementation not started. |
+| S1 baselines, engineering states and change impact | **Implemented, in review:** PR #54 (branch `s1-engineering-lifecycle`), S1a–S1g in one PR; awaiting independent milestone review; **not accepted**. Evidence in HANDOVER.md "S1 implementation"; user guide [ENGINEERING-STATES.md](ENGINEERING-STATES.md). |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.
