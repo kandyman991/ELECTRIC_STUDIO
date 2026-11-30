@@ -1077,6 +1077,12 @@ impl App {
                 self.black_box.open = true;
             }
         });
+        if let Some(current) = &frame.placement_section
+            && let Some(designation) =
+                structure_choice(ui, "placement-section", "Place in", current, &frame.structure.sections)
+        {
+            self.send(UiEvent::PlacementSection { designation });
+        }
         let filter = self.symbol_filter.trim().to_lowercase();
         let mut events = Vec::new();
         egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {

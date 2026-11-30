@@ -36,6 +36,7 @@ usage:
       warn about any that moved more than the tolerance (default 10) from the baseline.
 
 projects:  conveyor, reference, synthetic (the conveyor replicated; an underlay on page 1)
+           scoped (optional benchmark, replicated conveyor with repeated tags in sections)
 workloads: open, save, edit, check, netlist, hash, render, pdf
 ";
 

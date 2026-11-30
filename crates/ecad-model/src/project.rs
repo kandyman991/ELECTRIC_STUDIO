@@ -183,6 +183,9 @@ pub struct Device {
     pub id: DeviceId,
     /// IEC 81346 reference designation, e.g. `-K1` or `=A1+B2-K1`.
     pub tag: String,
+    /// Once shown with its full designation, a device keeps that drawing convention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub qualified_label: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Catalogue parts this device is built from, with quantities.
@@ -205,6 +208,7 @@ impl Device {
         Device {
             id,
             tag: tag.to_owned(),
+            qualified_label: false,
             description: description.to_owned(),
             parts: Vec::new(),
             section: None,
@@ -548,6 +552,11 @@ pub enum Command {
     RenameDevice {
         id: DeviceId,
         tag: String,
+    },
+    /// Restore the drawing-label convention when undoing a rename.
+    SetDeviceLabelQualification {
+        id: DeviceId,
+        qualified: bool,
     },
     SetDescription {
         id: DeviceId,
@@ -1187,7 +1196,7 @@ impl Project {
         if f.node.is_none() {
             self.device(f.device)?;
         }
-        Ok((self.drawing_label(f), self.designation(f, &r.point).to_owned()))
+        Ok((self.drawing_selector(f), self.designation(f, &r.point).to_owned()))
     }
 
     // ---- cross-references ----
@@ -1461,6 +1470,11 @@ impl Project {
         f.terminals.get(point).and_then(|t| self.terminals.get(t)).map_or(point, |t| t.designation.as_str())
     }
 
+    /// The reference used to address the equipment behind a drawing in an operation.
+    pub fn drawing_selector(&self, f: &Function) -> String {
+        if f.node.is_some() { self.label_of(f).to_owned() } else { self.device_selector(f.device) }
+    }
+
     /// Whether a wire not drawn yet ends on `e`.
     pub fn wire_uses(&self, e: crate::Endpoint) -> bool {
         self.undrawn.values().any(|w| w.from == e || w.to == e)
@@ -1489,7 +1503,7 @@ impl Project {
     pub fn describe_end(&self, e: &crate::Endpoint) -> (String, String) {
         match e {
             crate::Endpoint::Terminal(t) => match self.terminals.get(t) {
-                Some(t) => (self.device_label(t.device), t.designation.clone()),
+                Some(t) => (self.device_selector(t.device), t.designation.clone()),
                 None => (String::new(), String::new()),
             },
             crate::Endpoint::Node(n) => (self.nodes.get(n).map(|n| n.name.clone()).unwrap_or_default(), String::new()),
@@ -1884,7 +1898,7 @@ impl Project {
         // One device: checked against the others; a structure or convention change: all.
         let one = match &cmd {
             Command::AddDevice(d) => Some(Some(d.id)),
-            Command::RenameDevice { id, .. } => Some(Some(*id)),
+            Command::RenameDevice { id, .. } | Command::SetDeviceLabelQualification { id, .. } => Some(Some(*id)),
             Command::AssignDevice { device, .. } => Some(Some(*device)),
             Command::UpdateSection(_)
             | Command::UpdateLocation(_)
@@ -1908,7 +1922,7 @@ impl Project {
 
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
-            Command::AddDevice(d) => {
+            Command::AddDevice(mut d) => {
                 if self.devices.contains_key(&d.id) {
                     return Err(ModelError::DuplicateId(d.id.0));
                 }
@@ -1916,6 +1930,7 @@ impl Project {
                 self.check_tag(&d.tag, d.section, None)?;
                 self.check_assignment(d.section, d.location)?;
                 let id = d.id;
+                d.qualified_label |= self.short_label_taken(&d.tag, id);
                 self.devices.insert(id, d);
                 Ok(Command::RemoveDevice(id))
             }
@@ -1938,9 +1953,21 @@ impl Project {
             }
             Command::RenameDevice { id, tag } => {
                 self.check_tag(&tag, self.device(id)?.section, Some(id))?;
+                let qualify = self.short_label_taken(&tag, id);
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
                 let old = std::mem::replace(&mut d.tag, tag);
-                Ok(Command::RenameDevice { id, tag: old })
+                let rename = Command::RenameDevice { id, tag: old };
+                if qualify && !d.qualified_label {
+                    d.qualified_label = true;
+                    Ok(Command::Batch(vec![rename, Command::SetDeviceLabelQualification { id, qualified: false }]))
+                } else {
+                    Ok(rename)
+                }
+            }
+            Command::SetDeviceLabelQualification { id, qualified } => {
+                let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
+                let previous = std::mem::replace(&mut d.qualified_label, qualified);
+                Ok(Command::SetDeviceLabelQualification { id, qualified: previous })
             }
             Command::SetDescription { id, description } => {
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;

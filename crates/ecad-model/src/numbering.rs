@@ -287,7 +287,7 @@ impl Project {
 
     /// An identifier as people read it: `-K2`, `W5`, `-X1:5`, `I0.4`, `-W1 core 3`, `page 3a`.
     pub fn describe_identifier(&self, id: &Identifier) -> String {
-        let tag = |d: &DeviceId| self.device(*d).map(|d| d.tag.clone()).unwrap_or_else(|_| "?".into());
+        let tag = |d: &DeviceId| self.device(*d).map(|d| self.device_selector(d.id)).unwrap_or_else(|_| "?".into());
         match id {
             Identifier::Tag { tag } | Identifier::Cable { tag } => tag.clone(),
             Identifier::SectionTag { section, tag } => {

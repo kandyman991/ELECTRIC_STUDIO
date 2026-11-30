@@ -589,6 +589,9 @@ impl Project {
         if let Some((name, other)) = self.tag_name_conflict(&d.tag, d.section, d.location, Some(id)) {
             return Err(self.designation_conflict(&name, other, id));
         }
+        if !d.qualified_label && self.short_label_taken(&d.tag, id) {
+            return Err(ModelError::DuplicateTag(d.tag.clone()));
+        }
         Ok(())
     }
 
@@ -597,6 +600,7 @@ impl Project {
     pub fn check_numbering_scope(&self, scope: crate::numbering::TagScope) -> Result<()> {
         use crate::numbering::TagScope;
         let mut tags = BTreeMap::new();
+        let mut short = BTreeMap::new();
         let mut printed = BTreeMap::new();
         for d in self.devices.values() {
             self.check_assignment(d.section, d.location)?;
@@ -605,6 +609,11 @@ impl Project {
                 TagScope::Section => d.section,
             };
             if let Some(other) = tags.insert((section, d.tag.as_str()), d.id) {
+                return Err(self.designation_conflict(&d.tag, other, d.id));
+            }
+            if !d.qualified_label
+                && let Some(other) = short.insert(d.tag.as_str(), d.id)
+            {
                 return Err(self.designation_conflict(&d.tag, other, d.id));
             }
             let full = self.full_designation(d.id);
@@ -628,15 +637,20 @@ impl Project {
         ModelError::AmbiguousDesignation(name.to_owned(), first, second)
     }
 
-    /// Keep an existing short label when it identifies one device, and qualify repeated
-    /// product tags using the project's print convention.
+    pub(crate) fn short_label_taken(&self, tag: &str, except: DeviceId) -> bool {
+        !self.tag_scope.is_project()
+            && self.devices.values().any(|d| d.id != except && !d.qualified_label && d.tag == tag)
+    }
+
+    /// The stable label shown on drawings, independent of other devices being added or deleted.
     pub fn device_label(&self, id: DeviceId) -> String {
         let Ok(d) = self.device(id) else { return String::new() };
-        if !self.tag_scope.is_project() && self.devices.values().any(|o| o.id != id && o.tag == d.tag) {
-            self.full_designation(id)
-        } else {
-            d.tag.clone()
-        }
+        if d.qualified_label { self.full_designation(id) } else { d.tag.clone() }
+    }
+
+    /// An unambiguous text reference for queries and diagnostics.
+    pub fn device_selector(&self, id: DeviceId) -> String {
+        if self.tag_scope.is_project() { self.device_label(id) } else { self.full_designation(id) }
     }
 
     /// Resolve a textual equipment reference across the UUID, tag and designation namespaces.
@@ -659,15 +673,11 @@ impl Project {
             [] => Ok(None),
             [d] => Ok(Some(*d)),
             many => {
-                let which: Vec<String> = many
-                    .iter()
-                    .map(|d| {
-                        let tag = self.device(*d).map(|d| d.tag.as_str()).unwrap_or("");
-                        format!("{tag} ({ID_SELECTOR}{})", d.0)
-                    })
-                    .collect();
+                let which: Vec<String> =
+                    many.iter().map(|d| format!("{} ({ID_SELECTOR}{})", self.device_selector(*d), d.0)).collect();
+                let selector = if self.tag_scope.is_project() { "by" } else { "by full designation or by" };
                 Err(format!(
-                    "`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`",
+                    "`{r}` names {} devices: {}; name one {selector} `{ID_SELECTOR}<UUID>`",
                     many.len(),
                     which.join(", ")
                 ))

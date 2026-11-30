@@ -639,7 +639,7 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
             )?;
             let p = e.project();
             let func = p.function(f).map_err(|e| e.to_string())?;
-            Ok(json!({ "tag": p.drawing_label(func), "drawing": f.0.to_string() }))
+            Ok(json!({ "tag": p.drawing_selector(func), "drawing": f.0.to_string() }))
         }
         "connect" => {
             let id = e.script_connect(req(args, "from")?, req(args, "to")?)?;
@@ -658,13 +658,22 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
         }
         "edit_device" => {
             let tag = req(args, "tag")?;
+            let device = if e.project().tag_scope.is_project() { None } else { Some(find_device(e.project(), tag)?) };
             e.script_edit_device(tag, s(args, "new_tag"), s(args, "description"))?;
-            Ok(json!({ "tag": s(args, "new_tag").unwrap_or(tag) }))
+            let reference = device
+                .map(|id| e.project().device_selector(id))
+                .unwrap_or_else(|| s(args, "new_tag").unwrap_or(tag).to_owned());
+            Ok(json!({ "tag": reference }))
         }
         "set_plc_channel" => {
             let (card, channel) = (req(args, "card")?, req(args, "channel")?);
             e.script_set_plc_channel(card, channel, s(args, "address"), s(args, "symbol"), s(args, "comment"))?;
-            Ok(json!({ "channel": format!("{card}:{channel}") }))
+            let reference = if e.project().tag_scope.is_project() {
+                card.to_owned()
+            } else {
+                e.project().device_selector(find_device(e.project(), card)?)
+            };
+            Ok(json!({ "channel": format!("{reference}:{channel}") }))
         }
         "add_page" => {
             let after = match s(args, "after") {
@@ -765,7 +774,7 @@ mod queries {
             "wires": p.connections.len(),
             "errors": errors,
             "warnings": checks.len() - errors,
-            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| p.device_label(d.id))).collect::<Vec<_>>(),
+            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| p.device_selector(d.id))).collect::<Vec<_>>(),
             "sections": p.structure.sections.len(),
             "locations": p.structure.locations.len(),
         })
@@ -782,7 +791,7 @@ mod queries {
             .map(|k| (k.label().to_owned(), serde_json::to_value(n.policies.strategy(*k)).unwrap_or_default()))
             .collect();
         let capacities: Vec<Value> =
-            n.capacities.iter().map(|(d, c)| json!({ "device": p.device_label(*d), "capacity": c })).collect();
+            n.capacities.iter().map(|(d, c)| json!({ "device": p.device_selector(*d), "capacity": c })).collect();
         json!({
             "tag_scope": p.tag_scope,
             "policies": policies,

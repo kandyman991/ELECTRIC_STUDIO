@@ -243,7 +243,7 @@ fn products(out: &mut Out) {
             let Some(part) = p.parts.get(&r.product) else { continue };
             let label = part.label();
             for (_, what) in missing.iter().filter(|(l, _)| *l == label) {
-                let tag = p.device_label(d.id);
+                let tag = p.device_selector(d.id);
                 out.at_function("missing-object", f, format!("{tag}: {label}'s {what} is missing or damaged"));
             }
             let fields: Vec<&str> =
@@ -252,7 +252,7 @@ fn products(out: &mut Out) {
                 out.at_function(
                     "unverified-data",
                     f,
-                    format!("{}: {label} has unverified {}", p.device_label(d.id), fields.join(", ")),
+                    format!("{}: {label} has unverified {}", p.device_selector(d.id), fields.join(", ")),
                 );
             }
         }
@@ -295,7 +295,7 @@ fn ambiguities(out: &mut Out) {
     for a in &c.ambiguities {
         match a {
             Ambiguity::SharedDesignation { device, designation, terminals, .. } => {
-                let tag = out.project.device_label(*device);
+                let tag = out.project.device_selector(*device);
                 let places: Vec<String> = terminals
                     .iter()
                     .filter_map(|t| c.terminals.get(t)?.drawings.first())
@@ -348,7 +348,7 @@ fn structure(out: &mut Out) {
         // A tag that writes its structure as text (`=M2-K1`) says where it belongs: a
         // proposal from tags assigns it; it isn't reported as unassigned.
         let textual = d.tag.starts_with(['=', '+']);
-        let tag = p.device_label(d.id);
+        let tag = p.device_selector(d.id);
         if !p.structure.sections.is_empty() && d.section.is_none() && !textual {
             out.at_function("unassigned-device", first, format!("{tag} is in no section"));
         }
@@ -381,7 +381,7 @@ fn structure(out: &mut Out) {
 /// Wires whose ends the netlist couldn't resolve.
 fn unresolved_ends(out: &mut Out) {
     for u in out.project.netlist().unresolved {
-        let tag = out.project.function(u.end.function).ok().map(|f| out.project.drawing_label(f));
+        let tag = out.project.function(u.end.function).ok().map(|f| out.project.drawing_selector(f));
         let message =
             format!("A wire ends on {}:{}, which its symbol no longer has", tag.unwrap_or_default(), u.end.point);
         out.at_connection("wire-end-missing", u.wire, message);
@@ -409,7 +409,7 @@ pub fn check(project: &Project) -> Vec<Check> {
             && project.needs_part(d.id)
             && let Some(f) = project.functions_of(d.id).next()
         {
-            let tag = project.device_label(d.id);
+            let tag = project.device_selector(d.id);
             out.at_function("missing-part", f.id, format!("{tag} has no part"));
         }
     }
@@ -418,7 +418,7 @@ pub fn check(project: &Project) -> Vec<Check> {
             && project.property(f, ecad_model::ADDRESS).is_empty()
         {
             let n = project.drawing_number(f.id).unwrap_or_default();
-            let tag = project.drawing_label(f);
+            let tag = project.drawing_selector(f);
             out.at_function("plc-no-address", f.id, format!("{tag}:{n} has no PLC address"));
         }
     }
@@ -530,7 +530,7 @@ fn unconnected(out: &mut Out) {
         let count = used.map_or(0, BTreeSet::len);
         if is_junction(project, f.id) {
             if count < 3 {
-                let tag = project.drawing_label(f);
+                let tag = project.drawing_selector(f);
                 let message = format!("Junction {tag} joins {count} wire{}", if count == 1 { "" } else { "s" });
                 out.at_function("junction-unused", f.id, message);
             }
@@ -578,7 +578,7 @@ fn lonely_interruptions(out: &mut Out) {
     }
     for fs in drawings.values() {
         if let [only] = fs.as_slice() {
-            let tag = project.function(*only).map(|f| project.drawing_label(f)).unwrap_or_default();
+            let tag = project.function(*only).map(|f| project.drawing_selector(f)).unwrap_or_default();
             out.at_function("lonely-interruption", *only, format!("Interruption point {tag} has no partner"));
         }
     }
@@ -589,7 +589,7 @@ fn panels(out: &mut Out) {
     let project = out.project;
     let name = |id: &ecad_model::PanelItemId| {
         project.panel_items.get(id).map_or_else(String::new, |i| match &i.kind {
-            ecad_model::PanelItemKind::Device { device } => project.device_label(*device),
+            ecad_model::PanelItemKind::Device { device } => project.device_selector(*device),
             ecad_model::PanelItemKind::Rail => format!("A rail ({} mm)", i.length),
             ecad_model::PanelItemKind::Duct { width, depth } => format!("A duct {width} x {depth} ({} mm)", i.length),
         })
@@ -633,7 +633,7 @@ fn contacts_on_parts(out: &mut Out) {
             });
             if !fits {
                 let list = blocks.iter().map(|b| b.join("-")).collect::<Vec<_>>().join(" ");
-                let tag = project.device_label(d.id);
+                let tag = project.device_selector(d.id);
                 let message = format!("{tag} contact {} isn't on its parts ({list})", numbers.join("-"));
                 out.at_function("contact-not-on-part", f.id, message);
             }
@@ -659,7 +659,7 @@ fn wire_layout(out: &mut Out) {
                     out.at_connection("wire-overlap", a, message);
                 }
                 ecad_model::layout::WireClash::ThroughSymbol { wire: w, function, .. } => {
-                    let tag = project.function(function).map(|f| project.drawing_label(f)).unwrap_or_default();
+                    let tag = project.function(function).map(|f| project.drawing_selector(f)).unwrap_or_default();
                     out.at_connection("wire-through-symbol", w, format!("Wire {} runs through {tag}", wire(w)));
                 }
             }
@@ -685,7 +685,7 @@ fn overlaps(out: &mut Out) {
                 if alo.x < bhi.x && blo.x < ahi.x && alo.y < bhi.y && blo.y < ahi.y {
                     let tag = |f: &FunctionId| {
                         let n = project.drawing_number(*f).map(|n| format!(":{n}")).unwrap_or_default();
-                        project.function(*f).map(|f| format!("{}{n}", project.drawing_label(f))).unwrap_or_default()
+                        project.function(*f).map(|f| format!("{}{n}", project.drawing_selector(f))).unwrap_or_default()
                     };
                     out.at_function("overlap", *a, format!("{} overlaps {}", tag(a), tag(b)));
                 }

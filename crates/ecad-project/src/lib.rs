@@ -91,7 +91,7 @@ pub fn uses_m9(project: &Project) -> bool {
 /// The format a save of `project` into `dir` writes: 3 with M9 data or once the folder is
 /// format 3 (never downgraded), else 2 (a format 2 project without M9 data is left as it is).
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.tag_scope.is_project() {
+    let minimum = if !project.tag_scope.is_project() || project.devices.values().any(|d| d.qualified_label) {
         FORMAT
     } else if uses_m9(project) {
         FORMAT_LIBRARY
@@ -236,6 +236,8 @@ struct WireFile {
 struct DeviceFile {
     id: DeviceId,
     tag: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    qualified_label: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -309,6 +311,7 @@ impl DeviceFile {
         DeviceFile {
             id: d.id,
             tag: d.tag.clone(),
+            qualified_label: d.qualified_label,
             description: d.description.clone(),
             parts,
             section: d.section,
@@ -331,6 +334,7 @@ impl DeviceFile {
             .collect();
         Device {
             parts,
+            qualified_label: self.qualified_label,
             section: self.section,
             location: self.location,
             selection: self.selection,
@@ -1004,7 +1008,27 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
             });
         }
     }
-    let devices: Vec<Device> = records.into_iter().map(DeviceFile::into_device).collect();
+    let mut devices: Vec<Device> = records.into_iter().map(DeviceFile::into_device).collect();
+    if head.format < FORMAT && devices.iter().any(|d| d.qualified_label) {
+        return Err(ProjectError::Canonical { path, reason: "qualified drawing labels require format 4".into() });
+    }
+    if !project.tag_scope.is_project() {
+        // Early format 4 drafts derived both labels from duplicate tags. Preserve those printed
+        // labels on the first load. Projects written with stable labels have at least one
+        // explicitly qualified record in every group with a repeated tag.
+        let mut groups = std::collections::BTreeMap::<String, (usize, bool)>::new();
+        for d in &devices {
+            let group = groups.entry(d.tag.clone()).or_default();
+            group.0 += 1;
+            group.1 |= d.qualified_label;
+        }
+        for d in &mut devices {
+            let (count, has_style) = groups[&d.tag];
+            if count > 1 && !has_style {
+                d.qualified_label = true;
+            }
+        }
+    }
     let mut page_files: Vec<(ecad_model::PageId, PathBuf, PageFile)> = Vec::new();
     for id in project.pages.keys().copied().collect::<Vec<_>>() {
         let path = dir.join("pages").join(format!("{}.json", id.0));

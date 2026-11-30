@@ -165,6 +165,7 @@ pub struct Editor {
     history: History,
     page: PageId,
     tool: Tool,
+    placement_section: Option<ecad_model::SectionId>,
     selection: Option<Selected>,
     hover: Option<Hit>,
     drag: Option<Drag>,
@@ -242,6 +243,7 @@ impl Editor {
             history: History::new(),
             page,
             tool: Tool::Select,
+            placement_section: None,
             selection: None,
             hover: None,
             drag: None,
@@ -1305,9 +1307,20 @@ impl Editor {
         self.report(result.map(|_| ()));
     }
 
-    /// Place a symbol as a new device on `page` (the project's next tag), undoably.
     pub(crate) fn place_new(&mut self, page: PageId, symbol: &SymbolId, at: Point) -> Result<FunctionId, ModelError> {
-        self.place_new_in_section(page, symbol, at, None)
+        self.place_new_in_section(page, symbol, at, self.placement_section)
+    }
+
+    pub fn placement_section(&self) -> Option<ecad_model::SectionId> {
+        self.placement_section
+    }
+
+    pub fn set_placement_section(&mut self, section: Option<ecad_model::SectionId>) -> Result<(), ModelError> {
+        if let Some(section) = section {
+            self.project.section(section)?;
+        }
+        self.placement_section = section;
+        Ok(())
     }
 
     /// Place a new device directly in its functional section, without a temporary root tag.
@@ -1609,6 +1622,9 @@ impl Editor {
         self.revision += 1;
         self.scene += 1;
         self.status = status;
+        if self.placement_section.is_some_and(|id| !self.project.structure.sections.contains_key(&id)) {
+            self.placement_section = None;
+        }
         // Undo can remove the page being shown (undoing "Add page").
         if self.project.page(self.page).is_err()
             && let Some(first) = self.project.pages_in_order().first()

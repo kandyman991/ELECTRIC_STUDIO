@@ -82,6 +82,7 @@ pub fn project(name: &str, size: Size, underlay: Option<&Path>) -> Result<Projec
     match name {
         "conveyor" => ecad_model::conveyor::conveyor().map_err(err),
         "reference" => ecad_model::reference::reference_project().map_err(err),
+        "scoped" => synthetic_project(size.copies(), true),
         "synthetic" => {
             let mut p = synthetic(size.copies())?;
             let shapes = match underlay {
@@ -105,10 +106,25 @@ pub fn project(name: &str, size: Size, underlay: Option<&Path>) -> Result<Projec
 /// numbers prefixed, its PLC addresses moved up by two bytes per copy and its PLC symbols
 /// suffixed. Built through commands, so it is as valid as the conveyor.
 pub fn synthetic(copies: usize) -> Result<Project> {
+    synthetic_project(copies, false)
+}
+
+fn synthetic_project(copies: usize, scoped: bool) -> Result<Project> {
     let base = ecad_model::conveyor::conveyor().map_err(err)?;
     let mut p = base.clone();
+    if scoped {
+        p.apply(Command::SetTagScope(ecad_model::numbering::TagScope::Section)).map_err(err)?;
+    }
     for k in 1..copies {
-        for cmd in copy_commands(&base, k)? {
+        let section = if scoped {
+            let id = ecad_model::SectionId(remap(k, Uuid::nil()));
+            p.apply(Command::AddSection(ecad_model::structure::Section::new(id, &format!("M{}", k + 1), None)))
+                .map_err(err)?;
+            Some(id)
+        } else {
+            None
+        };
+        for cmd in copy_commands(&base, k, section)? {
             p.apply(cmd).map_err(err)?;
         }
     }
@@ -130,7 +146,7 @@ fn shift_address(address: &str, bytes: u32) -> String {
     }
 }
 
-fn copy_commands(base: &Project, k: usize) -> Result<Vec<Command>> {
+fn copy_commands(base: &Project, k: usize, section: Option<ecad_model::SectionId>) -> Result<Vec<Command>> {
     let machine = format!("=M{}", k + 1);
     let page_id = |id: PageId| PageId(remap(k, id.0));
     let device_id = |id: DeviceId| DeviceId(remap(k, id.0));
@@ -148,10 +164,12 @@ fn copy_commands(base: &Project, k: usize) -> Result<Vec<Command>> {
     for d in base.devices.values() {
         let mut d = d.clone();
         d.id = device_id(d.id);
-        d.tag = format!("{machine}{}", d.tag);
-        // The copies are schematic-first: their machine is in their tags, as text, and they
-        // are in no section or location (M8).
-        (d.section, d.location) = (None, None);
+        // The default fixture encodes the machine in the tag. Scoped copies share product
+        // tags and distinguish the machines using their section.
+        if section.is_none() {
+            d.tag = format!("{machine}{}", d.tag);
+        }
+        (d.section, d.location) = (section, None);
         out.push(Command::AddDevice(d));
     }
     // Each machine's potentials keep their names in a scope of their own (D33): one line of
