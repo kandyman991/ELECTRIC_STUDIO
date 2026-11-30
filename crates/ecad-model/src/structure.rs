@@ -972,9 +972,10 @@ impl Project {
         self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() })
     }
 
-    /// Devices whose printed designation differs between `self` and `after` (a relabelling,
-    /// D3): (device, before, after), for devices in both.
+    /// Relabelling (D3) for devices in both projects: changed full designations, or
+    /// drawing labels that change when a section-scoped tag becomes ambiguous or unique.
     pub fn relabelled(&self, after: &Project) -> Vec<(DeviceId, String, String)> {
+        let scoped = !self.tag_scope.is_project() || !after.tag_scope.is_project();
         self.devices
             .keys()
             .filter(|d| after.devices.contains_key(d))
@@ -982,6 +983,9 @@ impl Project {
                 let (a, b) = (self.full_designation(*d), after.full_designation(*d));
                 if a != b {
                     return Some((*d, a, b));
+                }
+                if !scoped {
+                    return None;
                 }
                 let (a, b) = (self.device_label(*d), after.device_label(*d));
                 (a != b).then_some((*d, a, b))
