@@ -213,6 +213,64 @@ pub enum UiEvent {
     CancelTask,
     /// Run the shared release validation.
     ReleaseCheck,
+    /// Read the folder's engineering states again (S1).
+    RefreshLifecycle,
+    /// Open the one modification package: title and reason, one step (D40).
+    OpenPackage {
+        title: String,
+        #[serde(default)]
+        reason: String,
+    },
+    /// A draft baseline of the saved project, optionally with its documents issued.
+    CreateBaseline {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        issue: bool,
+    },
+    /// Review the open package's comparison with its base, for approval.
+    ReviewPackage,
+    /// Review a release (the shared gate, what it releases).
+    ReviewRelease {
+        #[serde(default)]
+        name: String,
+    },
+    /// Review installation of a released baseline with commissioning deviations (a JSON array
+    /// of `{"op", "args"}`; empty for none).
+    ReviewInstallation {
+        baseline: String,
+        #[serde(default)]
+        deviations: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// Review cancelling the open package (an explicit global operation).
+    ReviewCancelPackage,
+    /// Review reopening a cancelled or released package: its conflicts and changes.
+    ReviewReopenPackage {
+        package: String,
+    },
+    /// Confirm the engineering-state review waiting (approve, release, install, cancel, reopen).
+    ConfirmLifecycle,
+    DismissLifecycle,
+    /// The change report against a baseline.
+    ShowChangeReport {
+        since: String,
+    },
+    /// Archive the saved project into one file, outside the project folder.
+    ArchiveProject {
+        file: String,
+    },
+    /// Restore an archive into a new folder, verified before it is put in place.
+    RestoreArchive {
+        file: String,
+        folder: String,
+    },
+    /// Verify every object the project and its baselines need; `repair` quarantines damaged ones.
+    VerifyObjects {
+        #[serde(default)]
+        repair: bool,
+    },
     /// Set the project's automation scope (D42): which classes trusted automation may apply.
     SetAutomation {
         classes: Vec<ecad_model::policy::AutomationClass>,
@@ -654,6 +712,8 @@ pub struct Frame {
     pub automation: Vec<ecad_model::policy::AutomationClass>,
     /// The committed revision, as `ecad apply --expect` takes it.
     pub committed: String,
+    /// Baselines, the modification package and reviews waiting (S1).
+    pub lifecycle: lifecycle::LifecycleInfo,
     /// The window may close now.
     pub close: bool,
 }
@@ -723,12 +783,16 @@ pub struct Session {
     library_problems: Vec<String>,
     /// What the renumbering being previewed relabels, and its safety effects.
     renumbering_effects: (Vec<(String, String, String)>, Vec<String>),
+    /// Engineering states (S1).
+    lifecycle: lifecycle::State,
 }
 
 mod library;
+mod lifecycle;
 mod products;
 mod review;
 mod structure;
+pub use lifecycle::{LifecycleInfo, LifecycleReview};
 pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
@@ -815,6 +879,7 @@ impl Session {
             library_hits: Vec::new(),
             library_problems: Vec::new(),
             renumbering_effects: Default::default(),
+            lifecycle: Default::default(),
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -978,6 +1043,22 @@ impl Session {
             UiEvent::VerifyProject => self.start_verify(),
             UiEvent::CancelTask => self.cancel_task(),
             UiEvent::ReleaseCheck => self.release_check(),
+            UiEvent::RefreshLifecycle => self.refresh_lifecycle(),
+            UiEvent::OpenPackage { title, reason } => self.open_package(&title, &reason),
+            UiEvent::CreateBaseline { name, issue } => self.create_baseline(&name, issue),
+            UiEvent::ReviewPackage => self.review_package(),
+            UiEvent::ReviewRelease { name } => self.review_release(&name),
+            UiEvent::ReviewInstallation { baseline, deviations, name } => {
+                self.review_installation(&baseline, &deviations, &name)
+            }
+            UiEvent::ReviewCancelPackage => self.review_cancel(),
+            UiEvent::ReviewReopenPackage { package } => self.review_reopen(&package),
+            UiEvent::ConfirmLifecycle => self.confirm_lifecycle(),
+            UiEvent::DismissLifecycle => self.dismiss_lifecycle(),
+            UiEvent::ShowChangeReport { since } => self.show_change_report(&since),
+            UiEvent::ArchiveProject { file } => self.archive_project(&file),
+            UiEvent::RestoreArchive { file, folder } => self.restore_archive(&file, &folder),
+            UiEvent::VerifyObjects { repair } => self.verify_objects(repair),
             UiEvent::SetAutomation { classes } => {
                 let a = ecad_model::policy::Automation { allowed: classes.into_iter().collect() };
                 let r = self.editor.run("Set automation scope", vec![ecad_model::Command::SetAutomation(a)]);
@@ -1318,6 +1399,7 @@ impl Session {
         self.seen = Some(seen);
         self.dir = dir;
         self.panning = None;
+        self.lifecycle = Default::default();
         self.after_open();
         self.note_conversion();
         self.fit();
@@ -1376,6 +1458,7 @@ impl Session {
                 self.committed = revision;
                 self.editor.mark_saved();
                 self.committed_at = self.editor.revision();
+                self.refresh_lifecycle();
                 match upgrade {
                     Some(note) => format!("Saved to {}: {note}", self.dir.display()),
                     None => format!("Saved to {}", self.dir.display()),
@@ -1897,6 +1980,7 @@ impl Session {
             product_change: self.product_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
+            lifecycle: self.lifecycle_info(),
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),
                 safety: self.renumbering_effects.1.clone(),

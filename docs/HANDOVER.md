@@ -12,7 +12,7 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** S1 — baselines, engineering states and change impact; authorized by the owner on 30 Nov 2026, implementation not started. Start from accepted main and use the ROADMAP S1 acceptance fixture. Do not start M11/M12 or other milestones as part of S1.
+- **Current milestone:** S1 — baselines, engineering states and change impact; authorized by the owner on 30 Nov 2026, **implemented in PR #54 and awaiting independent milestone review (not accepted)**. See "S1 implementation" below. Do not start S2, M11, M12 or other milestones as part of S1.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
@@ -942,3 +942,141 @@ Owner authorized merge, formal acceptance, superseded PR closure and S1. Indepen
 PR #53 merged with expected-head guard at `e56bb67af4256da4888e7c5c6b95b4b4fe32a5fe`. M9 accepted; PR #32 closed without merging. No S1 implementation has started. Standard-user Windows desktop execution, real manufacturer catalogues and manual desktop acceptance remain unverified; existing D48 platform limits apply. #39 qualified Legion benchmark (not run) and #51 save/history profiling remain pre-release follow-ups. This is milestone acceptance, not production release or electrical safety certification.
 
 **S1 authorized:** baselines, engineering states, modification packages and change impact; archive/restore and object integrity, exact revision approval, installed versus released state and retrofit acceptance as specified in ROADMAP. Maintain stable identifiers, transactional writes and AI0 authority. Use milestone-based independent review; no unrelated redesign.
+
+## S1 implementation (PR #54, awaiting independent review)
+
+Branch `s1-engineering-lifecycle` from accepted main `fffcc2d`. One PR, slices S1a–S1g. Not
+merged, not accepted. Issues #39 and #51 stay open.
+
+### What was built
+
+| Slice | Where | What |
+| --- | --- | --- |
+| S1a baselines | `ecad_project::lifecycle` | `baselines/<id>.json` records (kind draft/released/as-built/revision/package snapshot, provenance, files, referenced objects, issued documents, installed-from, deviations, approval) with contents in `objects/`. Staged objects first, record committed through the journal with the manifest. Verify, load (refused when incomplete), issued documents as issued, restore into the working project (`lifecycle::restore_baseline`) |
+| S1b packages | `ecad_project::lifecycle`, `ecad_editor::lifecycle` | `modifications/<id>.json`; open (one at a time), approve (exact revision and comparison digest), invalidation in the same commit as any later engineering change, release, cancel (snapshot, back to base), reopen (three-way by stable id, conflicts refused), recovery through the journal |
+| The gate | `state::commit` → `lifecycle::gate` | Once an as-built exists, every engineering commit (app save, `ecad apply`, `--apply`, imports, reconciliation) needs the open package; lifecycle transitions are marked and pass. The desktop editor closes engineering edits until a package is open (`Editor::set_locked`); viewing, checking, exporting, preferences unaffected |
+| S1c installed vs released | `lifecycle::confirm_installation` | The as-built is the exact released baseline (id and record hash) plus reviewed deviations (a change set lowered against the release, hash bound), never the working project; a later revision stays pending, its package rebased; deviations applied to the working project or reported for reconciliation |
+| S1d change report | `ecad_editor::report` on `change::compare` | Equipment (added/removed/replaced/modified/relabelled), products, terminal reconciliation, connectivity (added/removed/rewired wires, joined/split potentials), drawings, reports, physical work, safety, checks, pending installation, issued documents to reissue; text, CSV, JSON; `ecad change-report --since [--to]` |
+| S1e archive and objects | `ecad_exchange::archive`, `ecad_editor::archive`, `lifecycle::{roots, plan_cleanup, cleanup}` | ZIP with manifest; admitted through `zipsafe` limits (1 GiB file, 200 000 entries, 96 MiB entry, 2 GiB total, 500:1 ratio); every entry exactly as listed; staging folder verified (manifest clean, every baseline complete, every object intact) before rename. Missing/damaged objects with what needs them; quarantine; cleanup of unreferenced objects past a grace period, plan recomputed under the lock, roots never deleted |
+| S1f interfaces | registry `lifecycle` (class `Lifecycle`), CLI `lifecycle.rs`, MCP queries, `session/lifecycle.rs`, app *Engineering states* window | Queries for every client; lifecycle operations never lowered into change sets, never MCP tools, refused for assistants; CLI may make draft baselines, open a package, archive, restore, verify and clean up; approval, release, installation, cancel and reopen only in the app, each reviewed then confirmed against the reviewed revision |
+| S1g acceptance | `tests/acceptance/tests/lifecycle.rs`, `crates/ecad-cli/tests/cli.rs`, `ecad-project` and `ecad-exchange` unit tests | Below |
+
+### Acceptance evidence (ROADMAP S1)
+
+| Criterion | Evidence |
+| --- | --- |
+| Staged retrofit fixture with existing devices, products and explicit operations: baseline, reopen, add devices, compare, report, undo; stability checks | `the_cumulative_retrofit_lifecycle` 1–7 (every unrelated device, drawing, wire, terminal, page and layout item compared by id); undo/redo inside a package in `every_interface_…` |
+| Package proposed → approved → released; as-built unchanged until marked installed | cumulative 8–10: `latest_as_built` still the original after release; `awaiting_installation` lists the revision |
+| Objects added show *not installed yet* | cumulative 7 and 12 (`report.pending`), `installation_status` query |
+| `-Q1` replacement keeps id, tag, terminals, drawings, wires, position; reported *replace* | cumulative 5 and 7 |
+| `-Q1` replaced by a product missing its auxiliary terminal: terminal and wire unmatched, nothing dropped until a person decides | `an_incompatible_replacement_…`: same terminals (flagged `unreconciled`), wires, undrawn wires and drawings; reconciliation lines with the wires; accepting a wired terminal refused; release gate refuses |
+| Removing and re-adding is removal plus addition with a new tag | `an_incompatible_replacement_…` (`-B2` removed, a new device added; no *replaced*) |
+| Crash during baseline creation: none or complete | cumulative 14 (before the journal; during object writes); `ecad-project` `a_baseline_interrupted_at_any_step_…` (every store step, both outcomes) |
+| Cancel (back to as-built, kept cancelled), reopen (reapplied), survives a crash as open | cumulative 13–14; `tampered_…` (interrupted cancel: nothing published, still open) |
+| A change with no package after as-built waits for a person to open one in one step; viewing, searching, printing, panel layout need no package | cumulative (refused, folder byte-identical; queries, checks, reports untouched); `every_interface_…` (session: edit refused with the reason, `OpenPackage` one event, then applied) |
+| Approve, then one more wire: approval invalidated, back to proposed | cumulative 9 (event names the change record); `ecad-project` `an_approved_package_is_invalidated_in_the_same_commit…` |
+| Release needs a valid approval and the common release gate; release marks nothing installed | cumulative 9–10; `an_incompatible_replacement_…` (gate) |
+| Release A, edit B, confirm A plus confirmed deviations: as-built excludes B, B pending | cumulative 11–12 (wrong hash, assistant and CLI refused; deviation in the as-built and the working project; B rebased) |
+| Crash recovery preserves the released reference and confirmation | `tampered_…` (interrupted installation: no as-built, release still awaiting; then confirmed once, twice refused); journal unit test |
+| `ecad archive` then `ecad restore`: identical, every object verified | cumulative 15 (byte for byte, except unreferenced objects and the pre-format-3 backup); CLI test |
+| Removed object reported missing with what needs it; corrupted quarantined; cleanup removes an orphan, never a referenced object | cumulative 16 (forged plan naming every root deletes none; grace period); CLI test |
+| Adversarial: stale approvals, tampering, missing objects, interrupted writes, unauthorized operations, conflicting changes, deletion of referenced objects | `tampered_records_stale_reviews_conflicts_and_interruptions_are_refused`, `every_interface_…`, `ecad-exchange` `an_archive_round_trips_and_every_tampering_is_refused`, hostile archive (traversal) and partial archive restores refused with nothing written |
+
+### Validation (local, Linux, rustc 1.97.0)
+
+- `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo test --workspace`: 463 passed, 0 failed, 3 ignored (M9: 455; S1 adds 8 tests).
+  Includes the conveyor, M9 library, AI0 engineering and registry, golden drawings,
+  persistence fault injection and worker tests.
+- Official MCP client (Python SDK 2.3.0) `check.py` and the pilot approval step: pass.
+- Benchmarks: see "S1 performance".
+
+### S1 performance
+
+Same sandbox, same toolchain (rustc 1.97.0), release builds of accepted M9 main (`fffcc2d`,
+built in a separate worktree) and of S1, conveyor workloads:
+
+| Workload | Instructions M9 → S1 | Allocation blocks M9 → S1 |
+| --- | --- | --- |
+| open | 14 062 432 → 14 074 783 (+0.09%) | 13 581 → 13 593 (+12) |
+| save | 32 785 737 → 32 808 681 (+0.07%) | 12 208 → 12 250 (+42) |
+| edit | 29 655 718 → 29 685 567 (+0.10%) | 35 160 → 35 160 |
+| check | 29 636 074 → 29 757 980 (+0.41%, code unchanged: layout) | 35 158 → 35 158 |
+| netlist, hash, render, pdf | within ±0.01% | unchanged |
+
+- The commit gate reads nothing in a project without baseline records (it answers from the
+  committed manifest the commit already verified); recovery and verification look in two more
+  workflow folders (`baselines/`, `modifications/`): the few extra allocations above.
+- `ecad-bench suite --size smoke` counts match `bench/baseline-smoke.json` exactly. Both M9 and
+  S1 measure `save` about 11% above `bench/instructions-conveyor.json` in this sandbox, so the
+  committed reference is not refreshed (the change is the environment's, not S1's).
+- Baseline creation, release (with issued reports and PDF), archive and restore are new
+  operations without a committed benchmark; on the conveyor they complete within the
+  acceptance test's seconds in a debug build. Qualified timing remains #39.
+
+### Security and crash-recovery assumptions
+
+- Records are workflow files under the committed manifest: changed, missing or added ones are
+  refused wherever read (D43). Anyone able to rewrite records, objects and the manifest
+  together defeats detection (D31, unchanged).
+- Actors are assigned by trusted code; the app's person is the OS user (no enterprise
+  authentication, as in AI0).
+- Archives are untrusted input: admitted in memory within fixed limits (an archive is held
+  whole, up to 1 GiB), never extracted outside a new staging folder, verified before use.
+  Restore is in-process (ZIP and JSON only; no third-party format parser).
+- Every transition is one journalled commit; durable objects are written and synced before any
+  record names them, so an interruption leaves unreferenced objects at most (listed; cleaned
+  only explicitly, after a grace period).
+
+### Limitations
+
+- Restoring a baseline into the working project is an operation (`lifecycle::restore_baseline`,
+  a person's) without a button in the app yet; the app offers cancel, which restores the base.
+- Deviations are entered as registry operations (JSON) in the app; no dedicated editor.
+- Issued documents are the CSV reports and the drawings PDF; DXF/DWG and the TIA table are not
+  stored with releases yet (M14 adds generated documentation pages).
+- The as-built of a deviation that conflicts with a later revision being edited is correct; the
+  working project is then reported for reconciliation in the open package, not merged.
+- Reopen conflicts are per entity (a device, a wire, a page): two compatible edits to different
+  fields of the same entity are reported as a conflict, never merged silently.
+- Change-report wording is English text, as other reports; M14 makes it a generated page.
+- Desktop UI is functional, not polished; manual desktop acceptance on Windows remains
+  unverified, as for M9. #39 and #51 remain pre-release follow-ups.
+
+### Decisions
+
+None requested: D26–D29, D36, D38, D40 and D43 decide S1. Implementation notes for the
+reviewer are in PLATFORM-ARCHITECTURE.md "S1 implementation notes" (one record per package
+instead of one `modifications.json`, the gate in the commit path, the package base, three-way
+reopen).
+
+
+## S1 independent review correction checkpoint
+
+PR #54 stays open and S1 is **not accepted**. The independent review of `f080558` identified
+F01–F09. The corrective source and regression tests are submitted together; the owner explicitly
+authorized hosted CI-only validation because the development machines and Claude allowance
+are unavailable. No local compilation, formatting check or test execution is claimed.
+
+- F01/F04: commissioning uses a three-way comparison with the exact released snapshot; a
+  conflicting or invalid merge leaves the entire working state unchanged and reports the
+  need to reconcile, while the actual installed snapshot and approval invalidation are recorded
+  atomically. Nonconflicting changes are merged. A later package is returned to proposed.
+- F02/F05: only the exact active release reference is eligible. A confirmed newer release
+  supersedes older candidates, and a released predecessor cannot be reopened while a newer
+  release awaits installation. No implicit rollback of installed state.
+- F03/F09: person-controlled operations require the engineering revision plus the digest of
+  baseline and package records; checks run under the transaction lock. Editor changes since
+  preview invalidate the confirmation. The package comparison is checked again for release.
+- F06: unique exclusive archive temporary files, no-clobber publication, unique restore staging,
+  destination checks and directory synchronization. An existing archive must be explicitly
+  removed or a different filename chosen.
+- F07: baseline verification reconstructs engineering snapshots and their transitive object
+  closure, checks lifecycle references and content digests for archive admission, and refuses
+  unsafe cleanup when required objects are missing.
+- F08: the same three-way conflict rules apply to underlay additions, changes and removals.
+
+Regression cases are in `tests/acceptance/tests/lifecycle.rs` (s1_f01_f04 through s1_f09);
+the existing cumulative retrofit and authority tests now use the exact review token.
+Results are pending exact-head hosted CI and focused verification. Do not start S2 or merge
+until this checkpoint passes. #39 and #51 remain outstanding.

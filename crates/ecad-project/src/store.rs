@@ -32,7 +32,8 @@ pub const STAGED: &str = ".ecad-new";
 /// The folders that hold project files, besides the project folder itself.
 const SUBDIRS: [&str; 3] = ["pages", "symbols", "underlays"];
 /// Every folder a save stages files in: the project's, the manifest's and the workflow's.
-const STAGE_DIRS: [&str; 7] = ["pages", "symbols", "underlays", ".ecad", "proposals", "approvals", "changes"];
+const STAGE_DIRS: [&str; 9] =
+    ["pages", "symbols", "underlays", ".ecad", "proposals", "approvals", "changes", "baselines", "modifications"];
 
 #[derive(Serialize, Deserialize)]
 struct Journal {

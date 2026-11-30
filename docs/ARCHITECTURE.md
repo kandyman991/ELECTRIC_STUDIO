@@ -207,6 +207,9 @@ Everything that changes a project, and how it routes:
 | `ecad renumber --apply` | Refused | Global: `ecad prepare` then `ecad apply` |
 | `ecad prepare`, `ecad apply <id> --expect <revision>` | Proposal, then apply | `change::save_proposal`; `change::apply_approved`, which consumes an app-issued CLI approval atomically; refusals recorded |
 | `ecad new-sample` | Writes a new folder | Creates a project; not an edit of an existing one |
+| Desktop app: Engineering states (`OpenPackage`, `CreateBaseline`, `ReviewPackage`, `ReviewRelease`, `ReviewInstallation`, `ReviewCancelPackage`, `ReviewReopenPackage`, `ConfirmLifecycle`, `ArchiveProject`, `RestoreArchive`, `VerifyObjects`) | Baselines, packages, installation, archives (S1) | `ecad_editor::lifecycle` as the person; binding actions reviewed, then confirmed against the reviewed revision |
+| `ecad states`, `baseline list/show/verify/issued`, `change-report`, `package status`, `objects verify` | Nothing (`objects verify --repair` quarantines damaged objects) | Read only |
+| `ecad baseline create`, `package open`, `archive`, `restore`, `objects cleanup --apply` | Draft baselines, opening a package, archive files, a new restored folder, unreferenced objects | Trusted CLI automation; approving, releasing, confirming installation, cancelling and reopening are refused (the app's) |
 | MCP server (`ecad-mcp`) | Proposals only | Queries; `prepare_*`, `prepare_change`; `--write` refused |
 | `ecad_editor::script` | — | Name lookups used by the registry; no separate edit path |
 | Scripts in the repository (`bench/run-controlled.sh`, `tests/acceptance/ambiguous/make.py`, `crates/ecad-mcp/tests/client/check.py`) | Test and benchmark folders only | Not product entry points; `check.py` uses the MCP server |
@@ -247,11 +250,53 @@ id, generation and manifest digest, with every managed path guarded; exact, repo
 imports (D47); the content hash over the canonical object closure; desktop library authoring
 and an explicit layout-item migration to product ids. Details: [LIBRARY.md](LIBRARY.md).
 
+## Baselines, engineering states and change impact (S1)
+
+Persistence is in `ecad_project::lifecycle`; operations in `ecad_editor::lifecycle`, the change
+report in `ecad_editor::report`, archives in `ecad_editor::archive` and
+`ecad_exchange::archive`; the registry's entries in `ecad_editor::registry::lifecycle`. User
+guide: [ENGINEERING-STATES.md](ENGINEERING-STATES.md).
+
+- **Baselines** (D26, D27): `baselines/<id>.json` records (kind, provenance, every engineering
+  file's SHA-256 and size, the durable objects its content references, issued documents) with
+  their contents in the durable `objects/` store. Creation stages and syncs every object, then
+  commits the record through the journal with the manifest: no baseline, or a complete one.
+  Verification checks every object; an incomplete or damaged baseline is never opened or
+  restored.
+- **Modification packages** (D29, D36, D40): `modifications/<id>.json`, one open (proposed or
+  approved) at a time, with its base baseline, the exact approval (revision and comparison
+  digest), its release, its installation and an event history; each transition is one commit
+  with a change record (kinds `baseline`, `package`, `installation`).
+- **The gate** runs inside the one engineering commit path (`state::commit`): once an as-built
+  baseline exists, a change to engineering content needs an open package, and a change while it
+  is approved returns it to proposed in the same transaction, naming the change records.
+  Lifecycle transitions (cancel, reopen, installation deviations, restoring a baseline) pass it
+  explicitly. The desktop editor closes engineering edits (`Editor::set_locked`) until a
+  package is open; viewing, checking, exporting and preferences are untouched.
+- **Installation** builds the as-built from the exact released baseline (id and record hash)
+  plus reviewed commissioning deviations, never from the working project; a later revision's
+  pending changes stay in the working project and its package is rebased.
+- **Cancel and reopen**: cancel snapshots the working state as a package baseline and restores
+  the base; reopen merges base → snapshot onto the current project by stable id (three-way,
+  `lifecycle::merge3`), refusing any conflict.
+- **Change report** (D28): AI0's `change::compare`, read as equipment (added, removed,
+  replaced, modified, relabelled), products, terminal reconciliation, connectivity, drawings,
+  reports, physical work, safety, pending installation against the latest as-built, and issued
+  documents whose regenerated content differs. `ecad change-report --since`.
+- **Archive and restore** (D38, D43): a ZIP with the committed project, workflow records,
+  manifest, retained contents and every reachable durable object, with a SHA-256 manifest;
+  restore admits it through `zipsafe` limits, writes a staging folder, verifies the manifest,
+  every baseline and every object, then renames it into place. Cleanup marks every object
+  reachable from the working project and every baseline, and deletes only unreferenced ones
+  older than a grace period, rechecked under the lock.
+
 ## Project files
 
 A project is a folder of pretty-printed JSON: `project.json`, `devices.json`,
 `symbols/<id>.json`, `pages/<page-id>.json`, and (M9, format 3) `libraries.json` and the durable
-`objects/<sha256>` its products' pinned revisions and assets need. Output is stable (sorted, no timestamps) so it
+`objects/<sha256>` its products' pinned revisions and assets need. S1 adds the workflow
+records `baselines/<id>.json` and `modifications/<id>.json`, whose contents also live in
+`objects/`. Output is stable (sorted, no timestamps) so it
 diffs cleanly in git. Loading replays everything through the model's commands, so a broken
 hand edit is rejected with the file named.
 

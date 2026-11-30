@@ -80,6 +80,12 @@ Queries:
 | `unresolved_selections` | Devices to be selected, unreconciled terminals, missing objects, unverified data: what blocks release (M9) |
 | `library_search`, `library_product` | The project's own components libraries, in order of preference; never a folder the client names (M9) |
 | `preview_refresh`, `preview_replacement` | A three-way library-to-project refresh; a replacement's terminal mapping, unmatched terminals, compatibility findings and alternatives (M9) |
+| `lifecycle_status` | Baselines, modification packages, the open package, the latest as-built, releases awaiting installation, whether changes need a package (S1) |
+| `baseline_details` | One baseline: provenance, files, objects, issued documents, installed-from release and deviations, integrity (S1) |
+| `change_report` | A baseline against the working project or another baseline: equipment added, removed, replaced and modified; reconciliation; connectivity; drawings; reports; physical work; safety; pending installation; documents to reissue (S1) |
+| `package_report` | The open package against its base, as a person reviews it before approving (S1) |
+| `installation_status` | Not installed yet, installed with a modification pending, removal pending; or one device's status (S1) |
+| `verify_objects` | Missing, damaged and unreferenced objects, with what needs each (S1) |
 
 `list_devices` and `device_details` give each device's full designation
 (`=CONV.DRV+CAB.P-K1`), section, location and safety classification (marked, or through its
@@ -131,6 +137,13 @@ A preview lists:
 
 Imports (`import_tia`, `import_dxf`, `remove_underlay`), library imports and `use_library` are
 not offered to assistants.
+
+Baselines and modification packages (S1) are read through the queries above. Creating
+baselines, opening, approving, releasing, cancelling and reopening packages and confirming
+installation are lifecycle operations: never tools, never part of a change set
+(`prepare_change` refuses them), and refused for an assistant actor. Once an as-built baseline
+exists, a proposal is applied in the app only while a modification package is open, and
+applying it after the package's approval returns the package to proposed.
 
 Names, not ids: a page is its name (or `#2`), a device its tag, a point `TAG:POINT`.
 Arguments are checked against each tool's schema. Every tool is marked non-destructive,

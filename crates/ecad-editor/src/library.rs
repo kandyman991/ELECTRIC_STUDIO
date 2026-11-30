@@ -29,6 +29,8 @@ pub struct Context {
     pub at: String,
     /// Listed libraries that could not be opened (or hold another library).
     pub unavailable: usize,
+    /// The project folder, for queries that read its baselines and packages (S1).
+    pub dir: Option<PathBuf>,
 }
 
 /// A library-qualified product reference: `lib:<library>/<reference>`.
@@ -44,7 +46,12 @@ impl Context {
     /// The project's libraries, from its own list, each checked against the id it was listed
     /// with.
     pub fn load(project_dir: &Path, project: &Project, actor: &Actor) -> Context {
-        let mut ctx = Context { actor: actor.label(), at: crate::change::now(), ..Context::default() };
+        let mut ctx = Context {
+            actor: actor.label(),
+            at: crate::change::now(),
+            dir: Some(project_dir.to_owned()),
+            ..Context::default()
+        };
         for r in &project.libraries {
             match library::open(&library_dir(project_dir, &r.path)) {
                 Ok(lib) if lib.id() == r.id => {
