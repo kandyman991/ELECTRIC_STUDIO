@@ -1126,8 +1126,15 @@ impl Project {
     pub fn device(&self, id: DeviceId) -> Result<&Device> {
         self.devices.get(&id).ok_or(ModelError::NoDevice(id))
     }
+    /// Look up a unique product tag. An ambiguous tag cannot identify a device.
     pub fn device_by_tag(&self, tag: &str) -> Option<&Device> {
-        self.devices.values().find(|d| d.tag == tag)
+        let mut matches = self.devices.values().filter(|d| d.tag == tag);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub(crate) fn tag_in_use(&self, tag: &str) -> bool {
+        self.devices.values().any(|d| d.tag == tag)
     }
     pub fn function(&self, id: FunctionId) -> Result<&Function> {
         self.functions.get(&id).ok_or(ModelError::NoFunction(id))
@@ -1841,7 +1848,7 @@ impl Project {
         (1..)
             .map(|n| format!("{prefix}{n}"))
             .find(|t| {
-                self.device_by_tag(t).is_none()
+                !self.tag_in_use(t)
                     && !self.nodes.values().any(|n| n.name == *t)
                     && self.available(&crate::numbering::Identifier::Tag { tag: t.clone() })
             })
@@ -2709,11 +2716,13 @@ impl Project {
         if tag.trim().is_empty() {
             return Err(ModelError::EmptyTag);
         }
-        match self.device_by_tag(tag) {
-            Some(d) if Some(d.id) != except => Err(ModelError::DuplicateTag(tag.to_owned())),
-            Some(_) => Ok(()),
-            None => self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() }),
+        if self.devices.values().any(|d| d.tag == tag && Some(d.id) != except) {
+            return Err(ModelError::DuplicateTag(tag.to_owned()));
         }
+        if except.and_then(|id| self.devices.get(&id)).is_some_and(|d| d.tag == tag) {
+            return Ok(());
+        }
+        self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() })
     }
 
     /// A numbered physical group has one designation, unique on its device, even undrawn.

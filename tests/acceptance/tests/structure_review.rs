@@ -846,3 +846,17 @@ fn f01_1_references_to_one_device_by_id_and_by_text_are_not_ambiguous() {
     let e = ecad_editor::script::find_device(&t, &format!("id:{}", a.0)).unwrap_err();
     assert!(e.contains("names 2 devices"), "{e}");
 }
+
+#[test]
+fn duplicate_product_tags_are_occupied_but_cannot_identify_a_device() {
+    let mut p = Project::new("lookup");
+    let first = device(&mut p, "-K1");
+    let second = device(&mut p, "-K2");
+    p.devices.get_mut(&second).unwrap().tag = "-K1".into();
+    assert!(p.device_by_tag("-K1").is_none());
+    assert!(p.in_use(&ecad_model::numbering::Identifier::Tag { tag: "-K1".into() }));
+    assert_eq!(p.next_tag("-K"), "-K2");
+    assert_eq!(p.device(first).unwrap().id, first);
+    assert_eq!(p.device(second).unwrap().id, second);
+    assert!(p.apply(Command::AddDevice(Device::new(DeviceId::new(), "-K1", ""))).is_err());
+}

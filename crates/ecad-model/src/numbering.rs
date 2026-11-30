@@ -217,7 +217,7 @@ impl Project {
     /// Whether an identifier is assigned to something in the project now.
     pub fn in_use(&self, id: &Identifier) -> bool {
         match id {
-            Identifier::Tag { tag } => self.device_by_tag(tag).is_some(),
+            Identifier::Tag { tag } => self.tag_in_use(tag),
             Identifier::Cable { tag } => self.cables.values().any(|c| &c.tag == tag),
             Identifier::Wire { number } => self.wire_number_in_use(number),
             Identifier::Terminal { device, designation } => {
