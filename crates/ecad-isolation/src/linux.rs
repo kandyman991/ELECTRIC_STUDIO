@@ -10,26 +10,83 @@ use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
+
+/// Name of the single persistent worker reaper thread (`TASK_COMM_LEN` <= 15 bytes).
+pub const REAPER_THREAD_NAME: &str = "ecad-reaper";
+
+/// Upper bound on simultaneous in-flight contained workers on Linux.
+const MAX_IN_FLIGHT_WORKERS: usize = 32;
+
+struct AdmissionState {
+    in_flight: usize,
+    pending_reap: usize,
+    reaper_failed: bool,
+}
+
+/// RAII slot for an admitted worker; released on drop unless transferred to deferred reaping.
+struct AdmissionPermit {
+    state: Arc<Mutex<AdmissionState>>,
+    transferred: bool,
+}
+
+impl Drop for AdmissionPermit {
+    fn drop(&mut self) {
+        if !self.transferred {
+            match self.state.lock() {
+                Ok(mut s) => {
+                    s.in_flight = s.in_flight.saturating_sub(1);
+                }
+                Err(e) => {
+                    let mut s = e.into_inner();
+                    s.in_flight = s.in_flight.saturating_sub(1);
+                    s.reaper_failed = true;
+                }
+            }
+        }
+    }
+}
+
+struct ReaperExitGuard {
+    state: Arc<Mutex<AdmissionState>>,
+    clean_exit: bool,
+}
+
+impl Drop for ReaperExitGuard {
+    fn drop(&mut self) {
+        if !self.clean_exit {
+            let mut s = match self.state.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            s.reaper_failed = true;
+        }
+    }
+}
 
 /// A single reaper for exceptional exits. A child stuck in a kernel wait must never make
 /// the caller's destructor block, nor be abandoned as an unreaped zombie.
 #[derive(Clone)]
 struct Reaper {
     sender: mpsc::Sender<Child>,
-    pending: Arc<AtomicUsize>,
+    state: Arc<Mutex<AdmissionState>>,
+    max_in_flight: usize,
 }
 
 impl Reaper {
     fn new() -> Result<Self, String> {
+        Self::with_limit(MAX_IN_FLIGHT_WORKERS)
+    }
+
+    fn with_limit(max_in_flight: usize) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel::<Child>();
-        let pending = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&pending);
+        let state = Arc::new(Mutex::new(AdmissionState { in_flight: 0, pending_reap: 0, reaper_failed: false }));
+        let thread_state = Arc::clone(&state);
         let _thread = std::thread::Builder::new()
-            .name("ecad-worker-reaper".into())
+            .name(REAPER_THREAD_NAME.into())
             .spawn(move || {
+                let mut guard = ReaperExitGuard { state: thread_state, clean_exit: false };
                 let mut children = Vec::new();
                 loop {
                     let received = if children.is_empty() {
@@ -40,33 +97,77 @@ impl Reaper {
                     match received {
                         Ok(child) => children.push(child),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) if children.is_empty() => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) if children.is_empty() => {
+                            guard.clean_exit = true;
+                            break;
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(20)),
                     }
+                    let mut reaped_count = 0usize;
                     children.retain_mut(|child| {
                         if reaped(child) {
-                            count.fetch_sub(1, Ordering::AcqRel);
+                            reaped_count += 1;
                             false
                         } else {
                             true
                         }
                     });
+                    if reaped_count > 0 {
+                        let mut s = match guard.state.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        s.pending_reap = s.pending_reap.saturating_sub(reaped_count);
+                    }
                 }
             })
             .map_err(|e| format!("can't start the worker reaper: {e}"))?;
-        Ok(Self { sender, pending })
+        Ok(Self { sender, state, max_in_flight })
     }
 
-    fn defer(&self, child: Child) {
-        self.pending.fetch_add(1, Ordering::AcqRel);
-        if self.sender.send(child).is_err() {
+    fn admit(&self) -> Result<AdmissionPermit, String> {
+        let mut s =
+            self.state.lock().map_err(|_| "the workbook worker admission state is poisoned: refused".to_owned())?;
+        if s.reaper_failed {
+            return Err("the workbook worker reaper failed: refused".into());
+        }
+        if s.pending_reap > 0 {
+            return Err("a previous import worker has not been reaped yet: refused".into());
+        }
+        if s.in_flight >= self.max_in_flight {
+            return Err("too many import workers are already running: refused".into());
+        }
+        s.in_flight += 1;
+        Ok(AdmissionPermit { state: Arc::clone(&self.state), transferred: false })
+    }
+
+    fn defer(&self, child: Child, mut permit: AdmissionPermit) {
+        let mut s = match self.state.lock() {
+            Ok(g) => g,
+            Err(e) => {
+                let mut g = e.into_inner();
+                g.reaper_failed = true;
+                g
+            }
+        };
+        s.in_flight = s.in_flight.saturating_sub(1);
+        s.pending_reap += 1;
+        permit.transferred = true;
+        if let Err(mpsc::SendError(mut child)) = self.sender.send(child) {
             // Keep the admission gate closed if the reaper itself has failed.
+            s.reaper_failed = true;
+            let _ = child.kill();
+            let _ = child.try_wait();
             eprintln!("the workbook worker reaper stopped unexpectedly");
         }
     }
 
+    #[cfg(test)]
     fn has_pending(&self) -> bool {
-        self.pending.load(Ordering::Acquire) != 0
+        match self.state.lock() {
+            Ok(s) => s.pending_reap != 0,
+            Err(_) => true,
+        }
     }
 }
 
@@ -80,28 +181,28 @@ fn reaped(child: &mut Child) -> bool {
     }
 }
 
-fn stop_or_defer(mut child: Child, reaper: &Reaper) {
+fn stop_or_defer(mut child: Child, reaper: &Reaper, permit: AdmissionPermit) {
     if !reaped(&mut child) {
         let _ = child.kill();
         if !reaped(&mut child) {
-            reaper.defer(child);
+            reaper.defer(child, permit);
         }
     }
 }
 
 pub struct Process {
-    child: Option<Child>,
+    child: Option<(Child, AdmissionPermit)>,
     reaper: Reaper,
 }
 
 impl Process {
     pub fn try_wait(&mut self) -> std::io::Result<Option<Exit>> {
-        let child = self.child.as_mut().ok_or_else(|| std::io::Error::other("worker already released"))?;
+        let (child, _) = self.child.as_mut().ok_or_else(|| std::io::Error::other("worker already released"))?;
         Ok(child.try_wait()?.map(exit))
     }
 
     pub fn kill(&mut self, within: Duration) -> Option<Exit> {
-        let child = self.child.as_mut()?;
+        let (child, _) = self.child.as_mut()?;
         let _ = child.kill();
         let start = Instant::now();
         while start.elapsed() < within {
@@ -116,8 +217,8 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if let Some(child) = self.child.take() {
-            stop_or_defer(child, &self.reaper);
+        if let Some((child, permit)) = self.child.take() {
+            stop_or_defer(child, &self.reaper, permit);
         }
     }
 }
@@ -138,9 +239,7 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
         return Err("containment could not be established (test)".into());
     }
     let reaper = REAPER.get_or_init(Reaper::new).as_ref().map_err(|e| e.clone())?;
-    if reaper.has_pending() {
-        return Err("a previous import worker has not been reaped yet: refused".into());
-    }
+    let permit = reaper.admit()?;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -153,14 +252,14 @@ pub fn spawn(program: &Path, args: &[String], options: &Options) -> Result<Spawn
     close_inherited_descriptors(&mut command);
     let mut child = command.spawn().map_err(|e| format!("can't start the import worker: {e}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        stop_or_defer(child, reaper);
+        stop_or_defer(child, reaper, permit);
         return Err("can't talk to the import worker".into());
     };
     Ok(Spawned {
         stdin: Box::new(stdin),
         stdout: Box::new(stdout),
         process: Public {
-            inner: Process { child: Some(child), reaper: reaper.clone() },
+            inner: Process { child: Some((child, permit)), reaper: reaper.clone() },
             containment: "Linux: resource limits, Landlock, seccomp allowlist (applied by the worker)".into(),
         },
     })
@@ -409,14 +508,12 @@ mod tests {
     #[test]
     fn deferred_reaping_does_not_wait_for_a_live_child() -> Result<(), Box<dyn std::error::Error>> {
         let reaper = Reaper::new()?;
+        let permit = reaper.admit()?;
         // Keep a real child alive with an open input pipe; enqueue must return before EOF.
-        let mut child = Command::new("/bin/cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child =
+            Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         let input = child.stdin.take().ok_or("missing test input pipe")?;
-        reaper.defer(child);
+        reaper.defer(child, permit);
         assert!(reaper.has_pending());
         drop(input);
         let start = Instant::now();
@@ -430,9 +527,10 @@ mod tests {
     #[test]
     fn zero_budget_kill_then_drop_still_reaps() -> Result<(), Box<dyn std::error::Error>> {
         let reaper = Reaper::new()?;
+        let permit = reaper.admit()?;
         let child = Command::new("/bin/sleep").arg("30").spawn()?;
         let pid = child.id();
-        let mut process = Process { child: Some(child), reaper: reaper.clone() };
+        let mut process = Process { child: Some((child, permit)), reaper: reaper.clone() };
         assert!(process.kill(Duration::ZERO).is_none());
         drop(process);
         let start = Instant::now();
@@ -441,6 +539,68 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!Path::new(&proc_path).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn admission_bounds_in_flight_workers_and_releases_on_drop() -> Result<(), Box<dyn std::error::Error>> {
+        let reaper = Reaper::with_limit(2)?;
+        let p1 = reaper.admit()?;
+        let p2 = reaper.admit()?;
+        let denied = reaper.admit().err().ok_or("third concurrent admission should be refused")?;
+        assert!(denied.contains("too many import workers"), "{denied}");
+        drop(p1);
+        let p3 = reaper.admit()?;
+        drop((p2, p3));
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_reaping_atomically_blocks_concurrent_admissions_until_reaped() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let reaper = Reaper::with_limit(8)?;
+        let permit = reaper.admit()?;
+        let mut child =
+            Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let input = child.stdin.take().ok_or("missing test input pipe")?;
+        reaper.defer(child, permit);
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let r = reaper.clone();
+            handles.push(std::thread::spawn(move || r.admit().err()));
+        }
+        for h in handles {
+            let err = h.join().map_err(|_| "admission thread panicked")?.ok_or("admitted while reap was pending")?;
+            assert!(err.contains("not been reaped yet"), "{err}");
+        }
+
+        drop(input);
+        let start = Instant::now();
+        while reaper.has_pending() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!reaper.has_pending());
+        let next = reaper.admit()?;
+        drop(next);
+        Ok(())
+    }
+
+    #[test]
+    fn reaper_failure_fails_closed() -> Result<(), Box<dyn std::error::Error>> {
+        let (sender, receiver) = mpsc::channel::<Child>();
+        drop(receiver);
+        let reaper = Reaper {
+            sender,
+            state: Arc::new(Mutex::new(AdmissionState { in_flight: 0, pending_reap: 0, reaper_failed: false })),
+            max_in_flight: MAX_IN_FLIGHT_WORKERS,
+        };
+        let permit = reaper.admit()?;
+        let child = Command::new("/bin/true").spawn()?;
+        std::thread::sleep(Duration::from_millis(20));
+        reaper.defer(child, permit);
+        let err = reaper.admit().err().ok_or("admission must fail closed after reaper failure")?;
+        assert!(err.contains("reaper failed"), "{err}");
         Ok(())
     }
 }

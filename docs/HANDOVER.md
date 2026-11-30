@@ -829,7 +829,9 @@ resolved and validated. AGENTS.md records the one exception.
   `close_inherited_descriptors` (a `pre_exec` closure making only async-signal-safe
   `close_range`/`close` system calls in the child before exec) and `raw_probes` (debug
   builds only: raw system calls with integer arguments to show the filter refuses calls the
-  standard library has no safe wrapper for).
+  standard library has no safe wrapper for). Worker admission is gated atomically via RAII
+  permits (max 32 in-flight), a single persistent named reaper (`ecad-reaper`), and
+  fail-closed handling on pending deferred reaps or reaper exit.
 - `windows.rs`, the workspace's one `unsafe` module, over `windows-sys` 0.61 (Microsoft):
   AppContainer profile and SID (`CreateAppContainerProfile`,
   `DeriveAppContainerSidFromAppContainerName`, freed with `FreeSid`), the program's ACL
@@ -840,7 +842,11 @@ resolved and validated. AGENTS.md records the one exception.
   (`Initialize/Update/DeleteProcThreadAttributeList`), `CreateProcessW` suspended,
   `ResumeThread`, `TerminateProcess`, token checks (`OpenProcessToken`,
   `GetTokenInformation`), `WaitForSingleObject`, `GetExitCodeProcess`,
-  `GetSystemDirectoryW`, `GetLastError`; test helpers (debug builds) `DuplicateHandle`,
+  `GetSystemDirectoryW`, `GetLastError`, `IsValidSid`, and independent LPAC verification via
+  `DuplicateToken` (`SecurityIdentification`), `CreateWellKnownSid` (`WinBuiltinAnyPackageSid`),
+  `InitializeSecurityDescriptor`, `SetSecurityDescriptorOwner`/`Group`/`Dacl`, and
+  `AccessCheck` (positive control on `[user, package]` allowed; discriminator on
+  `[user, ALL APPLICATION PACKAGES]` denied with `ERROR_ACCESS_DENIED`); test helpers (debug builds) `DuplicateHandle`,
   `CompareObjectHandles`, `CreateNamedPipeW`. Every block has a `SAFETY:` comment and one
   operation (`clippy::undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` denied);
   every handle, SID, ACL and attribute list is owned by a guard (`Handle`, `Sid`, `Local`,
@@ -852,8 +858,13 @@ resolved and validated. AGENTS.md records the one exception.
   cancellation, exit-before-accept, bounded kill and reap, bounded joins with a counter of
   detached threads), and debug-only misbehaviour hooks run **after** containment.
 
-**Regressions (each run on the real OS):** `crates/ecad-cli/tests/worker.rs` and
-`worker_leaks.rs`; acceptance `f04_a_workbook_the_worker_refuses_changes_no_project_and_saves_nothing`
+**Regressions (each run on the real OS):** `crates/ecad-cli/tests/worker.rs`,
+`worker_leaks.rs` (explicitly accounts for the single `ecad-reaper` thread after warm-up),
+`worker_concurrent_leaks.rs` (2 waves of 6 concurrent mixed failures/cancellations),
+`ecad-isolation` Linux admission/reaper unit tests (`admission_bounds_in_flight_workers_and_releases_on_drop`,
+`deferred_reaping_atomically_blocks_concurrent_admissions_until_reaped`, `reaper_failure_fails_closed`)
+and Windows LPAC token tests (`real_lpac_token_passes_and_ordinary_appcontainer_is_refused`,
+`non_appcontainer_and_invalid_token_are_refused`); acceptance `f04_a_workbook_the_worker_refuses_changes_no_project_and_saves_nothing`
 and the worker-refused workbook in `m9_hostile_files_and_faults_change_nothing`.
 
 | Requirement | Test | Linux | Windows |
@@ -875,7 +886,7 @@ and the worker-refused workbook in `m9_hostile_files_and_faults_change_nothing`.
 | Crash | `a_crash_costs_only_the_import` | refused | refused |
 | Valid reply then hang / then failure | `a_valid_reply_from_a_worker_that_then_hangs_or_fails_is_refused` | refused | refused |
 | Cancellation | `cancelling_stops_the_worker_at_once` | < 1 s | < 1 s |
-| Repeated timeouts and cancellations leak nothing | `repeated_timeouts_and_cancellations_leak_nothing` (20 failures) | 0 detached threads, thread count back, no child or zombie | 0 detached threads |
+| Repeated and concurrent failures leak nothing | `repeated_timeouts_and_cancellations_leak_nothing` (20 sequential failures); `concurrent_failures_leak_nothing` (12 concurrent failures) | 0 detached threads, thread count matches warm-up baseline (1 `ecad-reaper` thread), no child or zombie | 0 detached threads |
 | Hostile workbooks in the worker | `hostile_workbooks_are_refused_in_the_worker`; acceptance hostile set | refused | refused |
 | No engineering write after a failed import | acceptance `f04_…`, hostile set | pass | pass |
 
@@ -901,18 +912,27 @@ invalid handle, so handle leakage is checked from the parent.
 on x86-64 and AArch64; CSV everywhere; `.xls`, `.xlsb`, `.ods` refused; workbooks on macOS
 refused.
 
-**Local validation** (rustc 1.97): fmt, clippy `-D warnings`, `cargo test --workspace` (all
-targets), official MCP client check and desktop approval test. Benchmarks are unchanged by
-this correction (the worker isn't on their paths): open 14,028,030, save 32,785,728, check
-29,645,223 instructions locally; smoke counts match.
+**Local validation on Legion (30 Nov 2026)** (`mircea-gitmachine`, Linux `7.0.0-44-generic`,
+`rustc 1.100.1`, AMD Ryzen 7 5800H): `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`
+(48 suites: 455 passed, 0 failed, 3 ignored), `ecad-cli --test worker` (17/17 passed, all 25
+Linux containment probes refused with `EPERM`, memory capped at 448/512 MB, CPU killed at
+1.001 s), 5 consecutive stress iterations of `ecad-isolation` + `worker_leaks` +
+`worker_concurrent_leaks`, `ecad-acceptance` `conveyor` (19/19) & `library` (18/18), official
+MCP client check (`protocol 2025-11-25`) and desktop approval test, and `ecad-bench` `--release`
+smoke suite (counts match baseline; `catalogue --size smoke` 2000 products / 4000 objects /
+52,204 KiB peak; `measure-open conveyor` 8,232 KiB peak, ~1.68 ms warm). Cross-target
+`cargo clippy -p ecad-isolation --tests --target x86_64-pc-windows-gnu --locked -- -D warnings`
+passed (sanity check only; Windows runtime validation is via hosted `windows-latest` CI).
 
 **Limitations and technical debt:**
 
 - The Windows CPU limit is enforced by the job's periodic accounting (stopped within
   seconds, not at the exact limit); the deadline (120 s) bounds the rest.
-- The worker-side check can't always tell a less privileged AppContainer from a plain one
-  (older systems don't answer the query); the parent creates the less privileged one or
-  refuses.
+- On Windows, LPAC verification relies on `DuplicateToken` (`SecurityIdentification`) +
+  `AccessCheck` differentiating `[user, package]` (allowed) from
+  `[user, ALL APPLICATION PACKAGES]` (denied), because `GetTokenInformation(TokenIsLessPrivilegedAppContainer)`
+  returns Windows error 87 from user mode.
 - The AppContainer profile `ElectricStudio.TableWorker` stays registered per user (Windows
   keeps profiles; no data is in it).
 - The DXF/DWG underlay worker (`ecad-view`, CADCraft) still uses the older, uncontained

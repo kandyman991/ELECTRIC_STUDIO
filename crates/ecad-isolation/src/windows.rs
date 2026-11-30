@@ -22,8 +22,8 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
-    WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
@@ -31,9 +31,13 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, FreeSid, GetTokenInformation, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities, TokenIsAppContainer,
-    TokenIsLessPrivilegedAppContainer,
+    ACL, AccessCheck, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateToken, FreeSid, GENERIC_MAPPING,
+    GetTokenInformation, InitializeSecurityDescriptor, IsValidSid, NO_INHERITANCE, PRIVILEGE_SET, PSECURITY_DESCRIPTOR,
+    PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+    SecurityIdentification, SetSecurityDescriptorDacl, SetSecurityDescriptorGroup, SetSecurityDescriptorOwner,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_PRIMARY_GROUP,
+    TOKEN_QUERY, TOKEN_USER, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer, TokenPrimaryGroup,
+    TokenUser, WinBuiltinAnyPackageSid,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -61,6 +65,19 @@ use windows_sys::Win32::System::Threading::{
 /// WindowsProgramming module, not otherwise needed).
 const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 const CHILD_PROCESS_RESTRICTED: u32 = 1;
+
+/// `SECURITY_DESCRIPTOR_REVISION` (winnt.h; 1 in all Windows versions).
+const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+/// Read-only object-specific right for `AccessCheck` LPAC discrimination: avoids
+/// Medium-integrity `NO_WRITE_UP` denial and avoids implicit owner `READ_CONTROL`/`WRITE_DAC`.
+const PROBE_READ_ACCESS: u32 = 0x0001;
+const PROBE_GENERIC_MAPPING: GENERIC_MAPPING = GENERIC_MAPPING {
+    GenericRead: PROBE_READ_ACCESS,
+    GenericWrite: 0x0002,
+    GenericExecute: 0x0004,
+    GenericAll: 0x0007,
+};
 
 /// The variables a contained worker gets: locations of the system and of the user profile
 /// (which Windows redirects into the AppContainer's own folders), nothing else.
@@ -405,40 +422,224 @@ fn system_directory() -> Result<Vec<u16>, String> {
     Ok(buf)
 }
 
+fn query_token_buffer(
+    token: HANDLE,
+    class: TOKEN_INFORMATION_CLASS,
+    min_size: usize,
+    what: &str,
+) -> Result<Vec<usize>, String> {
+    let mut len = 0u32;
+    // SAFETY: a size query (null buffer, length 0) fills `len` with the required byte count.
+    unsafe { GetTokenInformation(token, class, null_mut(), 0, &mut len) };
+    if (len as usize) < min_size {
+        return Err(last_error(what));
+    }
+    let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
+    // SAFETY: `buf` holds at least `len` bytes, pointer-aligned for the token info struct.
+    let ok = unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut len) };
+    if ok == 0 || (len as usize) < min_size {
+        return Err(last_error(what));
+    }
+    Ok(buf)
+}
+
+fn require_valid_sid(sid: PSID, what: &str) -> Result<PSID, String> {
+    if sid.is_null() {
+        return Err(format!("{what} returned a null SID"));
+    }
+    // SAFETY: `sid` is non-null and points into a buffer kept alive by the caller.
+    let valid = unsafe { IsValidSid(sid) };
+    if valid == 0 {
+        return Err(format!("{what} returned an invalid SID"));
+    }
+    Ok(sid)
+}
+
+fn access_check_sids(imp_token: HANDLE, owner: PSID, group: PSID, grant_sids: &[PSID]) -> Result<bool, String> {
+    let entries: Vec<EXPLICIT_ACCESS_W> = grant_sids
+        .iter()
+        .map(|&sid| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: PROBE_READ_ACCESS,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: 0,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.cast(),
+            },
+        })
+        .collect();
+    let mut dacl: *mut ACL = null_mut();
+    // SAFETY: `entries` has `entries.len()` valid `EXPLICIT_ACCESS_W` items referencing live SIDs;
+    // `dacl` is allocated by `SetEntriesInAclW` and released by the `Local` guard below.
+    let r = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), null(), &mut dacl) };
+    let _dacl_guard = Local(dacl.cast());
+    if r != 0 || dacl.is_null() {
+        return Err(format!("SetEntriesInAclW failed (Windows error {r})"));
+    }
+    // SAFETY: a zeroed `SECURITY_DESCRIPTOR` is valid storage before `InitializeSecurityDescriptor`.
+    let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    // SAFETY: `sd` is valid, aligned storage for an absolute security descriptor.
+    let ok = unsafe {
+        InitializeSecurityDescriptor((&mut sd as *mut SECURITY_DESCRIPTOR).cast(), SECURITY_DESCRIPTOR_REVISION)
+    };
+    if ok == 0 {
+        return Err(last_error("InitializeSecurityDescriptor"));
+    }
+    // SAFETY: `sd` is initialized and `owner` is a valid SID that outlives `sd`.
+    let ok = unsafe { SetSecurityDescriptorOwner((&mut sd as *mut SECURITY_DESCRIPTOR).cast(), owner, 0) };
+    if ok == 0 {
+        return Err(last_error("SetSecurityDescriptorOwner"));
+    }
+    // SAFETY: `sd` is initialized and `group` is a valid SID that outlives `sd`.
+    let ok = unsafe { SetSecurityDescriptorGroup((&mut sd as *mut SECURITY_DESCRIPTOR).cast(), group, 0) };
+    if ok == 0 {
+        return Err(last_error("SetSecurityDescriptorGroup"));
+    }
+    // SAFETY: `sd` is initialized and `dacl` is a valid ACL owned by `_dacl_guard` for this call.
+    let ok = unsafe { SetSecurityDescriptorDacl((&mut sd as *mut SECURITY_DESCRIPTOR).cast(), 1, dacl, 0) };
+    if ok == 0 {
+        return Err(last_error("SetSecurityDescriptorDacl"));
+    }
+    // SAFETY: a zeroed `PRIVILEGE_SET` is valid output storage for `AccessCheck`.
+    let mut priv_set: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
+    let mut priv_len = std::mem::size_of::<PRIVILEGE_SET>() as u32;
+    let mut granted = 0u32;
+    let mut access_status = 0i32;
+    // SAFETY: `sd` has owner, group and DACL set; `imp_token` is an impersonation token; output
+    // buffers are valid and sized for the call.
+    let ok = unsafe {
+        AccessCheck(
+            (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
+            imp_token,
+            PROBE_READ_ACCESS,
+            &PROBE_GENERIC_MAPPING,
+            &mut priv_set,
+            &mut priv_len,
+            &mut granted,
+            &mut access_status,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("AccessCheck"));
+    }
+    if access_status != 0 {
+        if (granted & PROBE_READ_ACCESS) != PROBE_READ_ACCESS {
+            return Err(format!("AccessCheck granted unexpected mask 0x{granted:x}"));
+        }
+        return Ok(true);
+    }
+    // SAFETY: `GetLastError` reads the calling thread's last-error value set by `AccessCheck`.
+    let err = unsafe { GetLastError() };
+    if err == ERROR_ACCESS_DENIED {
+        Ok(false)
+    } else {
+        Err(format!("AccessCheck denied with unexpected Windows error {err}"))
+    }
+}
+
+/// Independently verify whether an AppContainer token is a Less Privileged AppContainer (LPAC):
+/// it must pass a positive control (user + exact package SID) and fail the discriminator
+/// (user + `ALL APPLICATION PACKAGES`, which LPAC omits). Fails closed on any API error.
+fn verify_lpac_token(token: HANDLE) -> Result<bool, String> {
+    let user_buf =
+        query_token_buffer(token, TokenUser, std::mem::size_of::<TOKEN_USER>(), "GetTokenInformation (TokenUser)")?;
+    // SAFETY: `query_token_buffer` verified the buffer is at least `size_of::<TOKEN_USER>()` and pointer-aligned.
+    let user_sid = require_valid_sid(unsafe { (*(user_buf.as_ptr() as *const TOKEN_USER)).User.Sid }, "TokenUser")?;
+
+    let group_buf = query_token_buffer(
+        token,
+        TokenPrimaryGroup,
+        std::mem::size_of::<TOKEN_PRIMARY_GROUP>(),
+        "GetTokenInformation (TokenPrimaryGroup)",
+    )?;
+    // SAFETY: `query_token_buffer` verified the buffer is at least `size_of::<TOKEN_PRIMARY_GROUP>()` and pointer-aligned.
+    let group_sid = require_valid_sid(
+        unsafe { (*(group_buf.as_ptr() as *const TOKEN_PRIMARY_GROUP)).PrimaryGroup },
+        "TokenPrimaryGroup",
+    )?;
+
+    let pkg_buf = query_token_buffer(
+        token,
+        TokenAppContainerSid,
+        std::mem::size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+        "GetTokenInformation (TokenAppContainerSid)",
+    )?;
+    // SAFETY: `query_token_buffer` verified the buffer is at least `size_of::<TOKEN_APPCONTAINER_INFORMATION>()` and pointer-aligned.
+    let pkg_sid = require_valid_sid(
+        unsafe { (*(pkg_buf.as_ptr() as *const TOKEN_APPCONTAINER_INFORMATION)).TokenAppContainer },
+        "TokenAppContainerSid",
+    )?;
+
+    let mut any_pkg_buf = [0usize; (SECURITY_MAX_SID_SIZE as usize).div_ceil(std::mem::size_of::<usize>())];
+    let mut any_pkg_len = SECURITY_MAX_SID_SIZE;
+    // SAFETY: `any_pkg_buf` holds `SECURITY_MAX_SID_SIZE` bytes and is pointer-aligned for a SID.
+    let ok = unsafe {
+        CreateWellKnownSid(WinBuiltinAnyPackageSid, null_mut(), any_pkg_buf.as_mut_ptr().cast(), &mut any_pkg_len)
+    };
+    if ok == 0 {
+        return Err(last_error("CreateWellKnownSid (WinBuiltinAnyPackageSid)"));
+    }
+    let any_pkg_sid = require_valid_sid(any_pkg_buf.as_mut_ptr().cast(), "WinBuiltinAnyPackageSid")?;
+
+    let mut imp_raw: HANDLE = null_mut();
+    // SAFETY: `token` is an open token with `TOKEN_DUPLICATE`; `imp_raw` is wrapped in `Handle` below.
+    let ok = unsafe { DuplicateToken(token, SecurityIdentification, &mut imp_raw) };
+    if ok == 0 {
+        return Err(last_error("DuplicateToken (SecurityIdentification)"));
+    }
+    let imp_token = Handle::new(imp_raw, "DuplicateToken")?;
+
+    let exact_pkg_allowed = access_check_sids(imp_token.0, user_sid, group_sid, &[user_sid, pkg_sid])?;
+    if !exact_pkg_allowed {
+        return Err("LPAC verification positive control (exact package SID) was denied".into());
+    }
+    let any_pkg_allowed = access_check_sids(imp_token.0, user_sid, group_sid, &[user_sid, any_pkg_sid])?;
+    Ok(!any_pkg_allowed)
+}
+
 /// What the token of `process` says: (AppContainer, less privileged, capability count).
 fn token_facts(process: HANDLE) -> Result<(bool, bool, u32), String> {
+    if process.is_null() {
+        return Err("OpenProcessToken failed (null process handle)".into());
+    }
     let mut token: HANDLE = null_mut();
-    // SAFETY: `process` is a valid process handle with query rights; the token handle is
-    // owned by a guard at once.
-    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) };
+    // SAFETY: `process` is a valid process handle with query/duplicate rights; the token handle
+    // is owned by a guard at once.
+    let ok = unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) };
     if ok == 0 {
         return Err(last_error("OpenProcessToken"));
     }
-    let token = Handle(token);
-    let flag = |class| -> Result<bool, String> {
-        let mut v: u32 = 0;
-        let mut len = 0u32;
-        // SAFETY: a 4-byte buffer for a DWORD-valued class.
-        let ok = unsafe { GetTokenInformation(token.0, class, (&mut v as *mut u32).cast(), 4, &mut len) };
-        if ok == 0 { Err(last_error("GetTokenInformation")) } else { Ok(v != 0) }
+    let token = Handle::new(token, "OpenProcessToken")?;
+    let mut container_val: u32 = 0;
+    let mut container_len = 0u32;
+    // SAFETY: a 4-byte buffer for a DWORD-valued class (`TokenIsAppContainer`).
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIsAppContainer,
+            (&mut container_val as *mut u32).cast(),
+            4,
+            &mut container_len,
+        )
     };
-    let container = flag(TokenIsAppContainer)?;
-    // Failure to query LPAC is not proof of containment.
-    let lpac = flag(TokenIsLessPrivilegedAppContainer)?;
-    let mut len = 0u32;
-    // SAFETY: a size query (null buffer, length 0).
-    unsafe { GetTokenInformation(token.0, TokenCapabilities, null_mut(), 0, &mut len) };
-    if len < std::mem::size_of::<u32>() as u32 {
-        return Err(last_error("GetTokenInformation (capabilities size)"));
-    }
-    let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
-    // SAFETY: `buf` holds at least `len` bytes, pointer-aligned for TOKEN_GROUPS.
-    let ok = unsafe { GetTokenInformation(token.0, TokenCapabilities, buf.as_mut_ptr().cast(), len, &mut len) };
     if ok == 0 {
-        return Err(last_error("GetTokenInformation (capabilities)"));
+        return Err(last_error("GetTokenInformation (TokenIsAppContainer)"));
     }
-    // SAFETY: the call filled `buf` with a TOKEN_GROUPS, whose first field is the count.
-    let count = unsafe { (*(buf.as_ptr() as *const TOKEN_GROUPS)).GroupCount };
+    let container = container_val != 0;
+
+    let cap_buf = query_token_buffer(
+        token.0,
+        TokenCapabilities,
+        std::mem::size_of::<u32>(),
+        "GetTokenInformation (TokenCapabilities)",
+    )?;
+    // SAFETY: `query_token_buffer` filled `cap_buf` with a `TOKEN_GROUPS`, whose first field is `GroupCount`.
+    let count = unsafe { (*(cap_buf.as_ptr() as *const TOKEN_GROUPS)).GroupCount };
+
+    let lpac = if container { verify_lpac_token(token.0)? } else { false };
     Ok((container, lpac, count))
 }
 
@@ -757,7 +958,7 @@ pub fn pipe_server(name: &str) -> Result<PipeServer, String> {
 
 #[cfg(test)]
 mod lpac_tests {
-    use super::require_lpac;
+    use super::*;
 
     #[test]
     fn only_a_capability_free_lpac_is_admitted() {
@@ -768,5 +969,55 @@ mod lpac_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn real_lpac_token_passes_and_ordinary_appcontainer_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let exe = std::env::current_exe()?;
+        let sid = {
+            let _once = SETUP.lock().map_err(|_| "AppContainer setup lock poisoned")?;
+            let sid = container_sid()?;
+            grant_program(&exe, &sid);
+            sid
+        };
+        let opts = Options { limits: crate::MAX_LIMITS, fail_verification_for_test: false };
+
+        let job_lpac = job(&opts.limits.clamped())?;
+        let (in_lpac, _p_in_lpac) = pipe(true)?;
+        let (out_lpac, _p_out_lpac) = pipe(false)?;
+        let (proc_lpac, _thread_lpac) = create(&exe, &[], &sid, &job_lpac, &in_lpac, &out_lpac, true)?;
+        let facts_lpac = token_facts(proc_lpac.0);
+        let verify_lpac = verify(&proc_lpac, &job_lpac, &opts);
+        // SAFETY: `proc_lpac` is a suspended process owned by this test and never resumed.
+        unsafe { TerminateProcess(proc_lpac.0, 0) };
+        assert_eq!(facts_lpac?, (true, true, 0));
+        verify_lpac?;
+
+        let job_ac = job(&opts.limits.clamped())?;
+        let (in_ac, _p_in_ac) = pipe(true)?;
+        let (out_ac, _p_out_ac) = pipe(false)?;
+        let (proc_ac, _thread_ac) = create(&exe, &[], &sid, &job_ac, &in_ac, &out_ac, false)?;
+        let facts_ac = token_facts(proc_ac.0);
+        let verify_ac = verify(&proc_ac, &job_ac, &opts);
+        // SAFETY: `proc_ac` is a suspended process owned by this test and never resumed.
+        unsafe { TerminateProcess(proc_ac.0, 0) };
+        assert_eq!(facts_ac?, (true, false, 0));
+        let err = verify_ac.err().ok_or("ordinary AppContainer must be refused")?;
+        assert!(err.contains("not a less privileged AppContainer"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn non_appcontainer_and_invalid_token_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle to this non-AppContainer test process.
+        let me = unsafe { GetCurrentProcess() };
+        let (container, lpac, caps) = token_facts(me)?;
+        assert!(!container);
+        assert!(!lpac);
+        assert!(require_lpac(container, lpac, caps).is_err());
+
+        assert!(token_facts(null_mut()).is_err());
+        assert!(verify_lpac_token(null_mut()).is_err());
+        Ok(())
     }
 }

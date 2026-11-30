@@ -193,7 +193,9 @@ fn the_contained_worker_reaches_no_files_network_ipc_or_processes() {
     assert_eq!(v["contained"], true, "{v}");
     if cfg!(windows) {
         assert!(
-            v["containment"].as_str().is_some_and(|s| s.contains("less privileged AppContainer (confirmed by its token)")),
+            v["containment"]
+                .as_str()
+                .is_some_and(|s| s.contains("less privileged AppContainer (confirmed by its token)")),
             "{v}"
         );
     }
