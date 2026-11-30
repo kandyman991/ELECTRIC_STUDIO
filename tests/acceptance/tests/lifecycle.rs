@@ -1,0 +1,749 @@
+//! S1 acceptance: baselines, engineering states, modification packages, change impact,
+//! archive and restore, on the conveyor (ROADMAP S1 criteria, the retrofit scenario's states).
+//!
+//! Every engineering change goes through the registry's operations as a person's edits in the
+//! app would (`edit`), so the modification-package gate, the approval invalidation and the
+//! stability guarantees are exercised on the one commit path every interface uses. Lifecycle
+//! transitions go through `ecad_editor::lifecycle` with the actor trusted code assigns.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test-only file
+
+use ecad_editor::change::{Actor, ChangeRecord, OpCall, RecordKind};
+use ecad_editor::lifecycle::{self, BaselineOptions, Target};
+use ecad_editor::registry;
+use ecad_model::Project;
+use ecad_project::lifecycle::{self as lc, BaselineKind, PackageStatus};
+use ecad_project::state::{self, Quiet};
+use ecad_project::{ProjectError, Revision};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+fn person() -> Actor {
+    Actor::Person { user: "engineer".into() }
+}
+fn assistant() -> Actor {
+    Actor::Assistant { client: "test-client".into(), client_version: "1".into(), session: "s".into() }
+}
+fn cli() -> Actor {
+    Actor::Cli { user: "ci".into(), host: "h".into(), command: "ecad".into(), version: "0".into() }
+}
+
+fn rev(dir: &Path) -> Revision {
+    state::committed(dir).unwrap()
+}
+
+/// A person's edits in the app: registry operations applied in order and saved as one commit
+/// with an Edits record, through the one commit path (the gate included).
+fn edit(dir: &Path, ops: &[(&str, Value)]) -> Result<Vec<Value>, ProjectError> {
+    let mut p = ecad_project::load(dir)?;
+    let ctx = ecad_editor::library::Context::load(dir, &p, &person());
+    let mut results = Vec::new();
+    for (name, args) in ops {
+        let l = registry::lower_with(&ctx, &p, name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        p.apply(ecad_model::Command::Batch(l.commands)).unwrap();
+        results.push(l.result);
+    }
+    let mut r = ChangeRecord::new(person(), RecordKind::Edits, "Edits in the app", "applied");
+    r.steps = ops.iter().map(|(n, _)| (*n).to_owned()).collect();
+    let extras = state::Extras { workflow: vec![r.file()], ..Default::default() };
+    ecad_project::save_with(&p, dir, None, extras)?;
+    Ok(results)
+}
+
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name == ".ecad-lock" {
+                continue;
+            }
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push((e.path().strip_prefix(dir).unwrap().to_owned(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The conveyor, saved, with its safety products verified by a person so the release gate
+/// can pass (the conveyor ships them unverified on purpose, M9 F07).
+fn releasable_conveyor(dir: &Path) {
+    let p = ecad_model::conveyor::conveyor().unwrap();
+    ecad_project::save(&p, dir).unwrap();
+    edit(
+        dir,
+        &[
+            ("verify_product", json!({ "product": "EX-ES-2NC", "fields": "all" })),
+            ("verify_product", json!({ "product": "EX-SR-2CH", "fields": "all" })),
+        ],
+    )
+    .unwrap();
+    let p = ecad_project::load(dir).unwrap();
+    let gate = ecad_rules::release::validate(&p);
+    assert!(gate.releasable(), "{}", gate.summary());
+}
+
+/// Release the working project and confirm it installed as is: the first as-built.
+fn initial_as_built(dir: &Path) -> (lc::BaselineRef, lc::BaselineRef) {
+    let (released, r) = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap();
+    assert_eq!(released.kind, BaselineKind::Released);
+    assert!(lc::latest_as_built(dir).unwrap().is_none(), "release never marks anything installed");
+    let installed = lifecycle::confirm_installation(dir, &person(), &r, None, &rev(dir), "As built").unwrap();
+    (r, installed.reference)
+}
+
+fn tags(p: &Project) -> BTreeSet<String> {
+    p.devices.values().map(|d| d.tag.clone()).collect()
+}
+
+#[test]
+fn the_cumulative_retrofit_lifecycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    let original = ecad_project::load(dir).unwrap();
+
+    // 1. Initial released and as-built installation.
+    let (release0, as_built0) = initial_as_built(dir);
+    let status = lifecycle::status(dir).unwrap();
+    assert!(status.package_required);
+    assert!(status.awaiting_installation.is_empty(), "{:?}", status.awaiting_installation);
+    let (released0, _) = lc::read_baseline(dir, &release0.id).unwrap();
+    assert!(released0.issued.iter().any(|d| d.name == "reports/bom.csv"), "issued documents stored");
+    assert!(released0.issued.iter().any(|d| d.name == "drawings/drawings.pdf"));
+
+    // Save, close and reopen: the baseline verifies its hashes.
+    let (b0, _) = lc::read_baseline(dir, &as_built0.id).unwrap();
+    assert!(lc::verify_baseline(dir, &b0, false).unwrap().complete());
+    assert_eq!(lifecycle::load_baseline(dir, &as_built0).unwrap().1, original);
+
+    // A change with no package open after as-built is refused, and changes nothing.
+    let before = files(dir);
+    let refused = edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "x" }))]).unwrap_err();
+    assert!(matches!(refused, ProjectError::PackageRequired(_)), "{refused}");
+    assert_eq!(files(dir), before);
+    // Viewing, searching, checking, reporting and exporting need no package.
+    let p = ecad_project::load(dir).unwrap();
+    registry::query(&p, "list_devices", &json!({})).unwrap();
+    registry::query(&p, "run_checks", &json!({})).unwrap();
+    ecad_reports::all_csv(&p).unwrap();
+    assert_eq!(files(dir), before);
+
+    // 2. Open a modification package, in one step.
+    assert!(lifecycle::open_package(dir, &assistant(), "x", "").is_err(), "an assistant can't open one");
+    let pkg = lifecycle::open_package(dir, &person(), "Retrofit: indicator", "customer request").unwrap();
+    assert_eq!(pkg.base, as_built0);
+    assert!(lifecycle::open_package(dir, &person(), "Second", "").unwrap_err().contains("one modification package"));
+
+    // 3–4. Add equipment with stable numbering; nothing unrelated changes.
+    let before = ecad_project::load(dir).unwrap();
+    edit(
+        dir,
+        &[
+            ("add_page", json!({})),
+            ("place_symbol", json!({ "symbol": "iec.lamp", "page": "#7", "x": 100, "y": 150 })),
+            ("place_symbol", json!({ "symbol": "iec.pushbutton_no", "page": "#7", "x": 100, "y": 220 })),
+        ],
+    )
+    .unwrap();
+    let after = ecad_project::load(dir).unwrap();
+    let new_tags: BTreeSet<String> = tags(&after).difference(&tags(&before)).cloned().collect();
+    assert_eq!(new_tags.len(), 2, "{new_tags:?}");
+    for (id, d) in &before.devices {
+        assert_eq!(after.devices.get(id), Some(d), "unrelated device {} unchanged", d.tag);
+    }
+    for (id, f) in &before.functions {
+        assert_eq!(after.functions.get(id), Some(f), "unrelated drawing unchanged");
+    }
+    for (id, c) in &before.connections {
+        assert_eq!(after.connections.get(id), Some(c), "unrelated wire unchanged");
+    }
+    for (id, t) in &before.terminals {
+        assert_eq!(after.terminals.get(id), Some(t), "unrelated terminal unchanged");
+    }
+    for (id, pg) in &before.pages {
+        assert_eq!(after.pages.get(id), Some(pg), "unrelated page unchanged");
+    }
+    assert_eq!(before.panel_items, after.panel_items, "layout unchanged");
+    let lamp = new_tags.iter().find(|t| t.starts_with("-P") || t.starts_with("-H")).unwrap().clone();
+    let button = new_tags.iter().find(|t| t.starts_with("-S")).unwrap().clone();
+    assert!(!original.devices.values().any(|d| d.tag == lamp || d.tag == button));
+    let lamp_points = registry::query(&after, "device_details", &json!({ "tag": lamp })).unwrap();
+    let points: Vec<String> = lamp_points["drawings"][0]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["point"].as_str().unwrap().to_owned())
+        .collect();
+    let button_points = registry::query(&after, "device_details", &json!({ "tag": button })).unwrap();
+    let bpoint = button_points["drawings"][0]["points"][0]["point"].as_str().unwrap().to_owned();
+    edit(dir, &[("connect", json!({ "from": format!("{lamp}:{}", points[0]), "to": format!("{button}:{bpoint}") }))])
+        .unwrap();
+
+    // 5. Replace -Q1 with a compatible product: same id, tag, terminals, drawings, wires.
+    let q1 = original.device_by_tag("-Q1").unwrap().clone();
+    let before = ecad_project::load(dir).unwrap();
+    edit(
+        dir,
+        &[
+            (
+                "create_product",
+                json!({ "kind": "commercial", "number": "EX-MPCB-1.6B", "manufacturer": "Example",
+                        "description": "Motor protection 1.1-1.6 A, 1 NO, range B", "class": "motor protection",
+                        "functions": "main:1-2 main:3-4 main:5-6 no:13-14" }),
+            ),
+            (
+                "edit_product",
+                json!({ "product": "EX-MPCB-1.6B", "field": "relation:replaces", "value": "EX-MPCB-1.6" }),
+            ),
+            ("replace_product", json!({ "device": "-Q1", "product": "EX-MPCB-1.6B" })),
+        ],
+    )
+    .unwrap();
+    let after = ecad_project::load(dir).unwrap();
+    let q1_after = after.device(q1.id).unwrap();
+    assert_eq!(q1_after.tag, "-Q1");
+    assert_ne!(q1_after.parts, q1.parts);
+    for (id, t) in before.terminals.iter().filter(|(_, t)| t.device == q1.id) {
+        assert_eq!(after.terminals.get(id), Some(t), "-Q1 terminals keep their ids and designations");
+    }
+    for (id, f) in before.functions.iter().filter(|(_, f)| f.device == q1.id) {
+        assert_eq!(after.functions.get(id), Some(f), "-Q1 drawings unchanged");
+    }
+    assert_eq!(before.connections, after.connections, "no wire changed by the replacement");
+    assert_eq!(before.panel_items, after.panel_items, "-Q1 keeps its position");
+
+    // 7. The change-impact report against the as-built baseline.
+    let report = lifecycle::change_report_since(dir, &as_built0.id, Target::Working, &Quiet).unwrap();
+    let text = report.text();
+    let change_of = |tag: &str| {
+        report.equipment.iter().filter(|l| l.what.starts_with(tag)).map(|l| l.change.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(change_of("-Q1"), ["replaced"], "{text}");
+    assert_eq!(change_of(&lamp), ["added"], "{text}");
+    assert!(report.connectivity.iter().any(|l| l.change == "wire added"), "{text}");
+    assert!(report.physical.iter().any(|l| l.change == "replace" && l.what.contains("-Q1")), "{text}");
+    assert!(report.physical.iter().any(|l| l.change == "new wiring"), "{text}");
+    assert!(!report.physical.iter().any(|l| l.change == "rewire" || l.change == "relocate"), "{text}");
+    assert!(report.pending.iter().any(|l| l.change == "not installed yet" && l.what == lamp), "{text}");
+    assert!(report.pending.iter().any(|l| l.change == "installed, modification pending" && l.what.starts_with("-Q1")));
+    assert!(!report.drawings.is_empty());
+    assert!(report.reports.iter().any(|r| r == "bom.csv"), "{text}");
+    assert!(report.csv().starts_with("section,change,id,what\n"));
+    // Unrelated equipment appears in no category.
+    for tag in ["-M1", "-S0", "-T1", "-B1"] {
+        assert!(change_of(tag).is_empty(), "{tag} unrelated: {text}");
+    }
+
+    // 8–10. Approve, change again (invalidated, back to proposed), reapprove, release.
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    assert!(lifecycle::approve_package(dir, &cli(), &rev(dir), &review.impact.digest).is_err(), "app only");
+    assert!(lifecycle::approve_package(dir, &assistant(), &rev(dir), &review.impact.digest).is_err());
+    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
+    assert!(lifecycle::status(dir).unwrap().approval_valid);
+    // One more wire after approval invalidates it.
+    let bpoint2 = button_points["drawings"][0]["points"][1]["point"].as_str().unwrap().to_owned();
+    edit(dir, &[("connect", json!({ "from": format!("{lamp}:{}", points[1]), "to": format!("{button}:{bpoint2}") }))])
+        .unwrap();
+    let p = lc::open_package(dir).unwrap().unwrap();
+    assert_eq!(p.status, PackageStatus::Proposed, "a change after approval invalidates it");
+    let ev = p.events.last().unwrap();
+    assert_eq!(ev.what, "approval invalidated");
+    assert!(ev.detail.contains("changes/"), "names the change: {}", ev.detail);
+    assert!(
+        lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default())
+            .unwrap_err()
+            .contains("valid approval")
+    );
+    // A stale review is refused.
+    let stale = review.impact.digest.clone();
+    assert!(lifecycle::approve_package(dir, &person(), &rev(dir), &stale).is_err(), "stale comparison");
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
+    let (rev_a, ref_a) =
+        lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions { name: "Rev A".into(), ..Default::default() })
+            .unwrap();
+    assert_eq!(rev_a.kind, BaselineKind::Revision);
+    assert_eq!(lc::latest_as_built(dir).unwrap().unwrap().1, as_built0, "release doesn't mark anything installed");
+    let status = lifecycle::status(dir).unwrap();
+    assert!(status.open.is_none());
+    assert_eq!(status.awaiting_installation.len(), 1);
+
+    // 11–12. Work on revision B while A awaits installation; confirm A with a reviewed
+    // deviation: the as-built is A plus the deviation, never B.
+    let pkg_b = lifecycle::open_package(dir, &person(), "Rev B", "next change").unwrap();
+    assert_eq!(pkg_b.base, ref_a, "B starts from release A");
+    edit(dir, &[("place_symbol", json!({ "symbol": "iec.coil", "page": "#7", "x": 200, "y": 150 }))]).unwrap();
+    let working_b = ecad_project::load(dir).unwrap();
+    let released_a = lifecycle::load_baseline(dir, &ref_a).unwrap().1;
+    let b_tag = tags(&working_b).difference(&tags(&released_a)).next().unwrap().clone();
+    let deviation = lifecycle::prepare_deviations(
+        dir,
+        &person(),
+        &ref_a,
+        vec![OpCall {
+            op: "edit_device".into(),
+            args: json!({ "tag": "-M1", "description": "Motor as commissioned" }),
+        }],
+    )
+    .unwrap();
+    assert!(
+        lifecycle::confirm_installation(dir, &assistant(), &ref_a, Some(&deviation), &rev(dir), "").is_err(),
+        "an assistant never confirms installation"
+    );
+    assert!(lifecycle::confirm_installation(dir, &cli(), &ref_a, Some(&deviation), &rev(dir), "").is_err());
+    let wrong = lc::BaselineRef { id: ref_a.id.clone(), hash: "0".repeat(64) };
+    assert!(lifecycle::confirm_installation(dir, &person(), &wrong, Some(&deviation), &rev(dir), "").is_err());
+    let installed =
+        lifecycle::confirm_installation(dir, &person(), &ref_a, Some(&deviation), &rev(dir), "As built A").unwrap();
+    assert!(installed.unreconciled.is_none());
+    let (_, built_a) = lifecycle::load_baseline(dir, &installed.reference).unwrap();
+    assert!(built_a.device_by_tag(&lamp).is_some(), "A's equipment is installed");
+    assert!(built_a.device_by_tag(&b_tag).is_none(), "B's uninstalled change is not in the as-built");
+    assert_eq!(built_a.device_by_tag("-M1").unwrap().description, "Motor as commissioned");
+    let working = ecad_project::load(dir).unwrap();
+    assert!(working.device_by_tag(&b_tag).is_some(), "B stays pending in the working project");
+    assert_eq!(working.device_by_tag("-M1").unwrap().description, "Motor as commissioned");
+    let b_now = lc::open_package(dir).unwrap().unwrap();
+    assert_eq!(b_now.base, installed.reference, "B rebased onto the new as-built");
+    let report = lifecycle::change_report_since(dir, &installed.reference.id, Target::Working, &Quiet).unwrap();
+    assert!(report.pending.iter().any(|l| l.change == "not installed yet" && l.what == b_tag), "{}", report.text());
+    let pkg_a = lc::read_package(dir, &pkg.id).unwrap();
+    assert_eq!(pkg_a.status, PackageStatus::Installed);
+    assert_eq!(pkg_a.installation.as_ref().unwrap().released, ref_a);
+
+    // 13. Cancel B (back to as-built A, package kept) and reopen it (changes reapplied).
+    let cancelled = lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+    assert_eq!(cancelled.status, PackageStatus::Cancelled);
+    let working = ecad_project::load(dir).unwrap();
+    assert!(working.device_by_tag(&b_tag).is_none());
+    assert_eq!(
+        state::committed(dir).unwrap().content,
+        lc::read_baseline(dir, &installed.reference.id).unwrap().0.content
+    );
+    assert!(lc::read_package(dir, &pkg_b.id).unwrap().snapshot.is_some(), "history kept");
+    let reopened = lifecycle::reopen_package(dir, &person(), &pkg_b.id, &rev(dir)).unwrap();
+    assert_eq!(reopened.status, PackageStatus::Proposed);
+    assert!(ecad_project::load(dir).unwrap().device_by_tag(&b_tag).is_some(), "changes reapplied");
+
+    // 14. Interrupted persistence: an approval interrupted before its journal leaves the
+    // package proposed and the folder consistent; the open package survives reopening.
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lc::fail_next_commit(true);
+    assert!(lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).is_err());
+    assert!(state::verify(dir, &Quiet).unwrap().clean());
+    let open = lc::open_package(dir).unwrap().unwrap();
+    assert_eq!((open.id.clone(), open.status), (pkg_b.id.clone(), PackageStatus::Proposed));
+    // A crash during baseline creation (an object write fails) leaves no baseline.
+    let count = lc::baselines(dir).unwrap().len();
+    // Objects staged, the record never committed: unreferenced objects at most.
+    lc::fail_next_commit(true);
+    let crashed = lifecycle::create_baseline(dir, &person(), &BaselineOptions { issue: true, ..Default::default() });
+    assert!(crashed.is_err());
+    // An object write failing part way: nothing referenced either.
+    edit(dir, &[("edit_device", json!({ "tag": &b_tag, "description": "new content for new objects" }))]).unwrap();
+    ecad_project::objects::fail_write_at(Some(1));
+    let crashed = lifecycle::create_baseline(dir, &person(), &BaselineOptions { issue: true, ..Default::default() });
+    ecad_project::objects::fail_write_at(None);
+    assert!(crashed.is_err());
+    assert_eq!(lc::baselines(dir).unwrap().len(), count, "no baseline");
+    assert!(state::verify(dir, &Quiet).unwrap().clean());
+    let draft =
+        lifecycle::create_baseline(dir, &cli(), &BaselineOptions { name: "Draft B".into(), ..Default::default() })
+            .unwrap();
+    assert!(lc::verify_baseline(dir, &draft.0, false).unwrap().complete(), "or a complete one");
+
+    // 15. Archive and restore the complete project: identical, every object verified.
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("conveyor.ecad.zip");
+    let summary = ecad_editor::archive::archive(dir, &file).unwrap();
+    assert!(summary.objects > 0 && summary.baselines >= 4, "{summary:?}");
+    let restored = out.path().join("restored");
+    ecad_editor::archive::restore(&file, &restored).unwrap();
+    // Everything but unreferenced objects and the pre-format-3 convenience backup (neither is
+    // part of the committed project nor referenced by it).
+    let ours: Vec<_> = files(dir)
+        .into_iter()
+        .filter(|(p, _)| {
+            (!p.starts_with("objects") || is_root(dir, p)) && !p.starts_with(".ecad/backup-before-format-3")
+        })
+        .collect();
+    let theirs = files(&restored);
+    let names = |v: &[(PathBuf, Vec<u8>)]| v.iter().map(|(p, _)| p.clone()).collect::<BTreeSet<_>>();
+    let (a, b) = (names(&ours), names(&theirs));
+    assert!(
+        a == b,
+        "only ours: {:?}; only restored: {:?}",
+        a.difference(&b).collect::<Vec<_>>(),
+        b.difference(&a).collect::<Vec<_>>()
+    );
+    assert!(ours == theirs, "restored byte for byte");
+    assert!(ecad_editor::archive::restore(&file, &restored).unwrap_err().contains("not empty"));
+
+    // 16. Object integrity, retention and safe cleanup.
+    let orphan = ecad_project::objects::write(dir, b"left by an interrupted import").unwrap();
+    // Listed, never deleted automatically; a grace period keeps recent ones.
+    let recent = lc::plan_cleanup(dir, std::time::Duration::from_secs(3600)).unwrap();
+    assert!(recent.removable.is_empty() && recent.recent.contains(&orphan));
+    let plan = lc::plan_cleanup(dir, std::time::Duration::ZERO).unwrap();
+    let roots = lc::roots(dir).unwrap();
+    assert!(plan.removable.contains(&orphan), "the orphan (and the interrupted baseline's staged objects)");
+    assert!(plan.removable.iter().all(|n| !roots.contains_key(n)));
+    // A forged plan naming referenced objects deletes none of them.
+    let mut forged = plan.clone();
+    forged.removable.extend(roots.keys().cloned());
+    let deleted = lc::cleanup(dir, &forged, std::time::Duration::ZERO).unwrap();
+    assert_eq!(deleted, plan.removable);
+    assert!(!dir.join("objects").join(&orphan).exists());
+    assert!(ecad_editor::archive::verify_objects(dir, false).unwrap().intact(), "every referenced object kept");
+    // A removed object is reported missing with what needs it; a corrupted one quarantined.
+    let (b, _) = lc::read_baseline(dir, &release0.id).unwrap();
+    let victim = b.issued.iter().find(|d| d.name == "reports/bom.csv").unwrap().sha256.clone();
+    assert!(roots.contains_key(&victim));
+    let path = dir.join("objects").join(&victim);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let integrity = lc::verify_baseline(dir, &b, false).unwrap();
+    assert!(!integrity.complete());
+    assert!(integrity.missing.iter().any(|(n, what)| *n == victim && what.contains(&b.name)), "{integrity:?}");
+    assert!(lifecycle::load_baseline(dir, &release0).is_err(), "an incomplete baseline is never opened");
+    assert!(ecad_editor::archive::archive(dir, &out.path().join("x.zip")).unwrap_err().contains("missing"));
+    std::fs::write(&path, b"corrupted").unwrap();
+    let report = ecad_editor::archive::verify_objects(dir, true).unwrap();
+    assert!(report.damaged.iter().any(|(n, _)| *n == victim));
+    assert!(dir.join("objects/damaged").join(&victim).exists(), "quarantined, not deleted");
+    ecad_project::objects::write(dir, &bytes).unwrap();
+    assert!(lc::verify_baseline(dir, &b, false).unwrap().complete(), "restored from a copy that has it");
+}
+
+fn is_root(dir: &Path, rel: &Path) -> bool {
+    let name = rel.file_name().unwrap().to_string_lossy().into_owned();
+    rel.parent() == Some(Path::new("objects")) && lc::roots(dir).unwrap().contains_key(&name)
+}
+
+#[test]
+fn an_incompatible_replacement_keeps_unmatched_terminals_until_a_person_decides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    let original = ecad_project::load(dir).unwrap();
+    let (_, as_built) = initial_as_built(dir);
+    lifecycle::open_package(dir, &person(), "Protector without auxiliary", "obsolete range").unwrap();
+    let before = ecad_project::load(dir).unwrap();
+    let q1 = original.device_by_tag("-Q1").unwrap().clone();
+    edit(
+        dir,
+        &[
+            (
+                "create_product",
+                json!({ "kind": "commercial", "number": "EX-MPCB-1.6-NOAUX", "manufacturer": "Example",
+                        "description": "Motor protection 1.1-1.6 A, no auxiliary contact", "class": "motor protection",
+                        "functions": "main:1-2 main:3-4 main:5-6" }),
+            ),
+            (
+                "replace_product",
+                json!({ "device": "-Q1", "product": "EX-MPCB-1.6-NOAUX", "accept_incompatible": "yes" }),
+            ),
+        ],
+    )
+    .unwrap();
+    let after = ecad_project::load(dir).unwrap();
+    // Nothing dropped or disconnected: the same terminals, wires and drawings.
+    for (id, t) in before.terminals.iter().filter(|(_, t)| t.device == q1.id) {
+        let now = after.terminals.get(id).unwrap();
+        assert_eq!((now.designation.as_str(), now.group, now.device), (t.designation.as_str(), t.group, t.device));
+    }
+    assert!(after.terminals.values().any(|t| t.device == q1.id && t.unreconciled), "flagged until reconciled");
+    assert_eq!(before.connections, after.connections);
+    assert_eq!(before.undrawn, after.undrawn);
+    for (id, f) in before.functions.iter().filter(|(_, f)| f.device == q1.id) {
+        assert_eq!(after.functions.get(id), Some(f));
+    }
+    // Reported as a replacement with the reconciliation it needs, never as removal plus addition.
+    let report = lifecycle::change_report_since(dir, &as_built.id, Target::Working, &Quiet).unwrap();
+    let text = report.text();
+    let q1_lines: Vec<&str> =
+        report.equipment.iter().filter(|l| l.what.starts_with("-Q1")).map(|l| l.change.as_str()).collect();
+    assert_eq!(q1_lines, ["replaced"], "{text}");
+    let unmatched: Vec<&String> = report
+        .reconciliation
+        .iter()
+        .filter(|l| l.change == "unmatched" && l.what.starts_with("-Q1:"))
+        .map(|l| &l.what)
+        .collect();
+    assert!(!unmatched.is_empty(), "{text}");
+    assert!(unmatched.iter().any(|w| w.contains("kept with its wires")), "{text}");
+    // A wired unmatched terminal can't be accepted away: a person rewires or maps it.
+    let p = ecad_project::load(dir).unwrap();
+    let ctx = ecad_editor::library::Context::load(dir, &p, &person());
+    let t = unmatched
+        .iter()
+        .find(|w| w.contains("kept with its wires"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_start_matches("-Q1:")
+        .to_owned();
+    let refused = registry::lower_with(
+        &ctx,
+        &p,
+        "reconcile_terminal",
+        &json!({ "device": "-Q1", "terminal": t, "action": "accept" }),
+    )
+    .unwrap_err();
+    assert!(refused.contains("wired or drawn"), "{refused}");
+    // Until a person reconciles it, release is refused by the shared gate.
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
+    let gate = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap_err();
+    assert!(gate.contains("release gate"), "{gate}");
+    // Removing -S5 and adding a new device is reported as removal plus addition, new tag.
+    lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+    lifecycle::open_package(dir, &person(), "Swap", "").unwrap();
+    let b2 = ecad_project::load(dir).unwrap().device_by_tag("-B2").unwrap().id;
+    edit(dir, &[("delete_device", json!({ "tag": "-B2" }))]).unwrap();
+    edit(dir, &[("place_symbol", json!({ "symbol": "iec.pushbutton_no", "page": "#1", "x": 300, "y": 40 }))]).unwrap();
+    let report = lifecycle::change_report_since(dir, &as_built.id, Target::Working, &Quiet).unwrap();
+    let text = report.text();
+    assert!(report.equipment.iter().any(|l| l.change == "removed" && l.id == b2.0.to_string()), "{text}");
+    assert!(report.equipment.iter().any(|l| l.change == "added" && !l.what.starts_with("-B2")), "{text}");
+    assert!(!report.equipment.iter().any(|l| l.change == "replaced"), "{text}");
+    assert!(report.physical.iter().any(|l| l.change == "remove wiring"), "{text}");
+}
+
+fn mcp(server: &mut ecad_mcp::Server, method: &str, params: Value) -> Value {
+    server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).unwrap()
+}
+
+fn tool(server: &mut ecad_mcp::Server, name: &str, arguments: Value) -> Value {
+    mcp(server, "tools/call", json!({ "name": name, "arguments": arguments }))
+}
+
+#[test]
+fn every_interface_shares_the_registry_and_keeps_person_controlled_authority() {
+    use ecad_editor::session::{Session, UiEvent};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    let (_, as_built) = initial_as_built(dir);
+
+    // Registry: lifecycle operations are never lowered into change sets.
+    let p = ecad_project::load(dir).unwrap();
+    for op in ["open_package", "approve_package", "release", "confirm_installation", "cancel_package", "reopen_package"]
+    {
+        let def = registry::find(op).unwrap();
+        assert_eq!(def.class, registry::Class::Lifecycle);
+        assert!(!def.mcp, "{op} is not offered to assistants");
+        assert!(registry::lower(&p, op, &json!({})).is_err());
+    }
+    // The registry's run refuses an assistant and the CLI where a person must act.
+    let r = rev(dir).to_string();
+    let refused = registry::lifecycle::run(dir, &assistant(), "open_package", &json!({ "title": "x" })).unwrap_err();
+    assert!(refused.contains("assistant"), "{refused}");
+    assert!(
+        registry::lifecycle::run(dir, &cli(), "release", &json!({ "revision": r })).unwrap_err().contains("person")
+    );
+
+    // MCP: the queries, and no lifecycle operation.
+    let mut server = ecad_mcp::Server::open(dir).unwrap();
+    mcp(
+        &mut server,
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "c", "version": "1" } }),
+    );
+    let tools = mcp(&mut server, "tools/list", json!({}));
+    let names: BTreeSet<String> =
+        tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+    for q in [
+        "lifecycle_status",
+        "baseline_details",
+        "change_report",
+        "package_report",
+        "installation_status",
+        "verify_objects",
+    ] {
+        assert!(names.contains(q), "{q}");
+    }
+    for op in ["open_package", "prepare_open_package", "prepare_release", "release", "prepare_confirm_installation"] {
+        assert!(!names.contains(op), "{op}");
+    }
+    let status = tool(&mut server, "lifecycle_status", json!({}));
+    assert_eq!(status["result"]["structuredContent"]["package_required"], true, "{status}");
+    let report = tool(&mut server, "change_report", json!({ "since": as_built.id }));
+    assert_eq!(report["result"]["isError"], false, "{report}");
+    let release =
+        tool(&mut server, "prepare_change", json!({ "title": "x", "operations": [{ "op": "release", "args": {} }] }));
+    assert_eq!(release["result"]["isError"], true, "{release}");
+    // An assistant prepares an ordinary change set; nothing changes.
+    let before = files(dir);
+    let prepared =
+        tool(&mut server, "prepare_edit_device", json!({ "tag": "-M1", "description": "from the assistant" }));
+    assert_eq!(prepared["result"]["isError"], false, "{prepared}");
+    let id = prepared["result"]["structuredContent"]["proposal"].as_str().unwrap().to_owned();
+    assert_eq!(
+        files(dir)
+            .into_iter()
+            .filter(|(p, _)| !p.starts_with("proposals") && !p.starts_with(".ecad"))
+            .collect::<Vec<_>>(),
+        before.into_iter().filter(|(p, _)| !p.starts_with("proposals") && !p.starts_with(".ecad")).collect::<Vec<_>>()
+    );
+
+    // The app: engineering edits are closed until a package is open; viewing isn't.
+    let mut s = Session::open(dir).unwrap();
+    let f = s.frame(None, [0, 0, 0]);
+    let why = f.lifecycle.needs_package.clone().expect("edits closed after as-built");
+    s.handle(UiEvent::Fit);
+    s.handle(UiEvent::ReleaseCheck);
+    s.handle(UiEvent::SetAutomation { classes: vec![] });
+    assert_eq!(s.frame(None, [0, 0, 0]).status, why, "an attempted edit says why and changes nothing");
+    assert!(!s.editor().is_dirty());
+    // The assistant's proposal can't be applied while no package is open.
+    s.handle(UiEvent::ReviewProposal { id: id.clone() });
+    s.handle(UiEvent::ApproveProposal { confirm_safety: false, confirm_global: false });
+    assert!(s.frame(None, [0, 0, 0]).status.contains("modification package"), "{}", s.frame(None, [0, 0, 0]).status);
+    // One step opens it, then the person approves and applies the proposal.
+    s.handle(UiEvent::OpenPackage { title: "Motor description".into(), reason: "documentation".into() });
+    assert!(s.frame(None, [0, 0, 0]).lifecycle.needs_package.is_none());
+    s.handle(UiEvent::ReviewProposal { id });
+    s.handle(UiEvent::ApproveProposal { confirm_safety: false, confirm_global: false });
+    assert!(s.frame(None, [0, 0, 0]).status.starts_with("Applied"), "{}", s.frame(None, [0, 0, 0]).status);
+    // Inside the package, one undo restores and redo reapplies, as everywhere (AI0).
+    let applied = s.editor().project().clone();
+    s.handle(UiEvent::Key { key: ecad_editor::KeyName::Undo });
+    assert_eq!(
+        s.editor().project().device_by_tag("-M1").unwrap().description,
+        p.device_by_tag("-M1").unwrap().description
+    );
+    s.handle(UiEvent::Key { key: ecad_editor::KeyName::Redo });
+    assert_eq!(s.editor().project(), &applied);
+    s.handle(UiEvent::Save);
+    // Review and approve the package in the app; a later saved edit invalidates it.
+    s.handle(UiEvent::ReviewPackage);
+    let review = s.frame(None, [0, 0, 0]).lifecycle.review.unwrap();
+    assert_eq!(review.action, "approve");
+    assert!(review.lines.iter().any(|l| l.contains("-M1")), "{:?}", review.lines);
+    s.handle(UiEvent::ConfirmLifecycle);
+    assert_eq!(lc::open_package(dir).unwrap().unwrap().status, PackageStatus::Approved);
+    s.handle(UiEvent::Structure { op: "add_section".into(), args: json!({ "designation": "=NEW" }) });
+    s.handle(UiEvent::Save);
+    assert_eq!(lc::open_package(dir).unwrap().unwrap().status, PackageStatus::Proposed, "invalidated");
+    // The change report from the app.
+    s.handle(UiEvent::ShowChangeReport { since: as_built.id.clone() });
+    assert!(s.frame(None, [0, 0, 0]).lifecycle.report.unwrap().contains("-M1"));
+}
+
+#[test]
+fn tampered_records_stale_reviews_conflicts_and_interruptions_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    let (release0, as_built) = initial_as_built(dir);
+
+    // A stale review: approving at an older revision is refused.
+    lifecycle::open_package(dir, &person(), "B", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "B" }))]).unwrap();
+    let old = rev(dir);
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "B2" }))]).unwrap();
+    assert!(
+        lifecycle::approve_package(dir, &person(), &old, &review.impact.digest)
+            .unwrap_err()
+            .contains("review it again")
+    );
+
+    // An interrupted cancel leaves the package open and the project as it was.
+    let before = files(dir);
+    lc::fail_next_commit(true);
+    assert!(lifecycle::cancel_package(dir, &person(), &rev(dir)).is_err());
+    assert!(state::verify(dir, &Quiet).unwrap().clean());
+    assert_eq!(lc::open_package(dir).unwrap().unwrap().status, PackageStatus::Proposed);
+    let after: Vec<_> = files(dir).into_iter().filter(|(p, _)| !p.starts_with("objects")).collect();
+    let before: Vec<_> = before.into_iter().filter(|(p, _)| !p.starts_with("objects")).collect();
+    assert_eq!(after, before, "nothing published");
+    let b = lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+
+    // Conflicting changes: C changes the same device differently, is released and installed;
+    // reopening B then reports the conflict and is refused.
+    lifecycle::open_package(dir, &person(), "C", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "C" }))]).unwrap();
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
+    let (_, c_release) = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap();
+    // An interrupted installation: no as-built, the release still awaits installation.
+    lc::fail_next_commit(true);
+    assert!(lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").is_err());
+    assert_eq!(lc::latest_as_built(dir).unwrap().unwrap().1, as_built);
+    assert_eq!(lifecycle::status(dir).unwrap().awaiting_installation.len(), 1);
+    lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").unwrap();
+    assert!(
+        lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").is_err(),
+        "installed once"
+    );
+    let plan = lifecycle::preview_reopen(dir, &b.id).unwrap();
+    assert!(plan.conflicts.iter().any(|c| c.contains("-M1")), "{:?}", plan.conflicts);
+    let refused = lifecycle::reopen_package(dir, &person(), &b.id, &rev(dir)).unwrap_err();
+    assert!(refused.contains("conflicts"), "{refused}");
+    assert_eq!(lc::read_package(dir, &b.id).unwrap().status, PackageStatus::Cancelled);
+
+    // A baseline record changed outside Electric Studio is refused wherever it is read.
+    let path = dir.join(lc::baseline_path(&release0.id));
+    let original = std::fs::read(&path).unwrap();
+    let forged = String::from_utf8(original.clone()).unwrap().replace("\"name\": \"Release\"", "\"name\": \"Forged\"");
+    std::fs::write(&path, forged).unwrap();
+    assert!(matches!(lc::read_baseline(dir, &release0.id), Err(ProjectError::External { .. })));
+    assert!(lifecycle::status(dir).is_err());
+    assert!(lifecycle::open_package(dir, &person(), "x", "").is_err(), "nothing proceeds over a tampered record");
+    std::fs::write(&path, &original).unwrap();
+    assert!(lifecycle::status(dir).is_ok());
+
+    // A damaged baseline is never restored or opened.
+    let (b0, _) = lc::read_baseline(dir, &as_built.id).unwrap();
+    let victim = &b0.files["devices.json"].sha256;
+    let object = dir.join("objects").join(victim);
+    let good = std::fs::read(&object).unwrap();
+    std::fs::write(&object, b"tampered").unwrap();
+    lifecycle::open_package(dir, &person(), "Restore", "").unwrap();
+    let refused = lifecycle::restore_baseline(dir, &person(), &as_built, &rev(dir)).unwrap_err();
+    assert!(refused.contains("incomplete") || refused.contains("damaged"), "{refused}");
+    std::fs::write(&object, &good).unwrap();
+    assert!(lifecycle::restore_baseline(dir, &cli(), &as_built, &rev(dir)).is_err(), "a person's act");
+    lifecycle::restore_baseline(dir, &person(), &as_built, &rev(dir)).unwrap();
+    assert_eq!(rev(dir).content, b0.content);
+
+    // A hostile archive is refused with nothing written.
+    let out = tempfile::tempdir().unwrap();
+    let hostile = out.path().join("hostile.zip");
+    {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&hostile).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("ecad-archive.json", o).unwrap();
+        w.write_all(br#"{"format":"electric-studio-archive","version":1,"program":"x","created":"x","revision":"x","entries":{}}"#).unwrap();
+        w.start_file("../escape.json", o).unwrap();
+        w.write_all(b"{}").unwrap();
+        w.finish().unwrap();
+    }
+    let target = out.path().join("target");
+    assert!(ecad_editor::archive::restore(&hostile, &target).is_err());
+    assert!(!target.exists() && !out.path().join("escape.json").exists());
+    // An archive missing an object its baselines need is refused on restore, nothing left.
+    let file = out.path().join("good.zip");
+    ecad_editor::archive::archive(dir, &file).unwrap();
+    let a = ecad_exchange::archive::read(&std::fs::read(&file).unwrap()).unwrap();
+    let missing = format!("objects/{victim}");
+    let mut kept: Vec<(String, Vec<u8>)> = a.files.into_iter().filter(|(n, _)| *n != missing).collect();
+    kept.sort();
+    let partial = out.path().join("partial.zip");
+    std::fs::write(&partial, ecad_exchange::archive::write(&kept, &a.manifest.revision, "now").unwrap()).unwrap();
+    let refused = ecad_editor::archive::restore(&partial, &out.path().join("partial")).unwrap_err();
+    assert!(refused.contains("missing") || refused.contains("incomplete"), "{refused}");
+    assert!(!out.path().join("partial").exists());
+}

@@ -375,3 +375,66 @@ fn a_library_is_created_imported_through_the_worker_packaged_and_used() {
     let o = ecad(&["run", &start, "verify_product", "product=EX-CT-9", "fields=all", "--apply"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
 }
+
+/// S1 from the command line: states, draft baselines, opening a package, the change report,
+/// archive and restore, objects; a person's acts refused.
+#[test]
+fn baselines_packages_reports_and_archives_from_the_command_line() {
+    use ecad_editor::change::Actor;
+    use ecad_editor::lifecycle::{self, BaselineOptions};
+    let root = tempfile::tempdir().unwrap();
+    let dir = sample(root.path(), "start");
+    let d = Path::new(&dir);
+    // The first release and installation are a person's (in the app).
+    let person = Actor::Person { user: "engineer".into() };
+    let r = ecad_project::state::committed(d).unwrap();
+    let (_, released) = lifecycle::release(d, &person, &r, &BaselineOptions::default()).unwrap();
+    let r = ecad_project::state::committed(d).unwrap();
+    lifecycle::confirm_installation(d, &person, &released, None, &r, "As built").unwrap();
+
+    let o = ecad(&["states", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("engineering changes need an open package"), "{}", text(&o));
+    let o = ecad(&["baseline", "create", &dir, "--name", "Snapshot", "--issue"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["baseline", "verify", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(text(&o).matches("complete").count(), 3, "{}", text(&o));
+    let issued = root.path().join("issued");
+    let o = ecad(&["baseline", "issued", &dir, "Snapshot", issued.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(issued.join("reports/bom.csv").exists());
+    // A person's acts are refused.
+    for act in ["approve", "release", "install", "cancel", "reopen"] {
+        let o = ecad(&["package", act, &dir]);
+        assert_eq!(o.status.code(), Some(2), "{act}: {}", text(&o));
+        assert!(text(&o).contains("person's act in the app"));
+    }
+    // Opening a package is trusted automation's too.
+    let o = ecad(&["package", "open", &dir, "--title", "Retrofit", "--reason", "CI"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["package", "open", &dir, "--title", "Second"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let o = ecad(&["change-report", &dir, "--since", "As built", "--csv"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).starts_with("section,change,id,what\n"), "{}", text(&o));
+    // Archive and restore; objects verified and cleaned up safely.
+    let file = root.path().join("start.zip");
+    let o = ecad(&["archive", &dir, file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    let restored = root.path().join("restored");
+    let o = ecad(&["restore", file.to_str().unwrap(), restored.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("verified"));
+    let o = ecad(&["states", restored.to_str().unwrap(), "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = ecad(&["objects", "verify", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    ecad_project::objects::write(d, b"orphan").unwrap();
+    let o = ecad(&["objects", "cleanup", &dir, "--grace-days", "0"]);
+    assert!(o.status.success() && text(&o).contains("nothing deleted"), "{}", text(&o));
+    let o = ecad(&["objects", "cleanup", &dir, "--grace-days", "0", "--apply"]);
+    assert!(text(&o).contains("deleted 1 unreferenced"), "{}", text(&o));
+    let o = ecad(&["objects", "verify", &dir]);
+    assert!(o.status.success(), "every referenced object kept: {}", text(&o));
+}
