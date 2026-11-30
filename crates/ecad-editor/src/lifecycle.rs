@@ -182,9 +182,9 @@ fn awaiting(all: &[(Baseline, BaselineRef)], packages: &[Package]) -> Vec<(Basel
         .filter(|(b, _)| b.kind.is_release())
         .filter(|(b, _)| !all.iter().any(|(x, _)| x.installed_from.as_ref().is_some_and(|f| f.id == b.id)))
         .filter(|(b, reference)| match &b.package {
-            Some(id) => packages.iter().any(|p| {
-                p.id == *id && p.status == PackageStatus::Released && p.release.as_ref() == Some(reference)
-            }),
+            Some(id) => packages
+                .iter()
+                .any(|p| p.id == *id && p.status == PackageStatus::Released && p.release.as_ref() == Some(reference)),
             None => true,
         })
         // A later installed release supersedes older releases, regardless of package.

@@ -722,9 +722,7 @@ pub fn verify_baseline(dir: &Path, b: &Baseline, repair: bool) -> Result<Integri
     }
     // The record is not an authority for its own dependency closure. Decode its
     // engineering files and discover the pinned product revisions and their assets.
-    let unavailable = |name: &str| {
-        out.missing.iter().chain(&out.damaged).any(|(hash, _)| hash == name)
-    };
+    let unavailable = |name: &str| out.missing.iter().chain(&out.damaged).any(|(hash, _)| hash == name);
     for document in &b.issued {
         if !unavailable(&document.sha256)
             && objects::read(dir, &document.sha256)?.is_some_and(|bytes| bytes.len() as u64 != document.size)

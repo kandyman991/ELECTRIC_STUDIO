@@ -783,10 +783,7 @@ fn s1_f01_f04_commissioning_conflicts_keep_pending_edits_and_invalidate_approval
         dir,
         &person(),
         &a,
-        vec![OpCall {
-            op: "edit_device".into(),
-            args: json!({ "tag": "-M1", "description": "Commissioned A" }),
-        }],
+        vec![OpCall { op: "edit_device".into(), args: json!({ "tag": "-M1", "description": "Commissioned A" }) }],
     )
     .unwrap();
     let installed = lifecycle::confirm_installation(dir, &person(), &a, Some(&deviations), &reviewed(dir), "").unwrap();

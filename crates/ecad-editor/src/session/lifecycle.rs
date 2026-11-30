@@ -80,7 +80,8 @@ impl Session {
             }
             Err(e) => {
                 self.lifecycle.status = None;
-                self.editor.set_locked(Some("Engineering states cannot be read; resolve the error before editing".into()));
+                self.editor
+                    .set_locked(Some("Engineering states cannot be read; resolve the error before editing".into()));
                 self.message = Some(format!("Engineering states can't be read: {e}"));
             }
         }
