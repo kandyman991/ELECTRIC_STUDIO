@@ -6,9 +6,7 @@ truth; schematics, panel layouts and manufacturing reports are generated from it
 Drawing, DXF/DWG/PDF output and rendering come from the Rust crates of
 [CADCraft](https://github.com/storytold/cadcraft) (MIT OR Apache-2.0), used as libraries.
 
-> Status: **M4 complete**: live checks, drawing export (one PDF for the project; DXF, DWG and
-> PNG per page) and the `ecad` command for scripts and CI, on top of multi-page schematics,
-> parts, BOM, terminal strips and PLC I/O. MVP gate: a real 10-page diagram redrawn as the reference project ([results](docs/MVP-GATE.md)). Early development: a starter IEC library of about 40 symbols.
+> Status: **M9 accepted (30 Nov 2026); S1 authorized, not started.** Electrical CAD foundations, canonical connectivity, stable numbering, engineering approvals, machine structure and the shared component library are implemented. The first production release still requires the qualified Legion benchmark and other pre-release validation. See [roadmap](docs/ROADMAP.md) and [handover](docs/HANDOVER.md).
 
 ## Try it
 
@@ -91,7 +89,7 @@ Planned: `ecad-symbols`, `ecad-parts`, `ecad-mcp`. See [docs/ARCHITECTURE.md](do
 | **M5 Panel layout** | M5a layout pages: mounting plate at scale, DIN rails, ducts, device footprints from part sizes, checks, cut list, reference layout L7 · M5b editing the layout: place unplaced devices, snap to rails, draw rails and ducts, layout pages in the app · M5c wire lengths through the ducts in the wire list, wire totals, cut list in the exports |
 | M6 Integrations | M6a TIA Portal PLC tag table: export, symbols and comments back by address · M6b MCP server · M6c DXF/DWG underlay to redraw over. No HMI tag exchange: HMI tags come in from TIA Portal |
 | M7 Model foundations | M7a terminals, nodes and bridges derived from the drawings, netlist, ambiguity checks, typed PLC data, stable content hash · M7b conveyor acceptance project (`ecad new-sample <dir> conveyor`, `tests/acceptance`), benchmark harness (`crates/ecad-bench`, `bench/`) — accepted with owner-approved deferred Legion benchmark, mandatory before first production release |
-| *Proposed next* | *Machine-centric platform; all decisions D1–D43 resolved with conditions, final revision for architecture review. In order: M7 model foundations (accepted) · M10 format 2 (accepted; terminals, nodes, wires, bridges) · S0 stable numbering (implemented, in review) · AI0 engineering interface (accepted) · C0–C2 native 2D CAD · M8 structure (accepted) · M9 component library (implemented, in review) · S1 baselines, states, change impact · M11 requirements · M12 templates · M13 incremental generation · M14 documentation · M15 layouts · M16 modules; then AI1–AI5. Acceptance: a conveyor with a retrofit. See [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP.md)* |
+| Machine-centric platform | M7, M10, S0, AI0, M8 and M9 accepted; **S1 authorized** (baselines, states and change impact). S2 section-scoped numbering, M11 requirements, M12 templates, M13 incremental generation, M14 documentation, M15 layouts, M16 modules, C0–C2 native CAD and AI1–AI5 remain planned. See [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for dependencies and acceptance criteria. |
 
 ## Contributing
 

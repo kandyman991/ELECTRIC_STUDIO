@@ -12,12 +12,8 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Current milestone:** M9, component library: **implemented, independent review corrections
-  F01–F09 made, and the F04 security correction (D48) completed** in PR #53 (branch
-  `m9-component-library`), open for final security and acceptance verification; not accepted,
-  not merged. PR #32 kept unchanged as the historical reference. See "M9
-  implementation" and "M9 review corrections" below, [LIBRARY.md](LIBRARY.md) and the
-  [M9 reconciliation](M9_RECONCILIATION.md).
+- **Current milestone:** S1 — baselines, engineering states and change impact; authorized by the owner on 30 Nov 2026, implementation not started. Start from accepted main and use the ROADMAP S1 acceptance fixture. Do not start M11/M12 or other milestones as part of S1.
+  M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
   closed. [Independent acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/52#issuecomment-7253728876).
@@ -37,7 +33,7 @@ merged PR.
   - **Save scalability:** #51 tracks the explained save overhead and workflow-history profiling before production release.
   - **Outstanding pre-release gate:** qualified D41 Legion benchmark ([#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39)) when access returns;
     retain recorded conditions and cold/warm timing and RSS evidence before first production release.
-- **M9 input:** PR #32 (component library, draft) was reconciled ([M9_RECONCILIATION.md](M9_RECONCILIATION.md)) and selectively reused; it stays open and unchanged until M9 is accepted.
+- **M9 input:** PR #32 (component library, draft) was reconciled ([M9_RECONCILIATION.md](M9_RECONCILIATION.md)) and selectively reused; it was closed without merging on 30 Nov 2026 after M9 acceptance.
 
 ## How to build and test
 
@@ -719,8 +715,7 @@ items and the worker are superseded by "M9 review corrections" below):
 
 Independent review of PR #53 at `b9527f9b7c7c8169d58153f5835ff77004b9a2c3`
 ([review](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7256182288)):
-nine findings, F01–F09, all corrected in the same PR in one cycle. M9 is not accepted; PR #53
-stays open for verification; PR #32 stays the historical draft; #39 and #51 stay open.
+nine findings, F01–F09, corrected in the same PR. At that review checkpoint M9 was not yet accepted; see final acceptance below. #39 and #51 remain open.
 
 **Owner decisions** (29 Nov 2026), recorded as D45–D47 in PLATFORM-ARCHITECTURE.md:
 
@@ -940,3 +935,10 @@ passed (sanity check only; Windows runtime validation is via hosted `windows-lat
 - macOS: workbooks refused (deferred by D48).
 - #39 (qualified Legion benchmark) and #51 (save profiling) remain open.
 
+## M9 final acceptance (30 Nov 2026)
+
+Owner authorized merge, formal acceptance, superseded PR closure and S1. Independent focused review of the correction at `40e774f1e6660b4057da84e422db12d69ab5cc94` inspected the diff and confirmed the actual hosted job logs execute the LPAC positive/ordinary AppContainer negative and invalid-token tests, real contained Excel import, Linux admission/reaping, sequential and concurrent leak tests and hostile workbook acceptance. All six jobs succeeded: [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46381850258), [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46381850218). Gemini reported full Legion local validation (455 passed, 0 failed, 3 ignored) and five consecutive stress runs; hosted Linux and Windows results independently confirmed. [Developer evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/53#issuecomment-7273188972).
+
+PR #53 merged with expected-head guard at `e56bb67af4256da4888e7c5c6b95b4b4fe32a5fe`. M9 accepted; PR #32 closed without merging. No S1 implementation has started. Standard-user Windows desktop execution, real manufacturer catalogues and manual desktop acceptance remain unverified; existing D48 platform limits apply. #39 qualified Legion benchmark (not run) and #51 save/history profiling remain pre-release follow-ups. This is milestone acceptance, not production release or electrical safety certification.
+
+**S1 authorized:** baselines, engineering states, modification packages and change impact; archive/restore and object integrity, exact revision approval, installed versus released state and retrofit acceptance as specified in ROADMAP. Maintain stable identifiers, transactional writes and AI0 authority. Use milestone-based independent review; no unrelated redesign.
