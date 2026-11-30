@@ -902,11 +902,12 @@ fn section_policy_preserves_print_convention_and_refuses_collisions_atomically()
 }
 
 #[test]
-fn scoped_registry_placement_allocates_in_the_destination_and_resolves_duplicates() {
+fn conveyor_section_numbering_preserves_identity_and_distinguishes_outputs() {
     use ecad_model::numbering::{Record, TagScope};
     use ecad_model::renumber::Scope;
 
     let mut p = conveyor().unwrap();
+    let wired = p.device_reference("-K1").unwrap().unwrap();
     let a = section(&mut p, "ALLOC_A", None);
     let b = section(&mut p, "ALLOC_B", None);
     let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
@@ -928,7 +929,22 @@ fn scoped_registry_placement_allocates_in_the_destination_and_resolves_duplicate
     };
     place(&mut p, "=ALLOC_A", 220);
     place(&mut p, "=ALLOC_B", 240);
+    let retired_tag = "-K3";
+    let spare = DeviceId::new();
+    let mut device = Device::new(spare, retired_tag, "Spare");
+    device.section = Some(a);
+    p.apply(Command::AddDevice(device)).unwrap();
+    let removal = p.removal(vec![Command::RemoveDevice(spare)]).unwrap();
+    p.apply(Command::Batch(removal)).unwrap();
+    let scoped_tag = |section| ecad_model::Identifier::SectionTag { section: Some(section), tag: retired_tag.into() };
+    assert!(p.numbering.retired.contains_key(&scoped_tag(a)));
+    assert!(!p.numbering.retired.contains_key(&scoped_tag(b)));
+    place(&mut p, "=ALLOC_A", 280);
+    assert!(p.device_reference("=ALLOC_A-K4").unwrap().is_some());
+
     let result = place(&mut p, "=ALLOC_B", 260);
+    place(&mut p, "=ALLOC_B", 300);
+    assert!(p.device_reference("=ALLOC_B-K3").unwrap().is_some());
     let first = p.device_reference("=ALLOC_A-K2").unwrap().unwrap();
     let second = p.device_reference("=ALLOC_B-K2").unwrap().unwrap();
     assert_ne!(first, second);
@@ -942,4 +958,34 @@ fn scoped_registry_placement_allocates_in_the_destination_and_resolves_duplicate
         &json!({ "symbol": "iec.coil", "page": "4", "x": 280, "y": 60, "device": "=ALLOC_B-K2", "section": "=ALLOC_A" }),
     )
     .is_err());
+
+    let page = p.functions_of(first).next().unwrap().page;
+    let drawing = ecad_view::page_dxf(&p, page).unwrap();
+    let report = ecad_reports::csv(&p, "devices-without-parts").unwrap().unwrap();
+    for label in ["=ALLOC_A-K2", "=ALLOC_B-K2"] {
+        assert!(drawing.contains(label), "DXF should contain {label}");
+        assert!(report.lines().any(|line| line.starts_with(&format!("{label},"))), "CSV should contain {label}");
+    }
+
+    let before = p.clone();
+    assert!(p.apply(Command::AssignDevice { device: first, section: Some(b), location: None }).is_err());
+    assert_eq!(p, before, "a conflicting move must leave the project intact");
+
+    let location = p.device(wired).unwrap().location;
+    assert!(p.connections.values().any(|wire| {
+        p.functions[&wire.from.function].device == wired || p.functions[&wire.to.function].device == wired
+    }));
+    let destination = section(&mut p, "MOVE", None);
+    let inverse = p.apply(Command::AssignDevice { device: wired, section: Some(destination), location }).unwrap();
+    let moved_label = p.full_designation(wired);
+    assert!(moved_label.starts_with("=MOVE"));
+    assert_eq!(p.device_reference(&moved_label).unwrap(), Some(wired));
+    assert_eq!(p.connections, before.connections);
+    assert_eq!(p.functions, before.functions);
+    assert_eq!(p.terminals, before.terminals);
+    let dir = saved(&p);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+    p.apply(inverse).unwrap();
+    assert_eq!(p.device(wired).unwrap(), before.device(wired).unwrap());
+    assert_eq!(p.connections, before.connections);
 }

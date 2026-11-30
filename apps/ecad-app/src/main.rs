@@ -666,7 +666,9 @@ impl App {
                         if edit.lost_focus() && self.fields.owner.trim() != designation {
                             events.push(UiEvent::AssignTo { tag: self.fields.owner.clone() });
                         }
-                        ui.small("Type a coil's unambiguous tag, full designation or id to make this one of its contacts.");
+                        ui.small(
+                            "Type a coil's unambiguous tag, full designation or id to make this one of its contacts.",
+                        );
                     }
                     "terminal" => {
                         ui.add_space(8.0);
