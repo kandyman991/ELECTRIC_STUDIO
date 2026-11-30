@@ -7,7 +7,7 @@
 use crate::product::{Provenance, Verification};
 use crate::{LocationId, SectionId};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -84,7 +84,7 @@ impl ParameterValue {
 
 /// A dependency names another requirement's parameter by stable identity, not by its label.
 /// No default or guessed value is substituted when that input is absent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParameterRef {
     pub requirement: RequirementId,
@@ -138,6 +138,20 @@ pub enum RequirementError {
     InvalidValue(String),
     #[error("invalid dependency for parameter {0}")]
     InvalidDependency(String),
+    #[error("requirement id does not match its map key")]
+    IdentityMismatch,
+    #[error("missing requirement or parameter: {0:?}")]
+    MissingParameter(ParameterRef),
+    #[error("dependency cycle at {0:?}")]
+    DependencyCycle(ParameterRef),
+    #[error("dependency chain exceeds 256 parameters")]
+    DependencyDepth,
+    #[error("parameter has both a literal and a dependency: {0:?}")]
+    ConflictingSource(ParameterRef),
+    #[error("unknown requirement structure or device reference")]
+    UnknownReference,
+    #[error("cannot fingerprint parameter inputs: {0}")]
+    Fingerprint(String),
 }
 
 fn valid_key(key: &str) -> bool {
@@ -170,6 +184,195 @@ impl Requirement {
             }
         }
         Ok(())
+    }
+}
+
+/// A collection of independent requirements and explicit device links. It can be
+/// validated before admission into a project. No product or drawing is mutated.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requirements {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub items: BTreeMap<RequirementId, Requirement>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_links: BTreeMap<crate::DeviceId, RequirementId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedParameter {
+    pub value: Option<ParameterValue>,
+    /// Fingerprint of the complete dependency path, including the input values and
+    /// provenance. A verification of an old input cannot verify a new input.
+    pub fingerprint: String,
+}
+
+impl Requirements {
+    fn parameter(&self, reference: &ParameterRef) -> Result<&Parameter, RequirementError> {
+        self.items
+            .get(&reference.requirement)
+            .and_then(|req| req.parameters.get(&reference.parameter))
+            .ok_or_else(|| RequirementError::MissingParameter(reference.clone()))
+    }
+
+    /// Resolve a direct reference or a chain of references, without recursion or
+    /// substituting a default for missing engineering data. A dependency is the
+    /// source of a value, not a second value competing with a stored literal.
+    pub fn resolve(&self, reference: &ParameterRef) -> Result<ResolvedParameter, RequirementError> {
+        let mut current = reference.clone();
+        let mut seen = BTreeSet::new();
+        let mut inputs = Vec::new();
+        let value = loop {
+            if !seen.insert(current.clone()) {
+                return Err(RequirementError::DependencyCycle(current));
+            }
+            if seen.len() > 256 {
+                return Err(RequirementError::DependencyDepth);
+            }
+            let p = self.parameter(&current)?;
+            if p.value.as_ref().is_some_and(|v| !v.valid()) {
+                return Err(RequirementError::InvalidValue(current.parameter));
+            }
+            inputs.push((
+                current.clone(),
+                &p.value,
+                &p.derived_from,
+                &p.provenance,
+                &p.etim_feature,
+            ));
+            match &p.derived_from {
+                Some(next) => {
+                    if p.value.is_some() {
+                        return Err(RequirementError::ConflictingSource(current));
+                    }
+                    current = next.clone();
+                }
+                None => break p.value.clone(),
+            }
+        };
+        let fingerprint = crate::content_hash::sha256_json(&inputs)
+            .map_err(|e| RequirementError::Fingerprint(e.to_string()))?;
+        Ok(ResolvedParameter { value, fingerprint })
+    }
+
+    /// A hash match is only evidence that the checked inputs have not changed.
+    /// The caller must enforce trusted person-only issuance of verification records.
+    pub fn verification_matches(&self, reference: &ParameterRef) -> Result<bool, RequirementError> {
+        let resolved = self.resolve(reference)?;
+        Ok(resolved.value.is_some()
+            && self.parameter(reference)?.verification.as_ref().is_some_and(|v| v.value == resolved.fingerprint))
+    }
+
+    /// Structural and dependency integrity, including all references, not only
+    /// those a selected product happens to use. An unresolved literal is allowed
+    /// in a draft; it is not a compatible or verified value.
+    pub fn validate(&self, project: &crate::Project) -> Result<(), RequirementError> {
+        for (id, req) in &self.items {
+            if *id != req.id {
+                return Err(RequirementError::IdentityMismatch);
+            }
+            req.validate_shape()?;
+            if !project.structure.sections.contains_key(&req.section)
+                || req.location.is_some_and(|id| !project.structure.locations.contains_key(&id))
+            {
+                return Err(RequirementError::UnknownReference);
+            }
+            for key in req.parameters.keys() {
+                self.resolve(&ParameterRef { requirement: *id, parameter: key.clone() })?;
+            }
+        }
+        for (device, requirement) in &self.device_links {
+            if !project.devices.contains_key(device) || !self.items.contains_key(requirement) {
+                return Err(RequirementError::UnknownReference);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A constraint explicitly names catalogue keys; names are never inferred from
+/// free text. Exact and minimum constraints use one key; a range uses two.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ProductConstraint {
+    Exact { spec: String },
+    AtLeast { spec: String },
+    Covers { minimum: String, maximum: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstraintFinding {
+    UnresolvedInput,
+    MissingSpec(String),
+    AmbiguousSpec(String),
+    InvalidSpec(String),
+    Incompatible,
+}
+
+fn catalogue_value<'a>(part: &'a crate::Part, key: &str) -> Result<&'a crate::product::SpecValue, ConstraintFinding> {
+    let mut matches = part.specs.iter().filter(|s| s.name == key);
+    let first = matches.next().ok_or_else(|| ConstraintFinding::MissingSpec(key.into()))?;
+    if matches.next().is_some() {
+        return Err(ConstraintFinding::AmbiguousSpec(key.into()));
+    }
+    if first.unknown {
+        return Err(ConstraintFinding::InvalidSpec(key.into()));
+    }
+    first.value.as_ref().ok_or_else(|| ConstraintFinding::InvalidSpec(key.into()))
+}
+
+fn comparable(
+    want: &ParameterValue,
+    part: &crate::Part,
+    key: &str,
+) -> Result<std::cmp::Ordering, ConstraintFinding> {
+    use crate::product::SpecValue;
+    let invalid = || ConstraintFinding::InvalidSpec(key.into());
+    match (want, catalogue_value(part, key)?) {
+        (ParameterValue::Quantity { value, unit }, SpecValue::Quantity { value: have, unit: source }) => {
+            let have = ParameterValue::Quantity { value: *have, unit: source.clone() };
+            let converted = have.quantity_in(unit).ok_or_else(invalid)?;
+            converted.partial_cmp(value).ok_or_else(invalid)
+        }
+        (ParameterValue::Count { value }, SpecValue::Quantity { value: have, unit }) => {
+            if unit != "1" || !have.is_finite() || *have < 0.0 || have.fract() != 0.0 {
+                return Err(invalid());
+            }
+            have.partial_cmp(&f64::from(*value)).ok_or_else(invalid)
+        }
+        (ParameterValue::Text { text }, SpecValue::Text { text: have }) => Ok(have.cmp(text)),
+        (ParameterValue::Boolean { value }, SpecValue::Text { text }) => {
+            let have = match text.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(invalid()),
+            };
+            Ok(have.cmp(value))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+impl ProductConstraint {
+    /// Evaluate a selected catalogue product against a resolved engineering value.
+    /// This does not approve the product, its provenance or terminal mapping.
+    pub fn check(&self, input: &ResolvedParameter, part: &crate::Part) -> Result<(), ConstraintFinding> {
+        use std::cmp::Ordering;
+        let want = input.value.as_ref().ok_or(ConstraintFinding::UnresolvedInput)?;
+        if !want.valid() {
+            return Err(ConstraintFinding::UnresolvedInput);
+        }
+        let numeric = matches!(want, ParameterValue::Quantity { .. } | ParameterValue::Count { .. });
+        let compatible = match self {
+            Self::Exact { spec } => comparable(want, part, spec)? == Ordering::Equal,
+            Self::AtLeast { spec } => numeric && comparable(want, part, spec)? != Ordering::Less,
+            Self::Covers { minimum, maximum } => {
+                numeric
+                    && minimum != maximum
+                    && comparable(want, part, minimum)? != Ordering::Greater
+                    && comparable(want, part, maximum)? != Ordering::Less
+            }
+        };
+        if compatible { Ok(()) } else { Err(ConstraintFinding::Incompatible) }
     }
 }
 
@@ -234,4 +437,99 @@ mod tests {
         power.derived_from = Some(ParameterRef { requirement: req.id, parameter: "power".into() });
         assert_eq!(req.validate_shape(), Err(RequirementError::InvalidDependency("power".into())));
     }
+
+    fn parameter(value: Option<ParameterValue>, derived_from: Option<ParameterRef>) -> Parameter {
+        Parameter { value, derived_from, etim_feature: None, provenance: None, verification: None }
+    }
+
+    fn current(value: f64, unit: &str) -> ParameterValue {
+        ParameterValue::Quantity { value, unit: unit.into() }
+    }
+
+    fn dependency_fixture() -> (Requirements, ParameterRef, ParameterRef) {
+        let mut r4 = motor();
+        let motor_ref = ParameterRef { requirement: r4.id, parameter: "rated_current".into() };
+        r4.parameters.insert(motor_ref.parameter.clone(), parameter(Some(current(1.5, "A")), None));
+        let r5_id = RequirementId::from_u128(5);
+        let protector_ref = ParameterRef { requirement: r5_id, parameter: "motor_current".into() };
+        let r5 = Requirement {
+            id: r5_id,
+            kind: RequirementKind::ProtectionDevice,
+            section: r4.section,
+            location: None,
+            description: "Motor protector".into(),
+            quantity: 1,
+            etim_class: None,
+            parameters: BTreeMap::from([(protector_ref.parameter.clone(), parameter(None, Some(motor_ref.clone())))]),
+        };
+        let requirements =
+            Requirements { items: BTreeMap::from([(r4.id, r4), (r5.id, r5)]), device_links: BTreeMap::new() };
+        (requirements, motor_ref, protector_ref)
+    }
+
+    fn protector(low: f64, high: f64) -> crate::Part {
+        let mut part = crate::Part::new("synthetic protector");
+        for (name, value) in [("trip_min", low), ("trip_max", high)] {
+            part.specs.push(crate::product::Spec {
+                name: name.into(),
+                unknown: false,
+                raw: format!("{value} A"),
+                value: Some(crate::product::SpecValue::Quantity { value, unit: "A".into() }),
+            });
+        }
+        part
+    }
+
+    #[test]
+    fn changing_motor_current_invalidates_protector_match_and_verification() {
+        let (mut requirements, motor_ref, protector_ref) = dependency_fixture();
+        let range = ProductConstraint::Covers { minimum: "trip_min".into(), maximum: "trip_max".into() };
+        let old = protector(1.0, 1.6);
+        let resolved = requirements.resolve(&protector_ref).unwrap();
+        assert_eq!(range.check(&resolved, &old), Ok(()));
+        requirements.items.get_mut(&protector_ref.requirement).unwrap()
+            .parameters.get_mut(&protector_ref.parameter).unwrap().verification = Some(Verification {
+            by: "test person".into(),
+            on: "test".into(),
+            note: String::new(),
+            value: resolved.fingerprint.clone(),
+        });
+        assert!(requirements.verification_matches(&protector_ref).unwrap());
+        requirements.items.get_mut(&motor_ref.requirement).unwrap()
+            .parameters.get_mut(&motor_ref.parameter).unwrap().value = Some(current(2600.0, "mA"));
+        let changed = requirements.resolve(&protector_ref).unwrap();
+        assert_ne!(changed.fingerprint, resolved.fingerprint);
+        assert!(!requirements.verification_matches(&protector_ref).unwrap());
+        assert_eq!(range.check(&changed, &old), Err(ConstraintFinding::Incompatible));
+        assert_eq!(range.check(&changed, &protector(2.5, 4.0)), Ok(()));
+    }
+
+    #[test]
+    fn missing_cycles_and_conflicting_literals_are_not_resolved() {
+        let (mut requirements, motor_ref, protector_ref) = dependency_fixture();
+        requirements.items.get_mut(&motor_ref.requirement).unwrap()
+            .parameters.insert(motor_ref.parameter.clone(), parameter(None, Some(protector_ref.clone())));
+        assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::DependencyCycle(_))));
+        requirements.items.get_mut(&motor_ref.requirement).unwrap()
+            .parameters.insert(motor_ref.parameter.clone(), parameter(Some(current(1.5, "A")), Some(protector_ref.clone())));
+        assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::ConflictingSource(_))));
+        requirements.items.remove(&motor_ref.requirement);
+        assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::MissingParameter(_))));
+    }
+
+    #[test]
+    fn catalogue_ambiguity_missing_data_and_wrong_dimensions_are_not_compatible() {
+        let (requirements, _, protector_ref) = dependency_fixture();
+        let input = requirements.resolve(&protector_ref).unwrap();
+        let range = ProductConstraint::Covers { minimum: "trip_min".into(), maximum: "trip_max".into() };
+        let mut part = protector(1.0, 2.0);
+        part.specs.push(part.specs[0].clone());
+        assert_eq!(range.check(&input, &part), Err(ConstraintFinding::AmbiguousSpec("trip_min".into())));
+        part.specs.pop();
+        part.specs[0].value = Some(crate::product::SpecValue::Quantity { value: 1.0, unit: "V".into() });
+        assert_eq!(range.check(&input, &part), Err(ConstraintFinding::InvalidSpec("trip_min".into())));
+        part.specs.remove(0);
+        assert_eq!(range.check(&input, &part), Err(ConstraintFinding::MissingSpec("trip_min".into())));
+    }
+
 }
