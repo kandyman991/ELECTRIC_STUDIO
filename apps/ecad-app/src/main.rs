@@ -220,7 +220,7 @@ struct Fields {
     description: String,
     number: String,
     /// "Belongs to" device tag for a contact.
-    owner: String,
+    owner: ContactOwnerField,
     /// A wire's cross-section, colour, cable and core.
     cross_section: String,
     colour: String,
@@ -230,6 +230,28 @@ struct Fields {
     address: String,
     plc_symbol: String,
     comment: String,
+}
+
+#[derive(Default)]
+struct ContactOwnerField {
+    designation: String,
+    text: String,
+}
+
+impl ContactOwnerField {
+    fn sync(&mut self, designation: &str) {
+        if self.designation != designation {
+            designation.clone_into(&mut self.designation);
+            self.text.clone_from(&self.designation);
+        }
+    }
+
+    fn finish_edit(&mut self, lost_focus: bool) -> Option<String> {
+        if !lost_focus || self.text.trim() == self.designation {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.text, self.designation.clone()))
+    }
 }
 
 /// Ask for a project folder with the system's folder picker.
@@ -556,9 +578,6 @@ impl App {
                         events.push(assign("location", &chosen));
                     }
                 }
-                if self.fields.owner.is_empty() {
-                    self.fields.owner = designation.clone();
-                }
                 ui.label("Device tag");
                 if ui.text_edit_singleline(&mut self.fields.tag).lost_focus() && self.fields.tag.trim() != tag {
                     events.push(UiEvent::Rename { tag: self.fields.tag.clone() });
@@ -662,9 +681,10 @@ impl App {
                             }
                         }
                         ui.label("Belongs to device");
-                        let edit = ui.text_edit_singleline(&mut self.fields.owner);
-                        if edit.lost_focus() && self.fields.owner.trim() != designation {
-                            events.push(UiEvent::AssignTo { tag: self.fields.owner.clone() });
+                        self.fields.owner.sync(designation);
+                        let edit = ui.text_edit_singleline(&mut self.fields.owner.text);
+                        if let Some(tag) = self.fields.owner.finish_edit(edit.lost_focus()) {
+                            events.push(UiEvent::AssignTo { tag });
                         }
                         ui.small(
                             "Type a coil's unambiguous tag, full designation or id to make this one of its contacts.",
@@ -2809,5 +2829,29 @@ fn parent_of(designation: &str) -> String {
     match designation.rfind('.') {
         Some(i) => designation[..i].to_owned(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContactOwnerField;
+
+    #[test]
+    fn contact_owner_refreshes_after_a_move_and_submits_only_an_edit() {
+        let mut field = ContactOwnerField::default();
+        field.sync("=A-K1");
+        assert_eq!(field.text, "=A-K1");
+        assert_eq!(field.finish_edit(true), None);
+
+        field.text = "=OLD-K2".into();
+        field.sync("=B-K1");
+        assert_eq!(field.text, "=B-K1");
+        assert_eq!(field.finish_edit(true), None);
+
+        field.text = "=B-K2".into();
+        field.sync("=B-K1");
+        assert_eq!(field.finish_edit(false), None);
+        assert_eq!(field.finish_edit(true).as_deref(), Some("=B-K2"));
+        assert_eq!(field.finish_edit(true), None);
     }
 }

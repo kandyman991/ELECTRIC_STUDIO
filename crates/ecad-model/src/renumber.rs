@@ -182,27 +182,34 @@ impl Project {
             let section = if self.tag_scope.is_project() { None } else { d.section };
             series.entry((section, prefix.to_owned())).or_default().push((first, n, d.id));
         }
+        // Fixed names and the proposed names already assigned constrain the next candidate.
+        // Old names of devices in the plan are vacated before applying the final names.
+        let mut proposed = self.clone();
+        for (_, _, id) in series.values().flatten() {
+            proposed.devices.remove(id);
+        }
         let mut renames = Vec::new();
         for ((section, prefix), mut members) in series {
             // Drawn in drawing order, then undrawn by their number.
             members.sort_by_key(|(place, n, id)| (place.is_none(), *place, *n, *id));
-            let ours: BTreeSet<DeviceId> = members.iter().map(|m| m.2).collect();
             let mut n = 0u64;
             for (_, _, id) in members {
+                let Some(device) = self.devices.get(&id) else { continue };
                 let tag = loop {
                     n += 1;
                     let t = format!("{prefix}{n}");
-                    let other = self.devices.values().any(|d| {
-                        d.tag == t && (self.tag_scope.is_project() || d.section == section) && !ours.contains(&d.id)
-                    });
-                    if !other && self.check_tag_available(section, &t).is_ok() {
+                    if proposed.tag_name_conflict(&t, device.section, device.location, None).is_none()
+                        && proposed.check_tag_available(section, &t).is_ok()
+                    {
                         break t;
                     }
                 };
-                let old = self.devices.get(&id).map(|d| d.tag.clone()).unwrap_or_default();
-                if tag != old {
-                    renames.push((id, old, tag));
+                if tag != device.tag {
+                    renames.push((id, device.tag.clone(), tag.clone()));
                 }
+                let mut device = device.clone();
+                device.tag = tag;
+                proposed.devices.insert(id, device);
             }
         }
         // Through temporary names, so no two devices share a tag on the way.
@@ -212,7 +219,13 @@ impl Project {
                 id: *id,
                 tag: temporary(format!("~renumbering~{}", id.0), |tag| {
                     let key = Identifier::Tag { tag: tag.into() };
-                    self.available(&key) && !self.in_use(&key)
+                    let section = self.devices.get(id).and_then(|d| d.section);
+                    let location = self.devices.get(id).and_then(|d| d.location);
+                    self.available(&key)
+                        && !self.in_use(&key)
+                        && self.check_tag_available(section, tag).is_ok()
+                        && self.tag_name_conflict(tag, section, location, Some(*id)).is_none()
+                        && proposed.tag_name_conflict(tag, section, location, Some(*id)).is_none()
                 }),
             })
             .collect();

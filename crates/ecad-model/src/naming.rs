@@ -166,7 +166,7 @@ impl Project {
                 crate::numbering::Kind::Tag,
                 (&before, width, &after),
                 |t| {
-                    self.devices.values().any(|d| d.tag == t && (self.tag_scope.is_project() || d.section == section))
+                    self.tag_name_conflict(t, section, None, None).is_some()
                         || self.nodes.values().any(|n| n.name == t)
                         || !self.available(&crate::Identifier::Tag { tag: t.to_owned() })
                 },
@@ -176,15 +176,13 @@ impl Project {
                     .map(|d| d.tag.clone()),
                 |tag| self.tag_key(section, tag),
             ),
-            None if self.tag_scope.is_project() || self.node_kind_of(symbol).is_some() => {
-                self.next_tag(if prefix.is_empty() { "-" } else { &prefix })
-            }
+            None if self.node_kind_of(symbol).is_some() => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),
             None => {
                 let prefix = if prefix.is_empty() { "-" } else { &prefix };
                 (1..)
                     .map(|n| format!("{prefix}{n}"))
                     .find(|t| {
-                        !self.devices.values().any(|d| d.section == section && d.tag == *t)
+                        self.tag_name_conflict(t, section, None, None).is_none()
                             && !self.nodes.values().any(|n| n.name == *t)
                             && self.check_tag_available(section, t).is_ok()
                     })

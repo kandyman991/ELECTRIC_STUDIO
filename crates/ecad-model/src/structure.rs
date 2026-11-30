@@ -365,13 +365,40 @@ impl Project {
     /// tag and the project's convention (D3, D4). A device in neither is its tag.
     pub fn full_designation(&self, device: DeviceId) -> String {
         let Ok(d) = self.device(device) else { return String::new() };
+        self.designation_for(&d.tag, d.section, d.location)
+    }
+
+    fn designation_for(&self, tag: &str, section: Option<SectionId>, location: Option<LocationId>) -> String {
         let c = &self.structure.convention;
-        let function = d.section.filter(|_| c.section).map(|s| self.section_designation(s)).unwrap_or_default();
-        let location = d.location.filter(|_| c.location).map(|l| self.location_designation(l)).unwrap_or_default();
+        let function = section.filter(|_| c.section).map(|s| self.section_designation(s)).unwrap_or_default();
+        let location = location.filter(|_| c.location).map(|l| self.location_designation(l)).unwrap_or_default();
         match c.order {
-            Order::FunctionFirst => format!("{function}{location}{}", d.tag),
-            Order::LocationFirst => format!("{location}{function}{}", d.tag),
+            Order::FunctionFirst => format!("{function}{location}{tag}"),
+            Order::LocationFirst => format!("{location}{function}{tag}"),
         }
+    }
+
+    /// Check a candidate against the printed and raw names of other devices.
+    pub(crate) fn tag_name_conflict(
+        &self,
+        tag: &str,
+        section: Option<SectionId>,
+        location: Option<LocationId>,
+        except: Option<DeviceId>,
+    ) -> Option<(String, DeviceId)> {
+        let full = self.designation_for(tag, section, location);
+        for other in self.devices.values().filter(|d| Some(d.id) != except) {
+            if other.tag == full || (other.tag == tag && (self.tag_scope.is_project() || other.section == section)) {
+                return Some((other.tag.clone(), other.id));
+            }
+            if tag.ends_with(&other.tag) || full.ends_with(&other.tag) {
+                let printed = self.full_designation(other.id);
+                if printed == tag || printed == full {
+                    return Some((printed, other.id));
+                }
+            }
+        }
+        None
     }
 
     /// The section with this designation (`=CONV.DRV`, or `CONV.DRV`), case-insensitively.
@@ -558,28 +585,9 @@ impl Project {
     /// ends with its tag, so only devices in a section or location whose tag ends one of this
     /// device's names need their designation computed.
     pub fn check_device_names(&self, id: DeviceId) -> Result<()> {
-        if !self.tag_scope.is_project() {
-            return self.check_numbering_scope(self.tag_scope);
-        }
-        if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
-            return Ok(());
-        }
         let Some(d) = self.devices.get(&id) else { return Ok(()) };
-        let full = self.full_designation(id);
-        for o in self.devices.values().filter(|o| o.id != id) {
-            let clash = if o.tag == d.tag || o.tag == full {
-                Some(o.tag.clone())
-            } else if (o.section.is_some() || o.location.is_some())
-                && (d.tag.ends_with(&o.tag) || full.ends_with(&o.tag))
-            {
-                let theirs = self.full_designation(o.id);
-                (theirs == d.tag || theirs == full).then_some(theirs)
-            } else {
-                None
-            };
-            if let Some(name) = clash {
-                return Err(self.designation_conflict(&name, o.id, d.id));
-            }
+        if let Some((name, other)) = self.tag_name_conflict(&d.tag, d.section, d.location, Some(id)) {
+            return Err(self.designation_conflict(&name, other, id));
         }
         Ok(())
     }
@@ -972,6 +980,10 @@ impl Project {
             .filter(|d| after.devices.contains_key(d))
             .filter_map(|d| {
                 let (a, b) = (self.full_designation(*d), after.full_designation(*d));
+                if a != b {
+                    return Some((*d, a, b));
+                }
+                let (a, b) = (self.device_label(*d), after.device_label(*d));
                 (a != b).then_some((*d, a, b))
             })
             .collect()

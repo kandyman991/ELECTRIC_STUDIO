@@ -989,3 +989,97 @@ fn conveyor_section_numbering_preserves_identity_and_distinguishes_outputs() {
     assert_eq!(p.device(wired).unwrap(), before.device(wired).unwrap());
     assert_eq!(p.connections, before.connections);
 }
+
+#[test]
+fn scoped_allocation_and_renumbering_skip_designations_that_would_print_alike() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let mut p = Project::new("hidden sections");
+    let page = ecad_model::Page::new("1", 1);
+    p.add_page(page);
+    let a = section(&mut p, "A", None);
+    let b = section(&mut p, "B", None);
+    let first = device(&mut p, "-K1");
+    let second = device(&mut p, "-K9");
+    p.apply(Command::AssignDevice { device: first, section: Some(a), location: None }).unwrap();
+    p.apply(Command::AssignDevice { device: second, section: Some(b), location: None }).unwrap();
+    let convention = ecad_model::structure::Convention { section: false, ..p.structure.convention.clone() };
+    p.apply(Command::SetConvention(convention)).unwrap();
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+
+    let before = p.clone();
+    let preview = p.preview_renumbering(Scope::Devices).unwrap();
+    let inverse = p.apply_renumbering(&preview).unwrap();
+    let mut tags = [p.device(first).unwrap().tag.as_str(), p.device(second).unwrap().tag.as_str()];
+    tags.sort();
+    assert_eq!(tags, ["-K1", "-K2"]);
+    p.apply(inverse).unwrap();
+    assert_eq!(p, before);
+
+    // With only -K1 in the other section, a new series must skip it and place -K2.
+    p.apply(Command::RemoveDevice(second)).unwrap();
+    for symbol in ecad_model::library::iec() {
+        p.add_symbol(symbol);
+    }
+    let edit = registry::lower(
+        &p,
+        "place_symbol",
+        &json!({ "symbol": "iec.coil", "page": "1", "x": 40, "y": 60, "section": "=B" }),
+    )
+    .unwrap();
+    p.apply(Command::Batch(edit.commands)).unwrap();
+    assert_eq!(edit.result["tag"], "-K2");
+    assert_eq!(p.device(p.device_reference("-K2").unwrap().unwrap()).unwrap().section, Some(b));
+}
+
+#[test]
+fn a_duplicate_tag_reviews_existing_safety_drawing_labels_and_requires_confirmation() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let mut p = conveyor().unwrap();
+    let other = section(&mut p, "OTHER", None);
+    let safety = p.device_reference("-K3").unwrap().unwrap();
+    assert!(p.is_safety_related(safety));
+    let full = p.full_designation(safety);
+    let mut pages = p.functions_of(safety).map(|f| p.page(f.page).unwrap().name.clone()).collect::<Vec<_>>();
+    pages.sort();
+    pages.dedup();
+    assert!(pages.iter().any(|page| page != "4"));
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+    p.apply(Command::Reserve(
+        ["-K1", "-K2"]
+            .into_iter()
+            .map(|tag| {
+                ecad_model::numbering::Record::new(
+                    ecad_model::Identifier::SectionTag { section: Some(other), tag: tag.into() },
+                    "held for spares",
+                )
+            })
+            .collect(),
+    ))
+    .unwrap();
+    let cs = change::prepare(
+        &p,
+        base(),
+        cli(),
+        "",
+        "",
+        vec![op(
+            "place_symbol",
+            json!({
+                "symbol": "iec.coil", "page": "4", "x": 230, "y": 60, "section": "=OTHER"
+            }),
+        )],
+    )
+    .unwrap();
+    let impact = change::preview(&p, &cs, &Quiet).unwrap();
+    assert!(impact.relabelled.iter().any(|i| i.id == safety.0.to_string() && i.before == "-K3" && i.after == full));
+    assert!(pages.iter().all(|page| impact.pages.contains(page)), "{impact:?}");
+    assert!(impact.safety_direct.iter().any(|label| label.contains(&full)), "{impact:?}");
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: false }).is_err());
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: true }).is_ok());
+}
