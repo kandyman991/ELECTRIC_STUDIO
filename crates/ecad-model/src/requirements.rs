@@ -64,8 +64,8 @@ impl ParameterValue {
     /// A dimension mismatch, unknown unit, or non-finite result is not a match.
     pub fn quantity_in(&self, target: &str) -> Option<f64> {
         let Self::Quantity { value, unit } = self else { return None };
-        let (_, source_dimension, source_factor) = crate::product::unit(unit)?;
-        let (_, target_dimension, target_factor) = crate::product::unit(target)?;
+        let (_, source_dimension, source_factor) = crate::product::exact_unit(unit)?;
+        let (_, target_dimension, target_factor) = crate::product::exact_unit(target)?;
         if source_dimension != target_dimension || !value.is_finite() {
             return None;
         }
@@ -476,6 +476,7 @@ mod tests {
         assert_eq!(value.quantity_in("kW"), Some(0.55));
         assert_eq!(value.quantity_in("A"), None);
         assert_eq!(value.quantity_in("unknown"), None);
+        assert_eq!(current(1.0, "MA").quantity_in("A"), None);
         let invalid = ParameterValue::Quantity { value: f64::INFINITY, unit: "W".into() };
         assert_eq!(invalid.quantity_in("kW"), None);
         assert!(req.validate_shape().is_ok());
