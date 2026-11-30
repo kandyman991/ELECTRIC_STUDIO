@@ -210,7 +210,7 @@ pub fn bom(project: &Project) -> Vec<BomRow> {
                 (None, false) => (terminals.len() as u32).max(1),
             };
             let part = project.parts.get(&r.product);
-            let (number, maker) = part.map(|p| (p.number.clone(), p.manufacturer.to_lowercase())).unwrap_or_default();
+            let (number, maker) = part.map(|p| (bom_number(p), p.manufacturer.to_lowercase())).unwrap_or_default();
             let row = rows.entry((number.clone(), maker, r.product)).or_insert_with(|| BomRow {
                 number,
                 manufacturer: part.map(|p| p.manufacturer.clone()).unwrap_or_default(),
@@ -231,6 +231,50 @@ pub fn bom(project: &Project) -> Vec<BomRow> {
             }
         }
     }
+    // Products installed in a location that are no device of their own (M9): an enclosure,
+    // plates, rails, glands. Listed under the location's designation.
+    for (id, location) in &project.structure.locations {
+        for r in &location.products {
+            let part = project.parts.get(&r.product);
+            let (number, maker) = part.map(|p| (bom_number(p), p.manufacturer.to_lowercase())).unwrap_or_default();
+            let row = rows.entry((number.clone(), maker, r.product)).or_insert_with(|| BomRow {
+                number,
+                manufacturer: part.map(|p| p.manufacturer.clone()).unwrap_or_default(),
+                description: part.map(|p| p.description.clone()).unwrap_or_default(),
+                quantity: 0,
+                devices: Vec::new(),
+                code: part.map(|p| p.code.clone()).unwrap_or_default(),
+                pages: Vec::new(),
+            });
+            row.quantity += r.quantity;
+            row.devices.push(project.location_designation(*id));
+        }
+    }
+    // Rails and ducts linked to a product (M9): one piece each, cut to length (the cut list),
+    // under the layout page.
+    for page in project.pages_in_order() {
+        for item in project.panel_items_on(page.id) {
+            let Some(product) = item.product.filter(|_| !matches!(item.kind, ecad_model::PanelItemKind::Device { .. }))
+            else {
+                continue;
+            };
+            let part = project.parts.get(&product);
+            let (number, maker) = part.map(|p| (bom_number(p), p.manufacturer.to_lowercase())).unwrap_or_default();
+            let row = rows.entry((number.clone(), maker, product)).or_insert_with(|| BomRow {
+                number,
+                manufacturer: part.map(|p| p.manufacturer.clone()).unwrap_or_default(),
+                description: part.map(|p| p.description.clone()).unwrap_or_default(),
+                quantity: 0,
+                devices: Vec::new(),
+                code: part.map(|p| p.code.clone()).unwrap_or_default(),
+                pages: Vec::new(),
+            });
+            row.quantity += 1;
+            if !row.pages.contains(&page.name) {
+                row.pages.push(page.name.clone());
+            }
+        }
+    }
     let order: Vec<String> = project.pages_in_order().iter().map(|p| p.name.clone()).collect();
     rows.into_values()
         .map(|mut r| {
@@ -239,6 +283,21 @@ pub fn bom(project: &Project) -> Vec<BomRow> {
             r
         })
         .collect()
+}
+
+/// What the BOM orders a product by: its number, or "to be selected" for a generic or other
+/// placeholder product (D39), never an orderable line.
+pub const TO_BE_SELECTED: &str = "to be selected";
+
+fn bom_number(p: &ecad_model::Part) -> String {
+    if p.is_placeholder() {
+        TO_BE_SELECTED.to_owned()
+    } else if p.number.is_empty() {
+        // A complete custom product: ordered by the company's own code.
+        p.code.clone()
+    } else {
+        p.number.clone()
+    }
 }
 
 /// Devices that need a part but have none: everything except potential points, interruption
@@ -638,7 +697,12 @@ pub fn panel_cut_list(project: &Project) -> Vec<CutRow> {
                 ecad_model::PanelItemKind::Duct { width, depth } => format!("duct {width} x {depth}"),
                 ecad_model::PanelItemKind::Device { .. } => continue,
             };
-            out.push(CutRow { page: page.name.clone(), item: what, part: item.part.clone(), length: item.length });
+            // Linked to a product (M9): ordered by it; otherwise the number as entered.
+            let part = match item.product.and_then(|id| project.parts.get(&id)) {
+                Some(p) => bom_number(p),
+                None => item.part.clone(),
+            };
+            out.push(CutRow { page: page.name.clone(), item: what, part, length: item.length });
         }
     }
     out
@@ -942,6 +1006,7 @@ mod tests {
                 length: 0.0,
                 vertical: false,
                 part: String::new(),
+                product: None,
             };
             p.apply(Command::AddPanelItem(item)).unwrap();
         }

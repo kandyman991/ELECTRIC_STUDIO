@@ -392,6 +392,7 @@ mod tests {
                 length: 0.0,
                 vertical: false,
                 part: String::new(),
+                product: None,
             };
             p.apply(Command::AddPanelItem(item)).unwrap();
         }
@@ -450,6 +451,7 @@ mod tests {
             length: 0.0,
             vertical: false,
             part: String::new(),
+            product: None,
         }))
         .unwrap();
         assert_eq!(by_number(&p, "W3"), None);

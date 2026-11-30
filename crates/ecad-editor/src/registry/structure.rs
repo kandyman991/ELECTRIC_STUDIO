@@ -206,7 +206,7 @@ pub(super) fn find_section(p: &Project, text: &str) -> Result<SectionId, String>
     p.section_by_designation(text).ok_or_else(|| format!("no section `{text}`"))
 }
 
-pub(super) fn find_location(p: &Project, text: &str) -> Result<LocationId, String> {
+pub(crate) fn find_location(p: &Project, text: &str) -> Result<LocationId, String> {
     p.location_by_designation(text).ok_or_else(|| format!("no location `{text}`"))
 }
 

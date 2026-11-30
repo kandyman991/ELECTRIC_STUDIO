@@ -51,7 +51,7 @@ Dependencies point downward only. The core never depends on the UI or on CADCraf
 | Nodes (M10c) | Junctions, potentials and interruptions are nodes (D1) in `nodes.json`, not devices: id, kind, display name, naming scope (D33), description. Their drawings bind to a node by id (`Function.node`); a lookup by name gives kind and scope and refuses ambiguity, so independent networks may share labels; only an explicit `Rebind` joins a drawing to another network. Converting format 1 keeps ambiguous mappings apart and reports them (`ecad_project::ConversionFinding`); a person saves such a conversion knowingly |
 | Wires (M10d) | Every wire is in `wires.json`: id, two ends (a terminal or a node), number, cross-section, colour, cable core. Page files keep only how a wire is drawn (the drawn points and the bend). A wire can exist without a drawing (`Project.undrawn`): it is in the netlist, the wire list ("not drawn") and the checks; `DrawWire` draws it later with the same id. Renumbering, moving drawings and re-routing never change a wire's id or ends |
 | PLC channels (M10b′) | A channel is a terminal of the card: its kind, address as written, symbol and comment are typed `ChannelData` on the channel terminal (`terminals.json`); `Project::property` reads them |
-| Project format | Format 2 is written (M10); format 1 is read and converted on load. `ecad_project::upgrade_note` tells the editor and the CLI to say, on the first save, that older versions can't open the result. Pages are ordered by sparse sort keys (`PAGE_STEP` apart; a reorder re-keys only the pages that move) |
+| Project format | Format 2 is written for projects without M9 data (M10); format 3 for projects with component-library data (D45: upgraded explicitly on the first save of M9 data, the format 2 files kept in `.ecad/backup-before-format-3`, never downgraded, untouched format 2 projects not rewritten); format 1 is read and converted on load. `ecad_project::upgrade_note` and `format_3_note` tell the editor and the CLI to say so first. Pages are ordered by sparse sort keys (`PAGE_STEP` apart; a reorder re-keys only the pages that move) |
 | Terminal strip | A device (`-X2`) whose drawings are its terminals, each with a number unique on the strip (`-X2:3`); ordinary bridged sides are one potential; multi-level terminals retain explicit independent bridge groups, reported separately with symbol point identities; parts count once per physical terminal |
 | PLC card | A device (`-KF1`) whose drawings are its channels: digital or analog input or output (DI, DO, AI, AO), numbered per card from 0 (`-KF1:3`). Each channel has an address (`I0.0`, `Q1.3`, `IW256`; new channels get the next free one), a PLC symbol and a comment. Addresses and symbols are unique in the project. The PLC I/O list reports them with what each channel is wired to |
 | Wire details | Each wire can carry its cross-section (`2,5`) and colour (`BK`, upper case), shown under its number, and the cable core it is |
@@ -222,10 +222,36 @@ This is application-level enforcement inside Electric Studio, not a security bou
 - An agent that controls the desktop itself (clicking the app's buttons) is outside the
   boundary.
 
+## Component library (M9)
+
+One canonical product schema (`ecad_model::Part`, extended additively by `ecad_model::product`),
+with kinds (commercial, generic, custom), completeness, per-field provenance and a separate,
+value-bound verification. Libraries are folders (`ecad_project::library`) with a transactional
+manifest and durable, content-addressed `objects/` (revisions, source snapshots, reports,
+assets), kept apart from AI0's last-commit cache. Imports read files into neutral candidates
+(`ecad_exchange::products`: bounded CSV, admitted and worker-isolated Excel), plan identities and
+three-way conflicts against each source's last import (`ecad_model::catalogue`), and apply only
+the reviewed plan as one transaction with a report. Projects take pinned, self-contained copies
+(revision and assets in the project's own `objects/`), refresh them three ways, and replace a
+device's product keeping the device, with explicit terminal reconciliation
+(`Project::plan_replacement`, registry class `replace`). Release blocks on unresolved
+selections, incompatible selections, unreconciled terminals, missing objects and required
+verifications. After the independent review (F01–F09): one product resolver for every
+reference; compatibility from the data (absent ratings are findings) with selections
+re-evaluated on every check; one consequence test (`Project::product_consequences`) that makes
+any terminal-pattern, classification, first-selection or removal effect a person-reviewed
+replacement on every path (D46); a contained workbook worker (D48, `crates/ecad-isolation`: resource limits, Landlock
+and a seccomp allowlist on Linux; a less privileged AppContainer and a job object on Windows;
+macOS deferred); library commits bound to the library's
+id, generation and manifest digest, with every managed path guarded; exact, reported direct
+imports (D47); the content hash over the canonical object closure; desktop library authoring
+and an explicit layout-item migration to product ids. Details: [LIBRARY.md](LIBRARY.md).
+
 ## Project files
 
 A project is a folder of pretty-printed JSON: `project.json`, `devices.json`,
-`symbols/<id>.json`, `pages/<page-id>.json`. Output is stable (sorted, no timestamps) so it
+`symbols/<id>.json`, `pages/<page-id>.json`, and (M9, format 3) `libraries.json` and the durable
+`objects/<sha256>` its products' pinned revisions and assets need. Output is stable (sorted, no timestamps) so it
 diffs cleanly in git. Loading replays everything through the model's commands, so a broken
 hand edit is rejected with the file named.
 
@@ -247,6 +273,7 @@ machine wiring rules. ANSI/NFPA 79 later.
 | Project files: a folder of JSON files | Implemented in M1a |
 | MCP server (`ecad-mcp`): stdio, hand-written JSON-RPC (no async runtime); tools generated from the engineering registry; queries and proposals only, approval in the app (`--write` removed) | M6b; proposal-only since AI0 (docs/MCP.md) |
 | Engineering interface: one registry, change sets approved in the app, CLI authority classes, committed manifest and retained contents, change records | Implemented in AI0 (above) |
+| Component library: canonical schema, libraries with durable objects, imports with three-way conflicts and reports, pinned project copies, replacement with terminal reconciliation | Implemented in M9 with review corrections F01–F09 and owner decisions D45–D47 (docs/LIBRARY.md); in verification, not accepted |
 | Project saves: all-or-nothing (staged files, a journal as the commit point, recovery on open), one saver at a time (`.ecad-lock`), refused over someone else's save (folder fingerprint) — in the editor and the MCP server alike | Implemented in M6b (`ecad_project::store`) |
 | Licence and business model | *Open*, no licence until the owner decides |
 | IEC first; Windows and Linux first | *Open*, proposed |

@@ -214,8 +214,16 @@ impl Server {
         ops: Vec<ecad_editor::change::OpCall>,
     ) -> Result<Value, String> {
         use ecad_editor::change;
-        let cs =
-            change::prepare(self.editor.project(), self.revision.clone(), self.actor.clone(), title, rationale, ops)?;
+        let ctx = ecad_editor::library::Context::load(&self.dir, self.editor.project(), &self.actor);
+        let cs = change::prepare_with(
+            &ctx,
+            self.editor.project(),
+            self.revision.clone(),
+            self.actor.clone(),
+            title,
+            rationale,
+            ops,
+        )?;
         let impact = change::preview(self.editor.project(), &cs, &ecad_project::state::Quiet)?;
         change::save_proposal(&self.dir, &cs)?;
         Ok(json!({

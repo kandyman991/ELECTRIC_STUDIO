@@ -177,7 +177,9 @@ pub fn call(server: &mut Server, name: &str, args: &Value) -> Result<Value, Stri
                 };
                 return server.prepare(&title, &rationale, vec![OpCall { op: op.to_owned(), args: call_args }]);
             }
-            let mut value = registry::query(server.editor.project(), other, args)?;
+            // Library queries read the project's own listed libraries only (M9).
+            let ctx = ecad_editor::library::Context::load(&server.dir, server.editor.project(), &server.actor);
+            let mut value = registry::query_with(&ctx, server.editor.project(), other, args)?;
             if other == "project_overview" {
                 value["folder"] = json!(server.dir.display().to_string());
                 value["revision"] = json!(server.revision.to_string());

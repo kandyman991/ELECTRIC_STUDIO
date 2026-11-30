@@ -166,6 +166,19 @@ pub fn prepare(
     rationale: &str,
     ops: Vec<OpCall>,
 ) -> Result<ChangeSet, String> {
+    prepare_with(&crate::library::Context::default(), project, base, actor, title, rationale, ops)
+}
+
+/// [`prepare`], with the project's libraries for operations that take or refresh products.
+pub fn prepare_with(
+    ctx: &crate::library::Context,
+    project: &Project,
+    base: Revision,
+    actor: Actor,
+    title: &str,
+    rationale: &str,
+    ops: Vec<OpCall>,
+) -> Result<ChangeSet, String> {
     if ops.is_empty() {
         return Err("a change set needs at least one operation".into());
     }
@@ -187,7 +200,14 @@ pub fn prepare(
         {
             return Err(format!("{}: an assistant can't remove or weaken a safety classification (D19)", call.op));
         }
-        let lowered = registry::lower(&scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
+        // Verifying and completing are a person's acts (11.4).
+        if actor.is_assistant() && def.class == Class::Verify {
+            return Err(format!("{}: an assistant can't verify data or mark a product complete", call.op));
+        }
+        let mut ctx = ctx.clone();
+        ctx.actor = actor.label();
+        let lowered =
+            registry::lower_with(&ctx, &scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
         if actor.is_assistant() {
             // Every step, nested ones included, so a weakening undone later is refused too.
             scratch = replay_guarded(&scratch, &lowered.commands).map_err(|why| {
@@ -201,6 +221,11 @@ pub fn prepare(
     }
     if actor.is_assistant() && weakens_safety(&commands) {
         return Err("an assistant can't remove or weaken a safety classification (D19)".into());
+    }
+    // A change with product consequences is a replacement, whatever its operations (F03): only
+    // a person's reviewed approval applies it.
+    if !project.product_consequences(&scratch).is_empty() {
+        scope.classes.insert(Class::Replace);
     }
     let title = if title.trim().is_empty() {
         ops.iter().filter_map(|c| registry::find(&c.op)).map(|d| d.title).collect::<Vec<_>>().join(", ")
@@ -246,6 +271,11 @@ pub fn replay_guarded(project: &Project, commands: &[Command]) -> Result<Project
                 | Command::RemoveSection(_)
                 | Command::DiscardSection(_)
                 | Command::RestoreSection(_)
+                // M9: a product's safety class makes its users safety-related.
+                | Command::UpdatePart(_)
+                | Command::RemovePart(_)
+                | Command::SetDeviceParts { .. }
+                | Command::ReplaceDevice { .. }
         );
         if matches!(step, Command::SetSafetyRelated { related: false, .. }) {
             return Err("unmarking a device is a person's act".into());
@@ -345,6 +375,16 @@ pub struct Impact {
     /// Devices whose printed full designation changes (a relabelling, D3): before and after.
     #[serde(default)]
     pub relabelled: Vec<Item>,
+    /// Products added, changed or removed (M9): their revision, data, verification or terminal
+    /// pattern; every device using one counts as changed, so a product-only change is never
+    /// missed because the device records are the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<Item>,
+    /// What the change does to product selections that only a person may settle (M9, F03,
+    /// [`Project::product_consequences`]): it makes the change a replacement, outside any
+    /// automation scope, previewed in the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consequences: Vec<String>,
     pub checks: CheckDelta,
     /// Safety-related items the change touches.
     pub safety_direct: Vec<String>,
@@ -434,6 +474,49 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             before: label(before, a),
             after: label(after, b),
         });
+    }
+    // Products (M9): a changed product changes every device using it, before or after.
+    let pids: BTreeSet<_> = before.parts.keys().chain(after.parts.keys()).copied().collect();
+    for id in pids {
+        let (a, b) = (before.parts.get(&id), after.parts.get(&id));
+        if a == b {
+            continue;
+        }
+        let what = |x: Option<&ecad_model::Part>, y: Option<&ecad_model::Part>| -> String {
+            match (x, y) {
+                (None, _) => "added".into(),
+                (_, None) => "removed".into(),
+                (Some(x), Some(y)) => {
+                    let mut parts = Vec::new();
+                    if x.pin.as_ref().map(|p| &p.revision) != y.pin.as_ref().map(|p| &p.revision) {
+                        parts.push("library revision");
+                    }
+                    if x.fields() != y.fields() {
+                        parts.push("data");
+                    }
+                    if x.terminal_pattern() != y.terminal_pattern() {
+                        parts.push("terminal pattern");
+                    }
+                    if x.verified != y.verified || x.completed != y.completed {
+                        parts.push("verification");
+                    }
+                    if x.is_safety_component() != y.is_safety_component() {
+                        parts.push("safety class");
+                    }
+                    if parts.is_empty() { "changed".into() } else { format!("changed: {}", parts.join(", ")) }
+                }
+            }
+        };
+        i.products.push(Item {
+            id: id.0.to_string(),
+            change: what(a, b),
+            before: a.map(ecad_model::Part::label).unwrap_or_default(),
+            after: b.map(ecad_model::Part::label).unwrap_or_default(),
+        });
+        for p in [before, after] {
+            changed_devices
+                .extend(p.devices.values().filter(|d| d.parts.iter().any(|r| r.product == id)).map(|d| d.id));
+        }
     }
     let number = |p: &Project, w: ecad_model::ConnectionId| -> Option<String> {
         p.connections.get(&w).map(|c| c.wire_number.clone().unwrap_or_default())
@@ -546,6 +629,8 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("bridges", before.bridges != after.bridges),
         ("numbering (reserved, retired, policies)", before.numbering != after.numbering),
         ("products", before.parts != after.parts),
+        ("immutable objects (library revisions, assets)", before.objects.keys().ne(after.objects.keys())),
+        ("components libraries used", before.libraries != after.libraries),
         ("symbol definitions", before.symbols != after.symbols),
         ("sheet definition", before.sheet != after.sheet),
         ("project title and metadata", before.name != after.name || before.info != after.info),
@@ -688,6 +773,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     i.safety_direct.dedup();
     i.safety_indirect.sort();
     i.safety_indirect.dedup();
+    i.consequences = before.product_consequences(after);
     i.result = after.content_hash().map_err(|e| e.to_string())?;
     i.digest = format!("sha256:{}", state::sha256(&serde_json::to_vec(&i).unwrap_or_default()));
     progress.step(4, 4, "done");
@@ -839,6 +925,9 @@ pub enum RecordKind {
     Refusal,
     /// An approval issued for the CLI.
     Approval,
+    /// A list imported into the project's catalogue (M9, F06): applied, unchanged, cancelled
+    /// or refused, with the plan's hash, decisions and each row's outcome.
+    Import,
 }
 
 /// An engineering change record (D17), append-only, `changes/<id>.json`.
@@ -1180,6 +1269,10 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
         return Err(refuse("the proposal is outside the approved scope"));
     }
     let mut project = ecad_project::load(dir).map_err(project_err)?;
+    // The reviewed content includes its product objects (F08): missing or damaged ones refuse.
+    if let Some(why) = missing_objects(&project) {
+        return Err(refuse(&why));
+    }
     let impact = match preview(&project, &cs, &Quiet) {
         Ok(i) => i,
         Err(e) => return Err(refuse(&e)),
@@ -1213,6 +1306,18 @@ pub fn apply_approved(dir: &Path, id: &str, expect: &Revision, actor: Actor) -> 
     Ok(record)
 }
 
+/// Why the project's product objects (pinned revisions, assets) don't support an exact
+/// apply: missing or damaged (F08).
+fn missing_objects(p: &Project) -> Option<String> {
+    let missing = p.missing_objects();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "product objects are missing or damaged ({}): restore them first",
+            missing.iter().map(|(prod, what)| format!("{prod}: {what}")).collect::<Vec<_>>().join("; ")
+        )
+    })
+}
+
 /// What a trusted automation run did, or would do.
 #[derive(Debug)]
 pub struct Automated {
@@ -1237,7 +1342,8 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
         ));
     }
     let mut project = ecad_project::load(dir).map_err(project_err)?;
-    let lowered = registry::lower(&project, op, args)?;
+    let ctx = crate::library::Context::load(dir, &project, &actor);
+    let lowered = registry::lower_with(&ctx, &project, op, args)?;
     let mut after = project.clone();
     after.apply(Command::Batch(lowered.commands.clone())).map_err(|e| e.to_string())?;
     let impact = compare(&project, &after, &Quiet)?;
@@ -1251,6 +1357,9 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
             def.class
         )));
     };
+    if let Some(why) = missing_objects(&project) {
+        return Err(refuse(&why));
+    }
     if !project.automation.allowed.contains(&class) {
         return Err(refuse(&format!(
             "the project's automation scope doesn't allow {} operations (a person sets it in the app)",
@@ -1264,6 +1373,12 @@ pub fn automate(dir: &Path, op: &str, args: &Value, apply: bool, actor: Actor) -
         return Err(refuse(
             "a change that relabels installed devices is outside any automation scope: use a reviewed change set",
         ));
+    }
+    if !impact.consequences.is_empty() {
+        return Err(refuse(&format!(
+            "the change affects product selections a person must review ({}): use a reviewed change set",
+            impact.consequences.join("; ")
+        )));
     }
     project.apply(Command::Batch(lowered.commands)).map_err(|e| e.to_string())?;
     let mut record = ChangeRecord::new(actor, RecordKind::Automation, def.title, "applied");

@@ -61,7 +61,19 @@ jobs:
           cargo run -p ecad-cli --locked -- new-sample out/sample-project
           cargo run -p ecad-cli --locked -- check out/sample-project
           cargo run -p ecad-cli --locked -- new-sample out/conveyor conveyor
-          cargo run -p ecad-cli --locked -- check out/conveyor --strict
+          # --strict fails on any warning. The conveyor's two legacy safety products are
+          # unverified on purpose (M9 F07: no provenance is never verification; only a person
+          # verifies), so exactly those two warnings are expected and nothing else.
+          set +e
+          out=$(cargo run -q -p ecad-cli --locked -- check out/conveyor --strict)
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" -ne 0
+          test "$(echo "$out" | tail -n 1)" = "0 errors, 2 warnings"
+          test "$(echo "$out" | grep -c 'has unverified')" = 2
+          echo "$out" | grep -q -- '-S0: Example EX-ES-2NC has unverified'
+          echo "$out" | grep -q -- '-K3: Example EX-SR-2CH has unverified'
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
@@ -89,6 +101,8 @@ jobs:
         run: target/release/ecad-bench instructions bench/instructions-conveyor.json
       - name: Allocation counts
         run: target/release/ecad-bench allocations bench-allocations.json
+      - name: Large catalogue smoke (M9)
+        run: target/release/ecad-bench catalogue --size smoke > bench-catalogue.json
       - name: Prepared open smoke
         run: |
           target/release/ecad-bench prepare-open conveyor "$RUNNER_TEMP/bench-open"
@@ -101,6 +115,7 @@ jobs:
           path: |
             bench-smoke.json
             bench-allocations.json
+            bench-catalogue.json
             bench-open.json
 
   mcp-client:

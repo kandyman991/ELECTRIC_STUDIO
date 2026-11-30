@@ -496,7 +496,14 @@ fn release_validation_is_one_policy_for_every_path() {
     let mut p = ecad_model::conveyor::conveyor().unwrap();
     let r = ecad_rules::release::validate(&p);
     let errors = ecad_rules::check(&p).iter().filter(|c| c.severity == ecad_rules::Severity::Error).count();
-    assert_eq!(r.blocking.len(), errors);
+    // Every check error blocks; so does product data of safety devices no person verified,
+    // whatever its provenance (M9, F07: the conveyor's legacy safety products, on purpose).
+    let (unverified, others): (Vec<_>, Vec<_>) = r.blocking.iter().partition(|b| b.rule == "unverified-data");
+    assert_eq!(others.len(), errors, "{r:?}");
+    let products: std::collections::BTreeSet<&str> =
+        unverified.iter().filter_map(|b| b.message.split(':').next()).collect();
+    assert_eq!(products, ["Example EX-ES-2NC", "Example EX-SR-2CH"].into(), "{unverified:?}");
+    assert!(!r.releasable(), "unverified safety data blocks release");
     // A device whose product isn't in the catalogue blocks a release.
     let k1 = p.device_by_tag("-K1").unwrap().id;
     let mut parts = p.device(k1).unwrap().parts.clone();

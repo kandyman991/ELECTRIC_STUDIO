@@ -23,6 +23,11 @@ usage:
       Time loads of an existing fixture; does not evict caches itself.
   ecad-bench allocations <out.json>
       Record setup-subtracted heap allocation counts under Valgrind DHAT.
+  ecad-bench catalogue [--size smoke|full]
+      The large-catalogue workload (M9): import a synthetic price list (2,000 rows smoke,
+      50,000 full) into a new library, reopen, plan it again, search, take one product into
+      the conveyor and save; deterministic counts checked (exit 1 if one is off), with each
+      phase's wall time and peak memory.
   ecad-bench compare <results.json> <baseline.json>
       Fail if any deterministic count differs from the baseline; report times and peak memory
       against it when both runs come from the same machine.
@@ -92,6 +97,25 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some("allocations") => allocations(args),
+        Some("catalogue") => {
+            let size = size(args)?;
+            let r = ecad_bench::catalogue(size)?;
+            let c = &r["counts"];
+            let rows = c["rows"].as_u64().unwrap_or(0);
+            // Deterministic counts: every row a product, every product unchanged on the second
+            // plan, nothing in conflict, every object intact.
+            let ok = c["candidates"].as_u64() == Some(rows)
+                && c["added"].as_u64() == Some(rows)
+                && c["products"].as_u64() == Some(rows)
+                && c["unchanged"].as_u64() == Some(rows)
+                && c["conflicts"].as_u64() == Some(0)
+                && c["manufacturers"].as_u64() == Some(20)
+                && c["intact"].as_bool() == Some(true)
+                && c["problems"].as_u64() == Some(0);
+            let doc = json!({ "machine": machine(), "results": [r] });
+            println!("{}", serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?);
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
         Some("suite") => suite(args),
         Some("compare") => {
             let (Some(results), Some(baseline)) = (args.get(1), args.get(2)) else {

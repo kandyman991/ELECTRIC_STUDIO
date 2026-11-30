@@ -28,4 +28,5 @@ jobs:
             target/release/electric-studio.exe
             target/release/ecad.exe
             target/release/ecad-mcp.exe
+            target/release/ecad-table-worker.exe
           if-no-files-found: error

@@ -76,6 +76,10 @@ Queries:
 | `list_symbols` | Symbols that can be placed, with their points |
 | `numbering` | Numbering policies, capacities, reserved and retired identifiers |
 | `list_structure` | Sections (=) and locations (+) as trees, with designations, safety marking, devices and boxes; the designation convention; devices in neither (M8) |
+| `list_products`, `product_details` | The project's products: kind, complete or placeholder, pinned library revision, every field with provenance and verification (M9) |
+| `unresolved_selections` | Devices to be selected, unreconciled terminals, missing objects, unverified data: what blocks release (M9) |
+| `library_search`, `library_product` | The project's own components libraries, in order of preference; never a folder the client names (M9) |
+| `preview_refresh`, `preview_replacement` | A three-way library-to-project refresh; a replacement's terminal mapping, unmatched terminals, compatibility findings and alternatives (M9) |
 
 `list_devices` and `device_details` give each device's full designation
 (`=CONV.DRV+CAB.P-K1`), section, location and safety classification (marked, or through its
@@ -94,6 +98,12 @@ takes an optional `title` and `rationale`. The operations are:
 - `reserve`, `unreserve`, `retire` and `reclaim`;
 - `mark_safety_related`. An assistant can mark a device safety-related, but only a person can
   unmark one;
+- products and libraries (M9): `take_product`, `refresh_product`, `create_product`,
+  `edit_product`, `replace_product`, `reconcile_terminal`, `add_device_product`,
+  `add_location_product`. Replacements and reconciliations are applied only after a person
+  reviewed the terminal mapping. `verify_product` and `complete_product` are listed but a
+  proposal of them by an assistant is refused: verification is a person's act. An assistant
+  can't weaken a safety classification through a product's safety class or a replacement;
 - machine structure (M8): `add_section`, `edit_section`, `rename_section`, `move_section`,
   `remove_section`, `mark_section_safety`, `add_location`, `edit_location`,
   `rename_location`, `move_location`, `remove_location`, `assign_device`,
@@ -119,7 +129,8 @@ A preview lists:
 - the check result before and after;
 - the direct and indirect safety impact.
 
-Imports (`import_tia`, `import_dxf`, `remove_underlay`) are not offered to assistants.
+Imports (`import_tia`, `import_dxf`, `remove_underlay`), library imports and `use_library` are
+not offered to assistants.
 
 Names, not ids: a page is its name (or `#2`), a device its tag, a point `TAG:POINT`.
 Arguments are checked against each tool's schema. Every tool is marked non-destructive,

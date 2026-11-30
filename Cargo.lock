@@ -1249,6 +1249,7 @@ name = "ecad-acceptance"
 version = "0.0.1"
 dependencies = [
  "ecad-editor",
+ "ecad-exchange",
  "ecad-mcp",
  "ecad-model",
  "ecad-project",
@@ -1256,8 +1257,10 @@ dependencies = [
  "ecad-rules",
  "ecad-view",
  "png",
+ "rust_xlsxwriter",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -1292,13 +1295,16 @@ version = "0.0.1"
 dependencies = [
  "ecad-editor",
  "ecad-exchange",
+ "ecad-isolation",
  "ecad-model",
  "ecad-project",
  "ecad-reports",
  "ecad-rules",
  "ecad-view",
+ "rust_xlsxwriter",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -1322,11 +1328,26 @@ name = "ecad-exchange"
 version = "0.0.1"
 dependencies = [
  "calamine",
+ "ecad-isolation",
  "ecad-model",
  "rust_xlsxwriter",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "ecad-isolation"
+version = "0.0.1"
+dependencies = [
+ "landlock",
+ "libc",
+ "rlimit",
+ "seccompiler",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2589,6 +2610,17 @@ dependencies = [
  "polycool",
  "serde",
  "smallvec",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3895,6 +3927,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rlimit"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7043b63bd0cd1aaa628e476b80e6d4023a3b50eb32789f2728908107bd0c793a"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4003,6 +4044,15 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit 0.19.2",
  "tiny-skia 0.11.4",
+]
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

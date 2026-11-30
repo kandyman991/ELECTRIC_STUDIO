@@ -295,10 +295,55 @@ pub enum UiEvent {
     RemovePart {
         product: ProductId,
     },
-    /// Import a CSV catalogue: new parts are added, known ones (same maker and number) updated.
+    /// Import a product list (CSV or Excel) into the project's catalogue: previewed (matched by
+    /// manufacturer and number, conflicts listed), applied when confirmed (M9).
     ImportParts {
         path: PathBuf,
     },
+    /// Search the project's components libraries (M9).
+    LibrarySearch {
+        query: String,
+    },
+    /// A product operation of the registry (`take_product`, `refresh_product`,
+    /// `replace_product`, `reconcile_terminal`, `verify_product`, `create_product`, …).
+    /// Replacements, reconciliations, verifications and takes are previewed first.
+    Product {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Create a components library (M9, F09) and list it for the project.
+    CreateLibrary {
+        path: PathBuf,
+        name: String,
+    },
+    /// A library product change, previewed (F09): `op` is `create` (create_product's
+    /// arguments), `edit` (`product`, `field`, `value`) or `verify` (`product`, `fields`).
+    LibraryProduct {
+        library: String,
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Import a list into a library with its source's saved profile, previewed (F09).
+    LibraryImport {
+        library: String,
+        path: PathBuf,
+        source: String,
+    },
+    /// Decide an import conflict (`<product id>/<field>`): keep the project's value
+    /// (`project`) or take the list's (`incoming`).
+    DecideImport {
+        key: String,
+        take_incoming: bool,
+    },
+    /// Apply the previewed product change or import, exactly as previewed, as one undo step;
+    /// one that touches safety needs `confirm_safety`.
+    ConfirmProductChange {
+        #[serde(default)]
+        confirm_safety: bool,
+    },
+    CancelProductChange,
     /// Take PLC symbols and comments from a TIA Portal tag table (.xlsx), by address.
     ImportTiaTags {
         path: PathBuf,
@@ -591,6 +636,10 @@ pub struct Frame {
     pub structure: structure::StructureInfo,
     /// A structure edit previewed and waiting to be confirmed or cancelled.
     pub structure_change: Option<structure::StructureChangeInfo>,
+    /// The library panel (M9): the project's products and libraries, search hits.
+    pub library: products::LibraryInfo,
+    /// A product change or import previewed and waiting to be confirmed or cancelled.
+    pub product_change: Option<products::ProductChangeInfo>,
     /// Proposals in the folder (AI0).
     pub proposals: Vec<review::ProposalRow>,
     /// The proposal open in the review panel.
@@ -667,12 +716,20 @@ pub struct Session {
     task: Option<review::Running>,
     release: Option<ecad_rules::release::Release>,
     structure_change: Option<structure::Pending>,
+    product_change: Option<products::Pending>,
+    /// Workflow records waiting for the next save (import reports, F06).
+    records: Vec<crate::change::ChangeRecord>,
+    library_hits: Vec<products::LibraryHit>,
+    library_problems: Vec<String>,
     /// What the renumbering being previewed relabels, and its safety effects.
     renumbering_effects: (Vec<(String, String, String)>, Vec<String>),
 }
 
+mod library;
+mod products;
 mod review;
 mod structure;
+pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
@@ -753,6 +810,10 @@ impl Session {
             task: None,
             release: None,
             structure_change: None,
+            product_change: None,
+            records: Vec::new(),
+            library_hits: Vec::new(),
+            library_problems: Vec::new(),
             renumbering_effects: Default::default(),
         };
         session.after_open();
@@ -1066,6 +1127,21 @@ impl Session {
                 self.structure_edit(&op, &args);
             }
             UiEvent::ConfirmStructureChange => self.confirm_structure_change(),
+            UiEvent::LibrarySearch { query } => self.library_search(&query),
+            UiEvent::Product { op, args } => {
+                let args = if args.is_null() { serde_json::json!({}) } else { args };
+                self.product_operation(&op, &args);
+            }
+            UiEvent::DecideImport { key, take_incoming } => {
+                let choice =
+                    if take_incoming { ecad_model::product::Choice::Theirs } else { ecad_model::product::Choice::Ours };
+                self.decide_import(&key, choice);
+            }
+            UiEvent::CreateLibrary { path, name } => self.create_library(&path, &name),
+            UiEvent::LibraryProduct { library, op, args } => self.library_product(&library, &op, &args),
+            UiEvent::LibraryImport { library, path, source } => self.library_import(&library, &path, &source),
+            UiEvent::ConfirmProductChange { confirm_safety } => self.confirm_product_change(confirm_safety),
+            UiEvent::CancelProductChange => self.cancel_product_change(),
             UiEvent::CancelStructureChange => self.structure_change = None,
             UiEvent::SheetGrid { columns, first_column, rows } => {
                 let r = self.editor.set_sheet_grid(columns, first_column, rows);
@@ -1086,13 +1162,25 @@ impl Session {
                 let r = self.editor.reassign_selected(&tag);
                 self.report(r);
             }
+            // The app's part controls go through the shared product path (F03): ordinary edits
+            // apply at once, consequential ones are previewed.
             UiEvent::AddPart { part } => {
-                let r = self.editor.add_part(part);
-                self.report(r);
+                let title = format!("Add part {}", part.number.trim());
+                self.product_commands(
+                    &title,
+                    vec![ecad_model::Command::AddPart(part)],
+                    false,
+                    &serde_json::Value::Null,
+                );
             }
             UiEvent::UpdatePart { part } => {
-                let r = self.editor.update_part(part);
-                self.report(r);
+                let title = format!("Edit part {}", part.number);
+                self.product_commands(
+                    &title,
+                    vec![ecad_model::Command::UpdatePart(part)],
+                    false,
+                    &serde_json::Value::Null,
+                );
             }
             UiEvent::PartSize { product, size } => match ecad_model::parts::parse_size(&size) {
                 Err(bad) => {
@@ -1103,8 +1191,13 @@ impl Session {
                         && (part.width, part.height, part.depth) != (width, height, depth)
                     {
                         (part.width, part.height, part.depth) = (width, height, depth);
-                        let r = self.editor.update_part(part);
-                        self.report(r);
+                        let title = format!("Edit part {}", part.number);
+                        self.product_commands(
+                            &title,
+                            vec![ecad_model::Command::UpdatePart(part)],
+                            false,
+                            &serde_json::Value::Null,
+                        );
                     }
                 }
             },
@@ -1118,14 +1211,24 @@ impl Session {
                         && part.contacts != blocks
                     {
                         part.contacts = blocks;
-                        let r = self.editor.update_part(part);
-                        self.report(r);
+                        let title = format!("Edit part {}", part.number);
+                        self.product_commands(
+                            &title,
+                            vec![ecad_model::Command::UpdatePart(part)],
+                            false,
+                            &serde_json::Value::Null,
+                        );
                     }
                 }
             },
             UiEvent::RemovePart { product } => {
-                let r = self.editor.remove_part(product);
-                self.report(r);
+                let name = self.editor.project().parts.get(&product).map(ecad_model::Part::label).unwrap_or_default();
+                self.product_commands(
+                    &format!("Remove part {name}"),
+                    vec![ecad_model::Command::RemovePart(product)],
+                    false,
+                    &serde_json::Value::Null,
+                );
             }
             UiEvent::ImportParts { path } => self.import_parts(&path),
             UiEvent::ImportTiaTags { path } => self.import_tia_tags(&path),
@@ -1244,7 +1347,10 @@ impl Session {
             self.message = Some("Not saved: the folder changed outside Electric Studio; restore the committed files or accept the changes first".into());
             return;
         }
-        let upgrade = ecad_project::upgrade_note(&self.dir);
+        // A format change is said first (D45): format 3 when M9 data is saved for the first
+        // time, with the original kept recoverable.
+        let upgrade = ecad_project::upgrade_note(&self.dir)
+            .or_else(|| ecad_project::format_3_note(self.editor.project(), &self.dir));
         // The person's edits since the last save, undo steps included, as a change record.
         let mut extras = ecad_project::state::Extras::default();
         if !self.editor.actions().is_empty() {
@@ -1259,8 +1365,13 @@ impl Session {
             r.result = self.editor.project().content_hash().ok();
             extras.workflow.push(r.file());
         }
+        let queued = self.records.len();
+        for r in &self.records {
+            extras.workflow.push(r.file());
+        }
         self.message = Some(match ecad_project::save_with(self.editor.project(), &self.dir, self.seen, extras) {
             Ok((seen, revision)) => {
+                self.records.drain(..queued);
                 self.seen = Some(seen);
                 self.committed = revision;
                 self.editor.mark_saved();
@@ -1288,21 +1399,15 @@ impl Session {
         let mut parts = d.parts.clone();
         change(&mut parts);
         if parts != d.parts {
-            let r = self.editor.set_selected_parts(parts);
-            self.report(r);
+            // The device's selection follows its product: removed with it (F03).
+            let mut cmds = Vec::new();
+            if d.selection.as_ref().is_some_and(|s| !parts.iter().any(|r| r.product == s.product)) {
+                cmds.push(ecad_model::Command::SetSelection { device, selection: None });
+            }
+            cmds.insert(0, ecad_model::Command::SetDeviceParts { id: device, parts });
+            let title = format!("Parts of {}", self.editor.project().full_designation(device));
+            self.product_commands(&title, cmds, false, &serde_json::Value::Null);
         }
-    }
-
-    fn import_parts(&mut self, path: &Path) {
-        let result = std::fs::read_to_string(path)
-            .map_err(|e| format!("{}: {e}", path.display()))
-            .and_then(|text| ecad_project::csv::read_parts(&text).map_err(|e| format!("{}: {e}", path.display())))
-            .and_then(|parts| self.editor.import_parts(parts).map_err(|e| e.to_string()));
-        self.message = Some(match result {
-            Ok((0, 0)) => "Nothing new to import: the catalogue already has these parts".into(),
-            Ok((added, updated)) => format!("Imported {added} new parts, updated {updated}"),
-            Err(e) => format!("Import failed: {e}"),
-        });
     }
 
     fn import_tia_tags(&mut self, path: &Path) {
@@ -1788,6 +1893,8 @@ impl Session {
             release: self.release.clone(),
             structure: self.structure_info(),
             structure_change: self.structure_change_info(),
+            library: self.library_info(),
+            product_change: self.product_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
@@ -2204,6 +2311,14 @@ mod tests {
         std::fs::write(&csv, "Part number;Manufacturer;Description\nEX-PB-GRN;Example;Pushbutton, green, 1 NO\nEX-LAMP;Example;Pilot lamp\n")
             .unwrap();
         s.handle(UiEvent::ImportParts { path: csv.clone() });
+        // M9: previewed first, nothing changed until confirmed.
+        assert!(
+            s.frame(None, [0, 0, 0]).status.starts_with("Import preview: 2 rows read: 1 added"),
+            "{}",
+            s.frame(None, [0, 0, 0]).status
+        );
+        assert_eq!(s.frame(None, [0, 0, 0]).parts.len(), 3);
+        s.handle(UiEvent::ConfirmProductChange { confirm_safety: false });
         assert_eq!(s.frame(None, [0, 0, 0]).status, "Imported 1 new parts, updated 0");
         assert_eq!(s.frame(None, [0, 0, 0]).parts.len(), 4);
         s.handle(UiEvent::ImportParts { path: csv });

@@ -17,6 +17,7 @@ use ecad_model::policy::AutomationClass;
 use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
+pub mod products;
 mod records;
 mod structure;
 
@@ -36,6 +37,12 @@ pub enum Class {
     Global,
     /// Changes a safety classification: a person's act, never an assistant's weakening one.
     Safety,
+    /// Verifies data or marks a product complete (M9): a person's act only; never an
+    /// assistant's, never applied by automation alone.
+    Verify,
+    /// Replaces a device's product or reconciles its terminals (M9, 12.6): applied only after a
+    /// person reviewed the terminal mapping.
+    Replace,
 }
 
 impl Class {
@@ -46,7 +53,7 @@ impl Class {
             Class::Edit => Some(AutomationClass::Edit),
             Class::Numbering => Some(AutomationClass::Numbering),
             Class::Import => Some(AutomationClass::Import),
-            Class::Query | Class::Global | Class::Safety => None,
+            Class::Query | Class::Global | Class::Safety | Class::Verify | Class::Replace => None,
         }
     }
 }
@@ -377,7 +384,7 @@ const CORE: &[Def] = &[
 
 /// Every query and operation.
 pub fn defs() -> impl Iterator<Item = &'static Def> {
-    CORE.iter().chain(structure::DEFS)
+    CORE.iter().chain(structure::DEFS).chain(products::DEFS)
 }
 
 /// A machine structure entry (M8): the structure panel's and the inspector's operations.
@@ -458,13 +465,21 @@ fn num_opt(args: &Value, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
-/// Run a query.
+/// Run a query (without libraries: library queries say the project has none loaded).
 pub fn query(p: &Project, name: &str, args: &Value) -> Result<Value, String> {
+    query_with(&crate::library::Context::default(), p, name, args)
+}
+
+/// Run a query, with the project's libraries.
+pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: &Value) -> Result<Value, String> {
     let def = find(name).ok_or_else(|| format!("unknown query `{name}`"))?;
     if def.class != Class::Query {
         return Err(format!("`{name}` is an operation: prepare it as a change set"));
     }
     validate(def, args)?;
+    if products::is_product(name) {
+        return products::query(ctx, p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -496,11 +511,25 @@ pub struct Lowered {
 /// Run an operation on a scratch copy of `p` and return the commands it made; `p` itself is
 /// never changed.
 pub fn lower(p: &Project, name: &str, args: &Value) -> Result<Lowered, String> {
+    lower_with(&crate::library::Context::default(), p, name, args)
+}
+
+/// [`lower`], with the project's libraries (taking and refreshing products).
+pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: &Value) -> Result<Lowered, String> {
     let def = find(name).ok_or_else(|| format!("unknown operation `{name}`"))?;
     if def.class == Class::Query {
         return Err(format!("`{name}` is a query"));
     }
     validate(def, args)?;
+    if products::is_product(name) {
+        let (commands, result) = products::command(ctx, p, name, args)?;
+        let mut scratch = p.clone();
+        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
+        if scratch == *p {
+            return Err(format!("{}: nothing to change", def.title));
+        }
+        return Ok(Lowered { label: def.title.to_owned(), commands, result });
+    }
     if def.args.iter().any(|arg| matches!(arg.kind, Kind::Structured(_))) {
         let command = records::command(p, name, args)?;
         let mut scratch = p.clone();

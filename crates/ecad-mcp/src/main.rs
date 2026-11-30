@@ -20,7 +20,12 @@ fn main() -> ExitCode {
     if let Some(code) = ecad_view::worker::serve_if_asked() {
         return ExitCode::from(u8::try_from(code).unwrap_or(2));
     }
+    // And one started to read an outside workbook, contained (F04).
+    if let Some(code) = ecad_editor::table_worker::serve_if_asked() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(2));
+    }
     ecad_view::worker::use_own_worker();
+    ecad_editor::table_worker::use_own_worker();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");

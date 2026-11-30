@@ -39,6 +39,17 @@ impl Project {
         // Underlays aren't part of the project's own serialisation (they are saved in files of
         // their own), but they are stored graphical state.
         h.update(sha256_json(&self.underlays)?.as_bytes());
+        // The canonical object closure the products reference (M9, F08): pinned revisions
+        // and their assets. Retained objects nothing references are not content; a project
+        // before M9 has none and keeps its hash.
+        let closure = self.object_closure();
+        if !closure.is_empty() {
+            h.update(b"\nobjects\n");
+            for name in closure.keys() {
+                h.update(name.as_bytes());
+                h.update(b"\n");
+            }
+        }
         Ok(format!("sha256:{}", hex(&h.finalize())))
     }
 }

@@ -1,10 +1,18 @@
-//! Tag exchange with the PLC programming side.
+//! Exchange with the outside: the PLC programming side and manufacturers' product data.
+//!
+//! [`products`], [`csv`], [`package`], [`worker`], [`zipsafe`]: product lists from CSV and
+//! Excel and portable library packages, read defensively into neutral candidates (M9).
 //!
 //! [`tia`]: the TIA Portal PLC tag table. The schematic's PLC channels go out as tags (name,
 //! data type, address, comment) that TIA Portal imports; symbols and comments renamed in TIA
 //! Portal come back by address.
 
+pub mod csv;
+pub mod package;
+pub mod products;
 pub mod tia;
+pub mod worker;
+pub mod zipsafe;
 
 use thiserror::Error;
 
