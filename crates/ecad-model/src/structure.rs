@@ -658,7 +658,11 @@ impl Project {
                         format!("{tag} ({ID_SELECTOR}{})", d.0)
                     })
                     .collect();
-                Err(format!("`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`", many.len(), which.join(", ")))
+                Err(format!(
+                    "`{r}` names {} devices: {}; name one by `{ID_SELECTOR}<UUID>`",
+                    many.len(),
+                    which.join(", ")
+                ))
             }
         }
     }
@@ -716,9 +720,9 @@ impl Project {
                 if let Some(d) = self.devices.values().find(|d| d.section == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
                 }
-                if self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(|key| {
-                    matches!(key, crate::Identifier::SectionTag { section: Some(section), .. } if *section == id)
-                }) {
+                if self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(
+                    |key| matches!(key, crate::Identifier::SectionTag { section: Some(section), .. } if *section == id),
+                ) {
                     return Err(ModelError::StructureInUse(designation, "has reserved or retired device tags".into()));
                 }
                 let s = self.structure.sections.remove(&id).ok_or(ModelError::NoSection(id))?;

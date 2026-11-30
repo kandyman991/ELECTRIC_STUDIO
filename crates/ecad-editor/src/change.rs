@@ -448,7 +448,12 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             (Some(x), Some(y)) if x.tag != y.tag => "renamed",
             _ => "changed",
         };
-        i.devices.push(Item { id: id.0.to_string(), change: change.into(), before: before.device_label(id), after: after.device_label(id) });
+        i.devices.push(Item {
+            id: id.0.to_string(),
+            change: change.into(),
+            before: before.device_label(id),
+            after: after.device_label(id),
+        });
     }
     let tids: BTreeSet<_> = before.terminals.keys().chain(after.terminals.keys()).copied().collect();
     for id in tids {

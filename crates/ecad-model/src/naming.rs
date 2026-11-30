@@ -165,10 +165,15 @@ impl Project {
             Some((before, width, after)) => self.next_in_series(
                 crate::numbering::Kind::Tag,
                 (&before, width, &after),
-                |t| self.devices.values().any(|d| d.tag == t && (self.tag_scope.is_project() || d.section == section))
-                    || self.nodes.values().any(|n| n.name == t)
-                    || !self.available(&crate::Identifier::Tag { tag: t.to_owned() }),
-                self.devices.values().filter(|d| self.tag_scope.is_project() || d.section == section).map(|d| d.tag.clone()),
+                |t| {
+                    self.devices.values().any(|d| d.tag == t && (self.tag_scope.is_project() || d.section == section))
+                        || self.nodes.values().any(|n| n.name == t)
+                        || !self.available(&crate::Identifier::Tag { tag: t.to_owned() })
+                },
+                self.devices
+                    .values()
+                    .filter(|d| self.tag_scope.is_project() || d.section == section)
+                    .map(|d| d.tag.clone()),
                 |tag| self.tag_key(section, tag),
             ),
             None => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),

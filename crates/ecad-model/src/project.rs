@@ -2725,9 +2725,11 @@ impl Project {
         if tag.trim().is_empty() {
             return Err(ModelError::EmptyTag);
         }
-        if self.devices.values().any(|d| {
-            d.tag == tag && Some(d.id) != except && (self.tag_scope.is_project() || d.section == section)
-        }) {
+        if self
+            .devices
+            .values()
+            .any(|d| d.tag == tag && Some(d.id) != except && (self.tag_scope.is_project() || d.section == section))
+        {
             return Err(ModelError::DuplicateTag(tag.to_owned()));
         }
         if except.and_then(|id| self.devices.get(&id)).is_some_and(|d| d.tag == tag && d.section == section) {

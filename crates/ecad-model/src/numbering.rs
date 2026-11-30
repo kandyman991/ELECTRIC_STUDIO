@@ -258,7 +258,9 @@ impl Project {
     pub fn in_use(&self, id: &Identifier) -> bool {
         match id {
             Identifier::Tag { tag } => self.tag_in_use(tag),
-            Identifier::SectionTag { section, tag } => self.devices.values().any(|d| d.section == *section && d.tag == *tag),
+            Identifier::SectionTag { section, tag } => {
+                self.devices.values().any(|d| d.section == *section && d.tag == *tag)
+            }
             Identifier::Cable { tag } => self.cables.values().any(|c| &c.tag == tag),
             Identifier::Wire { number } => self.wire_number_in_use(number),
             Identifier::Terminal { device, designation } => {
@@ -411,7 +413,11 @@ impl Project {
         as_id: impl Fn(String) -> Identifier,
     ) -> String {
         let retired = self.numbering.retired.keys().filter_map(|id| match (kind, id) {
-            (Kind::Tag, Identifier::SectionTag { section, tag }) if as_id(tag.clone()) == (Identifier::SectionTag { section: *section, tag: tag.clone() }) => Some(tag.clone()),
+            (Kind::Tag, Identifier::SectionTag { section, tag })
+                if as_id(tag.clone()) == (Identifier::SectionTag { section: *section, tag: tag.clone() }) =>
+            {
+                Some(tag.clone())
+            }
             (Kind::Tag, Identifier::Tag { tag: v })
             | (Kind::Cable, Identifier::Cable { tag: v })
             | (Kind::Wire, Identifier::Wire { number: v })
@@ -684,8 +690,12 @@ impl Project {
             "tag" => expand(rest)?.into_iter().map(|tag| Identifier::Tag { tag }).collect(),
             "section-tag" => {
                 let (owner, value) = owned(rest)?;
-                let section = if owner == "root" { None } else {
-                    Some(crate::SectionId(uuid::Uuid::parse_str(&owner).map_err(|_| format!("invalid section id {owner}"))?))
+                let section = if owner == "root" {
+                    None
+                } else {
+                    Some(crate::SectionId(
+                        uuid::Uuid::parse_str(&owner).map_err(|_| format!("invalid section id {owner}"))?,
+                    ))
                 };
                 expand(&value)?.into_iter().map(|tag| Identifier::SectionTag { section, tag }).collect()
             }
@@ -859,8 +869,17 @@ impl Project {
             }
             Command::SetTagScope(scope) => {
                 self.check_numbering_scope(scope)?;
-                if scope.is_project() && self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(|id| matches!(id, Identifier::SectionTag { .. })) {
-                    return Err(ModelError::BadIdentifier("section-specific holds must be converted before switching to project-wide numbering".into()));
+                if scope.is_project()
+                    && self
+                        .numbering
+                        .reserved
+                        .keys()
+                        .chain(self.numbering.retired.keys())
+                        .any(|id| matches!(id, Identifier::SectionTag { .. }))
+                {
+                    return Err(ModelError::BadIdentifier(
+                        "section-specific holds must be converted before switching to project-wide numbering".into(),
+                    ));
                 }
                 Ok(Command::SetTagScope(std::mem::replace(&mut self.tag_scope, scope)))
             }

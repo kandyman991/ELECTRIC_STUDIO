@@ -1444,7 +1444,9 @@ mod tests {
         assert_eq!(format_of(dir.path()).unwrap(), FORMAT_LIBRARY);
         // A newer format is refused, not read.
         let path = dir.path().join("project.json");
-        let text = std::fs::read_to_string(&path).unwrap().replace("\"format\": 3", "\"format\": 4");
+        let mut head: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        head["format"] = (FORMAT + 1).into();
+        let text = serde_json::to_vec(&head).unwrap();
         std::fs::write(&path, text).unwrap();
         assert!(load(dir.path()).unwrap_err().to_string().contains("newer"));
     }

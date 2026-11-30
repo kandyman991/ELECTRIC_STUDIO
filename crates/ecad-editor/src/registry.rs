@@ -751,11 +751,8 @@ mod queries {
             .iter()
             .map(|k| (k.label().to_owned(), serde_json::to_value(n.policies.strategy(*k)).unwrap_or_default()))
             .collect();
-        let capacities: Vec<Value> = n
-            .capacities
-            .iter()
-            .map(|(d, c)| json!({ "device": p.device_label(*d), "capacity": c }))
-            .collect();
+        let capacities: Vec<Value> =
+            n.capacities.iter().map(|(d, c)| json!({ "device": p.device_label(*d), "capacity": c })).collect();
         json!({
             "tag_scope": p.tag_scope,
             "policies": policies,

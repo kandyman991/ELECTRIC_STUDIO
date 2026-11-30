@@ -192,7 +192,9 @@ impl Project {
                 let tag = loop {
                     n += 1;
                     let t = format!("{prefix}{n}");
-                    let other = self.devices.values().any(|d| d.tag == t && (self.tag_scope.is_project() || d.section == section) && !ours.contains(&d.id));
+                    let other = self.devices.values().any(|d| {
+                        d.tag == t && (self.tag_scope.is_project() || d.section == section) && !ours.contains(&d.id)
+                    });
                     if !other && self.check_tag_available(section, &t).is_ok() {
                         break t;
                     }
