@@ -255,7 +255,8 @@ const CORE: &[Def] = &[
             text("page", "A page name, or #n for the n-th page"),
             number("x", "mm from the left of the page"),
             number("y", "mm from the bottom of the page"),
-            opt("device", "An existing device to add this drawing to, like -K1"),
+            opt("device", "An existing device to add this drawing to, by designation or id"),
+            opt("section", "Functional section for a new device, like =CONV.DRV"),
         ],
         mcp: true,
     },
@@ -627,10 +628,18 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
         }
         "place_symbol" => {
             let page = find_page(e.project(), req(args, "page")?)?;
-            let f = e.script_place(req(args, "symbol")?, page, num(args, "x")?, num(args, "y")?, s(args, "device"))?;
+            let section = s(args, "section").map(|name| structure::find_section(e.project(), name)).transpose()?;
+            let f = e.script_place_in_section(
+                req(args, "symbol")?,
+                page,
+                num(args, "x")?,
+                num(args, "y")?,
+                s(args, "device"),
+                section,
+            )?;
             let p = e.project();
             let func = p.function(f).map_err(|e| e.to_string())?;
-            Ok(json!({ "tag": p.label_of(func), "drawing": f.0.to_string() }))
+            Ok(json!({ "tag": p.drawing_label(func), "drawing": f.0.to_string() }))
         }
         "connect" => {
             let id = e.script_connect(req(args, "from")?, req(args, "to")?)?;

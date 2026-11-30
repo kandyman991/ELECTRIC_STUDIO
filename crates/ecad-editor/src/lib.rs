@@ -1290,7 +1290,7 @@ impl Editor {
     }
 
     fn tag_of(&self, f: FunctionId) -> String {
-        self.project.function(f).map(|f| self.project.label_of(f).to_owned()).unwrap_or_default()
+        self.project.function(f).map(|f| self.project.drawing_label(f)).unwrap_or_default()
     }
 
     fn wire_name(&self, c: ConnectionId) -> String {
@@ -1307,9 +1307,23 @@ impl Editor {
 
     /// Place a symbol as a new device on `page` (the project's next tag), undoably.
     pub(crate) fn place_new(&mut self, page: PageId, symbol: &SymbolId, at: Point) -> Result<FunctionId, ModelError> {
+        self.place_new_in_section(page, symbol, at, None)
+    }
+
+    /// Place a new device directly in its functional section, without a temporary root tag.
+    pub(crate) fn place_new_in_section(
+        &mut self,
+        page: PageId,
+        symbol: &SymbolId,
+        at: Point,
+        section: Option<ecad_model::SectionId>,
+    ) -> Result<FunctionId, ModelError> {
         self.project.symbol(symbol)?;
+        if let Some(section) = section {
+            self.project.section(section)?;
+        }
         // The project's tag format: -K1, or A2SB1 with the page in front.
-        let tag = self.project.new_tag(symbol, page);
+        let tag = self.project.new_tag_in_section(symbol, page, section);
         // A junction, potential or interruption point is a new node (D1), not a device.
         if let Some(kind) = self.project.node_kind_of(symbol) {
             let node = ecad_model::NodeId::new();
@@ -1340,8 +1354,10 @@ impl Editor {
         };
         let device = DeviceId::new();
         let function = FunctionId::new();
+        let mut record = Device::new(device, &tag, &description);
+        record.section = section;
         let cmd = Command::Batch(vec![
-            Command::AddDevice(Device::new(device, &tag, &description)),
+            Command::AddDevice(record),
             Command::Place(Function {
                 node: None,
                 terminals: Default::default(),

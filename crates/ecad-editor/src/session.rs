@@ -495,6 +495,7 @@ pub struct SheetGrid {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SelectionInfo {
     Device {
+        device_id: DeviceId,
         tag: String,
         description: String,
         symbol: String,
@@ -1609,7 +1610,7 @@ impl Session {
                     let ((w, h), known) = project.device_size(id);
                     Some(UnplacedDevice {
                         id: id.0.to_string(),
-                        tag: d.tag.clone(),
+                        tag: project.device_label(id),
                         description: d.description.clone(),
                         size: if known { format!("{} x {}", fmt(w), fmt(h)) } else { String::new() },
                     })
@@ -1637,7 +1638,7 @@ impl Session {
                         } else {
                             "unknown: give its parts a size in the parts catalogue".into()
                         };
-                        ("device", d.tag.clone(), d.description.clone(), w, h, size)
+                        ("device", project.device_label(*device), d.description.clone(), w, h, size)
                     }
                 };
                 Some(SelectionInfo::PanelItem {
@@ -1716,6 +1717,7 @@ impl Session {
                     Role::Single => Vec::new(),
                 };
                 Some(SelectionInfo::Device {
+                    device_id: d.id,
                     safety_related: project.safety_related.contains(&d.id),
                     section_safety_related: d.section.is_some_and(|s| project.section_safety_related(s)),
                     designation: project.full_designation(d.id),
@@ -1785,7 +1787,7 @@ impl Session {
                 let mut devices: Vec<String> = project
                     .functions_on(b.page)
                     .filter(|f| b.contains(f.position))
-                    .filter_map(|f| project.device(f.device).ok().map(|d| d.tag.clone()))
+                    .filter_map(|f| project.device(f.device).ok().map(|d| project.device_label(d.id)))
                     .collect();
                 devices.sort();
                 devices.dedup();

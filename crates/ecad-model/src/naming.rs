@@ -176,7 +176,20 @@ impl Project {
                     .map(|d| d.tag.clone()),
                 |tag| self.tag_key(section, tag),
             ),
-            None => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),
+            None if self.tag_scope.is_project() || self.node_kind_of(symbol).is_some() => {
+                self.next_tag(if prefix.is_empty() { "-" } else { &prefix })
+            }
+            None => {
+                let prefix = if prefix.is_empty() { "-" } else { &prefix };
+                (1..)
+                    .map(|n| format!("{prefix}{n}"))
+                    .find(|t| {
+                        !self.devices.values().any(|d| d.section == section && d.tag == *t)
+                            && !self.nodes.values().any(|n| n.name == *t)
+                            && self.check_tag_available(section, t).is_ok()
+                    })
+                    .unwrap_or_default()
+            }
         }
     }
 

@@ -12,7 +12,7 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Latest accepted milestone:** S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below. **No new milestone authorized:** S2 is the recommended next milestone, pending separate owner authorization. Do not start S2, M11 or M12 yet.
+- **Latest accepted milestone:** S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below. **S2 is authorized and in development on PR #55.** Do not start M11 or M12 yet.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
@@ -1089,4 +1089,4 @@ The final exact-head checkpoint passed all six jobs: [CI](https://github.com/kan
 
 PR #54 merged with expected-head guard at `0005f0ca58df4b3b52321f5f39dfef7edbc02dae`. **S1 formally accepted.** D26–D29, D36, D38, D40 and D43 retained; no new architecture decisions. Existing limitations remain, including manual Windows desktop acceptance, no dedicated commissioning-deviation editor or baseline-restore button, and incomplete issued-document coverage. Qualified Legion performance [#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39) and save/history profiling [#51](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/51) remain outstanding before production release. Milestone acceptance is not production release or electrical safety certification.
 
-**Next milestone recommended: S2 (D44), section-scoped numbering.** Project-wide numbering remains the default. S2 is planned, not started and not authorized by this acceptance action. Await separate owner authorization; no M11/M12 or other implementation started.
+**Next milestone: S2 (D44), section-scoped numbering.** The owner subsequently authorized S2 completion. PR #55 is in development; project-wide numbering remains the default. No M11/M12 implementation authorized.

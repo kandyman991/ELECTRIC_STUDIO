@@ -99,10 +99,26 @@ impl Editor {
         y: f64,
         device: Option<&str>,
     ) -> Result<FunctionId, String> {
+        self.script_place_in_section(symbol, page, x, y, device, None)
+    }
+
+    /// Place a new device in an explicitly selected functional section.
+    pub fn script_place_in_section(
+        &mut self,
+        symbol: &str,
+        page: PageId,
+        x: f64,
+        y: f64,
+        device: Option<&str>,
+        section: Option<ecad_model::SectionId>,
+    ) -> Result<FunctionId, String> {
         let symbol = SymbolId(symbol.to_owned());
         self.project.symbol(&symbol).map_err(|e| e.to_string())?;
         if !(x.is_finite() && y.is_finite()) {
             return Err("x and y must be numbers".into());
+        }
+        if section.is_some() && (device.is_some() || self.project.node_kind_of(&symbol).is_some()) {
+            return Err("a section is only valid when placing a new device".into());
         }
         let at = snap(Point::new(x, y), GRID);
         let placed = match device {
@@ -117,7 +133,7 @@ impl Editor {
                 let device = find_device(&self.project, tag)?;
                 self.place_another(page, &symbol, device, at)
             }
-            None => self.place_new(page, &symbol, at),
+            None => self.place_new_in_section(page, &symbol, at, section),
         };
         placed.map_err(|e| e.to_string())
     }

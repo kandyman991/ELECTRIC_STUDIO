@@ -464,8 +464,8 @@ impl App {
     fn inspector(&mut self, ui: &mut egui::Ui, frame: &Frame) {
         ui.heading("Selection");
         let key = frame.selection.as_ref().map(|sel| match sel {
-            SelectionInfo::Device { tag, description, symbol, terminal, plc, .. } => {
-                format!("device {tag} {description} {symbol} {terminal:?} {plc:?}")
+            SelectionInfo::Device { device_id, tag, description, symbol, terminal, plc, .. } => {
+                format!("device {device_id:?} {tag} {description} {symbol} {terminal:?} {plc:?}")
             }
             SelectionInfo::Wire { number, from, to, cross_section, colour, cable, core, .. } => {
                 format!("wire {from} {to} {number:?} {cross_section} {colour} {cable} {core}")
@@ -509,6 +509,7 @@ impl App {
         let mut events = Vec::new();
         match &frame.selection {
             Some(SelectionInfo::Device {
+                device_id,
                 tag,
                 description,
                 symbol,
@@ -536,11 +537,13 @@ impl App {
                 if *section_safety_related {
                     ui.small(format!("Safety-related through its section {section}"));
                 }
-                if !frame.structure.sections.is_empty() || !frame.structure.locations.is_empty() {
+                if !device_id.is_none()
+                    && (!frame.structure.sections.is_empty() || !frame.structure.locations.is_empty())
+                {
                     ui.small(format!("Designation: {designation}"));
                     let assign = |key: &str, value: &str| UiEvent::Structure {
                         op: "assign_device".into(),
-                        args: serde_json::json!({ "tag": tag, key: value }),
+                        args: serde_json::json!({ "tag": format!("id:{}", device_id.0), key: value }),
                     };
                     if let Some(chosen) =
                         structure_choice(ui, "device-section", "Section", section, &frame.structure.sections)
@@ -554,7 +557,7 @@ impl App {
                     }
                 }
                 if self.fields.owner.is_empty() {
-                    self.fields.owner = tag.clone();
+                    self.fields.owner = designation.clone();
                 }
                 ui.label("Device tag");
                 if ui.text_edit_singleline(&mut self.fields.tag).lost_focus() && self.fields.tag.trim() != tag {
@@ -660,10 +663,10 @@ impl App {
                         }
                         ui.label("Belongs to device");
                         let edit = ui.text_edit_singleline(&mut self.fields.owner);
-                        if edit.lost_focus() && self.fields.owner.trim() != tag {
+                        if edit.lost_focus() && self.fields.owner.trim() != designation {
                             events.push(UiEvent::AssignTo { tag: self.fields.owner.clone() });
                         }
-                        ui.small("Type a coil's tag, e.g. -K1, to make this one of its contacts.");
+                        ui.small("Type a coil's unambiguous tag, full designation or id to make this one of its contacts.");
                     }
                     "terminal" => {
                         ui.add_space(8.0);

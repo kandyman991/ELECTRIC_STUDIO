@@ -900,3 +900,46 @@ fn section_policy_preserves_print_convention_and_refuses_collisions_atomically()
     assert_eq!(ecad_project::format_of(dir.path()).unwrap(), 4);
     assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
 }
+
+#[test]
+fn scoped_registry_placement_allocates_in_the_destination_and_resolves_duplicates() {
+    use ecad_model::numbering::{Record, TagScope};
+    use ecad_model::renumber::Scope;
+
+    let mut p = conveyor().unwrap();
+    let a = section(&mut p, "ALLOC_A", None);
+    let b = section(&mut p, "ALLOC_B", None);
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+    p.apply(Command::Reserve(vec![Record::new(
+        ecad_model::Identifier::SectionTag { section: Some(a), tag: "-K1".into() },
+        "spare",
+    )]))
+    .unwrap();
+    let place = |p: &mut Project, name: &str, x: i32| {
+        let edit = registry::lower(
+            p,
+            "place_symbol",
+            &json!({ "symbol": "iec.coil", "page": "4", "x": x, "y": 60, "section": name }),
+        )
+        .unwrap();
+        p.apply(Command::Batch(edit.commands)).unwrap();
+        edit.result
+    };
+    place(&mut p, "=ALLOC_A", 220);
+    place(&mut p, "=ALLOC_B", 240);
+    let result = place(&mut p, "=ALLOC_B", 260);
+    let first = p.device_reference("=ALLOC_A-K2").unwrap().unwrap();
+    let second = p.device_reference("=ALLOC_B-K2").unwrap().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(p.device(first).unwrap().section, Some(a));
+    assert_eq!(p.device(second).unwrap().section, Some(b));
+    assert!(p.device_reference("-K2").is_err());
+    assert_eq!(result["tag"], "=ALLOC_B-K2");
+    assert!(registry::lower(
+        &p,
+        "place_symbol",
+        &json!({ "symbol": "iec.coil", "page": "4", "x": 280, "y": 60, "device": "=ALLOC_B-K2", "section": "=ALLOC_A" }),
+    )
+    .is_err());
+}
