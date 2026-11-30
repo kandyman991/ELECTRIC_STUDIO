@@ -12,7 +12,7 @@ use super::{Arg, Class, Def, Kind, opt, text};
 use crate::change::{Actor, OpCall};
 use crate::lifecycle::{self, BaselineOptions, Target};
 use ecad_project::lifecycle as lc;
-use ecad_project::state::{self, Quiet};
+use ecad_project::state::Quiet;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -97,7 +97,11 @@ pub(super) const DEFS: &[Def] = &[
         title: "Approve the package",
         description: "A person approves the open package at the exact revision and comparison reviewed. Any later engineering change returns it to proposed.",
         class: Class::Lifecycle,
-        args: &[text("revision", "The revision reviewed"), text("impact", "The comparison's digest, as reviewed")],
+        args: &[
+            text("revision", "The revision reviewed"),
+            text("workflow", "The reviewed lifecycle workflow digest"),
+            text("impact", "The comparison's digest, as reviewed"),
+        ],
         mcp: false,
     },
     Def {
@@ -105,7 +109,12 @@ pub(super) const DEFS: &[Def] = &[
         title: "Release",
         description: "Release the approved package as a revision baseline, or (before any as-built) the project as a released baseline: needs a valid approval and the release gate; issued documents are stored. Never marks anything installed.",
         class: Class::Lifecycle,
-        args: &[text("revision", "The revision reviewed"), opt("name", "Its name"), opt("index", "The revision index")],
+        args: &[
+            text("revision", "The revision reviewed"),
+            text("workflow", "The reviewed lifecycle workflow digest"),
+            opt("name", "Its name"),
+            opt("index", "The revision index"),
+        ],
         mcp: false,
     },
     Def {
@@ -117,6 +126,7 @@ pub(super) const DEFS: &[Def] = &[
             text("baseline", "The released baseline's id"),
             text("hash", "Its record's hash, as reviewed"),
             text("revision", "The working revision reviewed"),
+            text("workflow", "The reviewed lifecycle workflow digest"),
             opt("name", "The as-built baseline's name"),
         ],
         mcp: false,
@@ -126,7 +136,7 @@ pub(super) const DEFS: &[Def] = &[
         title: "Cancel the package",
         description: "Discard the open package's changes: the project returns to the package's base baseline; the package is kept, cancelled, with a snapshot for reopening.",
         class: Class::Lifecycle,
-        args: &[text("revision", "The revision reviewed")],
+        args: &[text("revision", "The revision reviewed"), text("workflow", "The reviewed lifecycle workflow digest")],
         mcp: false,
     },
     Def {
@@ -134,7 +144,11 @@ pub(super) const DEFS: &[Def] = &[
         title: "Reopen a package",
         description: "Reopen a cancelled package (its changes reapplied; refused on conflicts) or a released one not installed yet.",
         class: Class::Lifecycle,
-        args: &[text("package", "The package's id"), text("revision", "The revision reviewed")],
+        args: &[
+            text("package", "The package's id"),
+            text("revision", "The revision reviewed"),
+            text("workflow", "The reviewed lifecycle workflow digest"),
+        ],
         mcp: false,
     },
 ];
@@ -175,10 +189,15 @@ pub fn query(dir: &Path, p: &ecad_model::Project, name: &str, args: &Value) -> R
             serde_json::to_value(r).map_err(|e| e.to_string())
         }
         "package_report" => {
+            let token = lifecycle::review_token(dir)?;
             let (p, r) = lifecycle::package_report(dir, &Quiet)?;
-            Ok(
-                json!({ "package": p.label(), "status": p.status.label(), "revision": state::committed(dir).map_err(|e| e.to_string())?.to_string(), "report": r }),
-            )
+            if lifecycle::review_token(dir)? != token {
+                return Err("the lifecycle state changed: refresh the comparison".into());
+            }
+            Ok(json!({
+                "package": p.label(), "status": p.status.label(), "revision": token.revision.to_string(),
+                "workflow": token.workflow, "report": r,
+            }))
         }
         "installation_status" => {
             let built = match lc::latest_as_built(dir).map_err(|e| e.to_string())? {
@@ -206,8 +225,11 @@ pub fn query(dir: &Path, p: &ecad_model::Project, name: &str, args: &Value) -> R
     }
 }
 
-fn revision(args: &Value) -> Result<ecad_project::Revision, String> {
-    req(args, "revision")?.parse()
+fn revision(args: &Value) -> Result<lifecycle::ReviewToken, String> {
+    Ok(lifecycle::ReviewToken {
+        revision: req(args, "revision")?.parse()?,
+        workflow: req(args, "workflow")?.to_owned(),
+    })
 }
 
 /// Run a lifecycle operation on the folder `dir` as `actor` (assigned by trusted code).

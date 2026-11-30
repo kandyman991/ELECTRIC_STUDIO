@@ -1050,3 +1050,33 @@ reviewer are in PLATFORM-ARCHITECTURE.md "S1 implementation notes" (one record p
 instead of one `modifications.json`, the gate in the commit path, the package base, three-way
 reopen).
 
+
+## S1 independent review correction checkpoint
+
+PR #54 stays open and S1 is **not accepted**. The independent review of `f080558` identified
+F01–F09. The corrective source and regression tests are submitted together; the owner explicitly
+authorized hosted CI-only validation because the development machines and Claude allowance
+are unavailable. No local compilation, formatting check or test execution is claimed.
+
+- F01/F04: commissioning uses a three-way comparison with the exact released snapshot; a
+  conflicting or invalid merge leaves the entire working state unchanged and reports the
+  need to reconcile, while the actual installed snapshot and approval invalidation are recorded
+  atomically. Nonconflicting changes are merged. A later package is returned to proposed.
+- F02/F05: only the exact active release reference is eligible. A confirmed newer release
+  supersedes older candidates, and a released predecessor cannot be reopened while a newer
+  release awaits installation. No implicit rollback of installed state.
+- F03/F09: person-controlled operations require the engineering revision plus the digest of
+  baseline and package records; checks run under the transaction lock. Editor changes since
+  preview invalidate the confirmation. The package comparison is checked again for release.
+- F06: unique exclusive archive temporary files, no-clobber publication, unique restore staging,
+  destination checks and directory synchronization. An existing archive must be explicitly
+  removed or a different filename chosen.
+- F07: baseline verification reconstructs engineering snapshots and their transitive object
+  closure, checks lifecycle references and content digests for archive admission, and refuses
+  unsafe cleanup when required objects are missing.
+- F08: the same three-way conflict rules apply to underlay additions, changes and removals.
+
+Regression cases are in `tests/acceptance/tests/lifecycle.rs` (s1_f01_f04 through s1_f09);
+the existing cumulative retrofit and authority tests now use the exact review token.
+Results are pending exact-head hosted CI and focused verification. Do not start S2 or merge
+until this checkpoint passes. #39 and #51 remain outstanding.

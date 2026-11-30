@@ -33,6 +33,10 @@ fn rev(dir: &Path) -> Revision {
     state::committed(dir).unwrap()
 }
 
+fn reviewed(dir: &Path) -> lifecycle::ReviewToken {
+    lifecycle::review_token(dir).unwrap()
+}
+
 /// A person's edits in the app: registry operations applied in order and saved as one commit
 /// with an Edits record, through the one commit path (the gate included).
 fn edit(dir: &Path, ops: &[(&str, Value)]) -> Result<Vec<Value>, ProjectError> {
@@ -92,10 +96,10 @@ fn releasable_conveyor(dir: &Path) {
 
 /// Release the working project and confirm it installed as is: the first as-built.
 fn initial_as_built(dir: &Path) -> (lc::BaselineRef, lc::BaselineRef) {
-    let (released, r) = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap();
+    let (released, r) = lifecycle::release(dir, &person(), &reviewed(dir), &BaselineOptions::default()).unwrap();
     assert_eq!(released.kind, BaselineKind::Released);
     assert!(lc::latest_as_built(dir).unwrap().is_none(), "release never marks anything installed");
-    let installed = lifecycle::confirm_installation(dir, &person(), &r, None, &rev(dir), "As built").unwrap();
+    let installed = lifecycle::confirm_installation(dir, &person(), &r, None, &reviewed(dir), "As built").unwrap();
     (r, installed.reference)
 }
 
@@ -244,9 +248,9 @@ fn the_cumulative_retrofit_lifecycle() {
 
     // 8–10. Approve, change again (invalidated, back to proposed), reapprove, release.
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
-    assert!(lifecycle::approve_package(dir, &cli(), &rev(dir), &review.impact.digest).is_err(), "app only");
-    assert!(lifecycle::approve_package(dir, &assistant(), &rev(dir), &review.impact.digest).is_err());
-    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
+    assert!(lifecycle::approve_package(dir, &cli(), &reviewed(dir), &review.impact.digest).is_err(), "app only");
+    assert!(lifecycle::approve_package(dir, &assistant(), &reviewed(dir), &review.impact.digest).is_err());
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).unwrap();
     assert!(lifecycle::status(dir).unwrap().approval_valid);
     // One more wire after approval invalidates it.
     let bpoint2 = button_points["drawings"][0]["points"][1]["point"].as_str().unwrap().to_owned();
@@ -258,18 +262,22 @@ fn the_cumulative_retrofit_lifecycle() {
     assert_eq!(ev.what, "approval invalidated");
     assert!(ev.detail.contains("changes/"), "names the change: {}", ev.detail);
     assert!(
-        lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default())
+        lifecycle::release(dir, &person(), &reviewed(dir), &BaselineOptions::default())
             .unwrap_err()
             .contains("valid approval")
     );
     // A stale review is refused.
     let stale = review.impact.digest.clone();
-    assert!(lifecycle::approve_package(dir, &person(), &rev(dir), &stale).is_err(), "stale comparison");
+    assert!(lifecycle::approve_package(dir, &person(), &reviewed(dir), &stale).is_err(), "stale comparison");
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
-    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
-    let (rev_a, ref_a) =
-        lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions { name: "Rev A".into(), ..Default::default() })
-            .unwrap();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).unwrap();
+    let (rev_a, ref_a) = lifecycle::release(
+        dir,
+        &person(),
+        &reviewed(dir),
+        &BaselineOptions { name: "Rev A".into(), ..Default::default() },
+    )
+    .unwrap();
     assert_eq!(rev_a.kind, BaselineKind::Revision);
     assert_eq!(lc::latest_as_built(dir).unwrap().unwrap().1, as_built0, "release doesn't mark anything installed");
     let status = lifecycle::status(dir).unwrap();
@@ -295,14 +303,15 @@ fn the_cumulative_retrofit_lifecycle() {
     )
     .unwrap();
     assert!(
-        lifecycle::confirm_installation(dir, &assistant(), &ref_a, Some(&deviation), &rev(dir), "").is_err(),
+        lifecycle::confirm_installation(dir, &assistant(), &ref_a, Some(&deviation), &reviewed(dir), "").is_err(),
         "an assistant never confirms installation"
     );
-    assert!(lifecycle::confirm_installation(dir, &cli(), &ref_a, Some(&deviation), &rev(dir), "").is_err());
+    assert!(lifecycle::confirm_installation(dir, &cli(), &ref_a, Some(&deviation), &reviewed(dir), "").is_err());
     let wrong = lc::BaselineRef { id: ref_a.id.clone(), hash: "0".repeat(64) };
-    assert!(lifecycle::confirm_installation(dir, &person(), &wrong, Some(&deviation), &rev(dir), "").is_err());
+    assert!(lifecycle::confirm_installation(dir, &person(), &wrong, Some(&deviation), &reviewed(dir), "").is_err());
     let installed =
-        lifecycle::confirm_installation(dir, &person(), &ref_a, Some(&deviation), &rev(dir), "As built A").unwrap();
+        lifecycle::confirm_installation(dir, &person(), &ref_a, Some(&deviation), &reviewed(dir), "As built A")
+            .unwrap();
     assert!(installed.unreconciled.is_none());
     let (_, built_a) = lifecycle::load_baseline(dir, &installed.reference).unwrap();
     assert!(built_a.device_by_tag(&lamp).is_some(), "A's equipment is installed");
@@ -320,7 +329,7 @@ fn the_cumulative_retrofit_lifecycle() {
     assert_eq!(pkg_a.installation.as_ref().unwrap().released, ref_a);
 
     // 13. Cancel B (back to as-built A, package kept) and reopen it (changes reapplied).
-    let cancelled = lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+    let cancelled = lifecycle::cancel_package(dir, &person(), &reviewed(dir)).unwrap();
     assert_eq!(cancelled.status, PackageStatus::Cancelled);
     let working = ecad_project::load(dir).unwrap();
     assert!(working.device_by_tag(&b_tag).is_none());
@@ -329,7 +338,7 @@ fn the_cumulative_retrofit_lifecycle() {
         lc::read_baseline(dir, &installed.reference.id).unwrap().0.content
     );
     assert!(lc::read_package(dir, &pkg_b.id).unwrap().snapshot.is_some(), "history kept");
-    let reopened = lifecycle::reopen_package(dir, &person(), &pkg_b.id, &rev(dir)).unwrap();
+    let reopened = lifecycle::reopen_package(dir, &person(), &pkg_b.id, &reviewed(dir)).unwrap();
     assert_eq!(reopened.status, PackageStatus::Proposed);
     assert!(ecad_project::load(dir).unwrap().device_by_tag(&b_tag).is_some(), "changes reapplied");
 
@@ -337,7 +346,7 @@ fn the_cumulative_retrofit_lifecycle() {
     // package proposed and the folder consistent; the open package survives reopening.
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
     lc::fail_next_commit(true);
-    assert!(lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).is_err());
+    assert!(lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).is_err());
     assert!(state::verify(dir, &Quiet).unwrap().clean());
     let open = lc::open_package(dir).unwrap().unwrap();
     assert_eq!((open.id.clone(), open.status), (pkg_b.id.clone(), PackageStatus::Proposed));
@@ -502,11 +511,11 @@ fn an_incompatible_replacement_keeps_unmatched_terminals_until_a_person_decides(
     assert!(refused.contains("wired or drawn"), "{refused}");
     // Until a person reconciles it, release is refused by the shared gate.
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
-    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
-    let gate = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap_err();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).unwrap();
+    let gate = lifecycle::release(dir, &person(), &reviewed(dir), &BaselineOptions::default()).unwrap_err();
     assert!(gate.contains("release gate"), "{gate}");
     // Removing -S5 and adding a new device is reported as removal plus addition, new tag.
-    lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+    lifecycle::cancel_package(dir, &person(), &reviewed(dir)).unwrap();
     lifecycle::open_package(dir, &person(), "Swap", "").unwrap();
     let b2 = ecad_project::load(dir).unwrap().device_by_tag("-B2").unwrap().id;
     edit(dir, &[("delete_device", json!({ "tag": "-B2" }))]).unwrap();
@@ -549,7 +558,9 @@ fn every_interface_shares_the_registry_and_keeps_person_controlled_authority() {
     let refused = registry::lifecycle::run(dir, &assistant(), "open_package", &json!({ "title": "x" })).unwrap_err();
     assert!(refused.contains("assistant"), "{refused}");
     assert!(
-        registry::lifecycle::run(dir, &cli(), "release", &json!({ "revision": r })).unwrap_err().contains("person")
+        registry::lifecycle::run(dir, &cli(), "release", &json!({ "revision": r, "workflow": reviewed(dir).workflow }))
+            .unwrap_err()
+            .contains("person")
     );
 
     // MCP: the queries, and no lifecycle operation.
@@ -650,7 +661,7 @@ fn tampered_records_stale_reviews_conflicts_and_interruptions_are_refused() {
     // A stale review: approving at an older revision is refused.
     lifecycle::open_package(dir, &person(), "B", "").unwrap();
     edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "B" }))]).unwrap();
-    let old = rev(dir);
+    let old = reviewed(dir);
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
     edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "B2" }))]).unwrap();
     assert!(
@@ -662,34 +673,34 @@ fn tampered_records_stale_reviews_conflicts_and_interruptions_are_refused() {
     // An interrupted cancel leaves the package open and the project as it was.
     let before = files(dir);
     lc::fail_next_commit(true);
-    assert!(lifecycle::cancel_package(dir, &person(), &rev(dir)).is_err());
+    assert!(lifecycle::cancel_package(dir, &person(), &reviewed(dir)).is_err());
     assert!(state::verify(dir, &Quiet).unwrap().clean());
     assert_eq!(lc::open_package(dir).unwrap().unwrap().status, PackageStatus::Proposed);
     let after: Vec<_> = files(dir).into_iter().filter(|(p, _)| !p.starts_with("objects")).collect();
     let before: Vec<_> = before.into_iter().filter(|(p, _)| !p.starts_with("objects")).collect();
     assert_eq!(after, before, "nothing published");
-    let b = lifecycle::cancel_package(dir, &person(), &rev(dir)).unwrap();
+    let b = lifecycle::cancel_package(dir, &person(), &reviewed(dir)).unwrap();
 
     // Conflicting changes: C changes the same device differently, is released and installed;
     // reopening B then reports the conflict and is refused.
     lifecycle::open_package(dir, &person(), "C", "").unwrap();
     edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "C" }))]).unwrap();
     let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
-    lifecycle::approve_package(dir, &person(), &rev(dir), &review.impact.digest).unwrap();
-    let (_, c_release) = lifecycle::release(dir, &person(), &rev(dir), &BaselineOptions::default()).unwrap();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).unwrap();
+    let (_, c_release) = lifecycle::release(dir, &person(), &reviewed(dir), &BaselineOptions::default()).unwrap();
     // An interrupted installation: no as-built, the release still awaits installation.
     lc::fail_next_commit(true);
-    assert!(lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").is_err());
+    assert!(lifecycle::confirm_installation(dir, &person(), &c_release, None, &reviewed(dir), "").is_err());
     assert_eq!(lc::latest_as_built(dir).unwrap().unwrap().1, as_built);
     assert_eq!(lifecycle::status(dir).unwrap().awaiting_installation.len(), 1);
-    lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").unwrap();
+    lifecycle::confirm_installation(dir, &person(), &c_release, None, &reviewed(dir), "").unwrap();
     assert!(
-        lifecycle::confirm_installation(dir, &person(), &c_release, None, &rev(dir), "").is_err(),
+        lifecycle::confirm_installation(dir, &person(), &c_release, None, &reviewed(dir), "").is_err(),
         "installed once"
     );
     let plan = lifecycle::preview_reopen(dir, &b.id).unwrap();
     assert!(plan.conflicts.iter().any(|c| c.contains("-M1")), "{:?}", plan.conflicts);
-    let refused = lifecycle::reopen_package(dir, &person(), &b.id, &rev(dir)).unwrap_err();
+    let refused = lifecycle::reopen_package(dir, &person(), &b.id, &reviewed(dir)).unwrap_err();
     assert!(refused.contains("conflicts"), "{refused}");
     assert_eq!(lc::read_package(dir, &b.id).unwrap().status, PackageStatus::Cancelled);
 
@@ -711,11 +722,11 @@ fn tampered_records_stale_reviews_conflicts_and_interruptions_are_refused() {
     let good = std::fs::read(&object).unwrap();
     std::fs::write(&object, b"tampered").unwrap();
     lifecycle::open_package(dir, &person(), "Restore", "").unwrap();
-    let refused = lifecycle::restore_baseline(dir, &person(), &as_built, &rev(dir)).unwrap_err();
+    let refused = lifecycle::restore_baseline(dir, &person(), &as_built, &reviewed(dir)).unwrap_err();
     assert!(refused.contains("incomplete") || refused.contains("damaged"), "{refused}");
     std::fs::write(&object, &good).unwrap();
-    assert!(lifecycle::restore_baseline(dir, &cli(), &as_built, &rev(dir)).is_err(), "a person's act");
-    lifecycle::restore_baseline(dir, &person(), &as_built, &rev(dir)).unwrap();
+    assert!(lifecycle::restore_baseline(dir, &cli(), &as_built, &reviewed(dir)).is_err(), "a person's act");
+    lifecycle::restore_baseline(dir, &person(), &as_built, &reviewed(dir)).unwrap();
     assert_eq!(rev(dir).content, b0.content);
 
     // A hostile archive is refused with nothing written.
@@ -746,4 +757,209 @@ fn tampered_records_stale_reviews_conflicts_and_interruptions_are_refused() {
     let refused = ecad_editor::archive::restore(&partial, &out.path().join("partial")).unwrap_err();
     assert!(refused.contains("missing") || refused.contains("incomplete"), "{refused}");
     assert!(!out.path().join("partial").exists());
+}
+
+fn approve_and_release(dir: &Path) -> lc::BaselineRef {
+    let (_, comparison) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &comparison.impact.digest).unwrap();
+    lifecycle::release(dir, &person(), &reviewed(dir), &BaselineOptions::default()).unwrap().1
+}
+
+#[test]
+fn s1_f01_f04_commissioning_conflicts_keep_pending_edits_and_invalidate_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    initial_as_built(dir);
+    lifecycle::open_package(dir, &person(), "A", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "Released A" }))]).unwrap();
+    let a = approve_and_release(dir);
+    lifecycle::open_package(dir, &person(), "B", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "Pending B" }))]).unwrap();
+    let (_, comparison) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &comparison.impact.digest).unwrap();
+    let before = ecad_project::load(dir).unwrap();
+    let deviations = lifecycle::prepare_deviations(
+        dir,
+        &person(),
+        &a,
+        vec![OpCall {
+            op: "edit_device".into(),
+            args: json!({ "tag": "-M1", "description": "Commissioned A" }),
+        }],
+    )
+    .unwrap();
+    let installed = lifecycle::confirm_installation(dir, &person(), &a, Some(&deviations), &reviewed(dir), "").unwrap();
+    assert!(installed.unreconciled.as_deref().is_some_and(|s| s.contains("conflict")));
+    assert_eq!(ecad_project::load(dir).unwrap(), before, "pending engineering must not be overwritten");
+    let built = lifecycle::load_baseline(dir, &installed.reference).unwrap().1;
+    assert_eq!(built.device_by_tag("-M1").unwrap().description, "Commissioned A");
+    let package = lc::open_package(dir).unwrap().unwrap();
+    assert_eq!(package.status, PackageStatus::Proposed);
+    assert!(package.approval.is_none());
+    assert_eq!(package.base, installed.reference);
+    assert!(state::verify(dir, &Quiet).unwrap().clean());
+}
+
+#[test]
+fn s1_f02_f05_withdrawn_and_superseded_releases_never_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    initial_as_built(dir);
+    let p = lifecycle::open_package(dir, &person(), "A", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "A1" }))]).unwrap();
+    let a1 = approve_and_release(dir);
+    lifecycle::reopen_package(dir, &person(), &p.id, &reviewed(dir)).unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "A2" }))]).unwrap();
+    let a2 = approve_and_release(dir);
+    assert!(lifecycle::confirm_installation(dir, &person(), &a1, None, &reviewed(dir), "").is_err());
+    lifecycle::open_package(dir, &person(), "B", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "B" }))]).unwrap();
+    let b = approve_and_release(dir);
+    let installed = lifecycle::confirm_installation(dir, &person(), &b, None, &reviewed(dir), "").unwrap();
+    assert!(lifecycle::confirm_installation(dir, &person(), &a2, None, &reviewed(dir), "").is_err());
+    assert_eq!(lc::latest_as_built(dir).unwrap().unwrap().1, installed.reference);
+    assert!(lifecycle::status(dir).unwrap().awaiting_installation.is_empty());
+}
+
+#[test]
+fn s1_f03_cancel_review_cannot_target_another_package_at_same_engineering_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    initial_as_built(dir);
+    lifecycle::open_package(dir, &person(), "A", "").unwrap();
+    let old = reviewed(dir);
+    lifecycle::cancel_package(dir, &person(), &reviewed(dir)).unwrap();
+    let next = lifecycle::open_package(dir, &person(), "B", "").unwrap();
+    assert_eq!(old.revision, rev(dir));
+    assert!(lifecycle::cancel_package(dir, &person(), &old).unwrap_err().contains("review it again"));
+    assert_eq!(lc::open_package(dir).unwrap().unwrap().id, next.id);
+}
+
+#[test]
+fn s1_f06_archive_never_truncates_a_preexisting_temporary_file_or_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("project");
+    std::fs::create_dir(&dir).unwrap();
+    releasable_conveyor(&dir);
+    initial_as_built(&dir);
+    let archive = tmp.path().join("snapshot.zip");
+    let old_temp = archive.with_extension("ecad-archive-new");
+    std::fs::write(&old_temp, b"sentinel").unwrap();
+    ecad_editor::archive::archive(&dir, &archive).unwrap();
+    assert_eq!(std::fs::read(&old_temp).unwrap(), b"sentinel");
+    let original = std::fs::read(&archive).unwrap();
+    assert!(ecad_editor::archive::archive(&dir, &archive).is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), original);
+    #[cfg(unix)]
+    {
+        let target = tmp.path().join("linked");
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        std::os::unix::fs::symlink(&empty, &target).unwrap();
+        assert!(ecad_editor::archive::restore(&archive, &target).is_err());
+        assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn s1_f07_baseline_dependencies_are_derived_from_pinned_revision_not_inventory() {
+    use ecad_model::product::{Asset, LibraryId, Object, Pin, revision_bytes};
+    use ecad_model::{Command, Part};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut p = ecad_model::conveyor::conveyor().unwrap();
+    let asset = Object::new(b"historical datasheet".to_vec());
+    let asset_hash = asset.name();
+    let mut product = Part::new("HISTORICAL-PART");
+    product.assets.push(Asset {
+        role: "datasheet".into(),
+        name: "history.pdf".into(),
+        sha256: asset_hash.clone(),
+        size: asset.bytes().len() as u64,
+    });
+    let pinned = Object::new(revision_bytes(&product).unwrap());
+    let pin_hash = pinned.name();
+    product.assets.clear();
+    product.pin = Some(Pin { library: LibraryId::new(), library_name: "Fixture".into(), revision: pin_hash.clone() });
+    let id = product.id;
+    p.apply(Command::AddPart(product)).unwrap();
+    p.apply(Command::AddObjects([(asset_hash.clone(), asset), (pin_hash, pinned)].into_iter().collect())).unwrap();
+    ecad_project::save(&p, dir).unwrap();
+    let (mut baseline, _) = lifecycle::create_baseline(dir, &person(), &BaselineOptions::default()).unwrap();
+    assert!(baseline.objects.contains_key(&asset_hash), "the asset is referenced only by the pinned revision");
+    p.apply(Command::RemovePart(id)).unwrap();
+    ecad_project::save(&p, dir).unwrap();
+    assert!(baseline.objects.remove(&asset_hash).is_some());
+    let integrity = lc::verify_baseline(dir, &baseline, false).unwrap();
+    assert!(!integrity.complete());
+    assert!(integrity.record.iter().any(|s| s.contains("undeclared required object")));
+    // Model a self-consistent manifest whose baseline inventory omits a real dependency.
+    state::commit_workflow(dir, vec![baseline.file().unwrap()]).unwrap();
+    assert!(state::verify(dir, &Quiet).unwrap().clean());
+    assert!(lc::roots(dir).is_err(), "cleanup must not trust the omitted dependency");
+    assert!(dir.join("objects").join(&asset_hash).exists());
+    // Repack the forged committed folder with valid outer hashes but without the omitted asset.
+    let mut entries: Vec<(String, Vec<u8>)> = files(dir)
+        .into_iter()
+        .map(|(path, bytes)| (path.to_string_lossy().replace('\\', "/"), bytes))
+        .filter(|(path, _)| ecad_exchange::archive::allowed(path) && path != &format!("objects/{asset_hash}"))
+        .collect();
+    entries.sort();
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("forged.zip");
+    let bytes = ecad_exchange::archive::write(&entries, &rev(dir).to_string(), "now").unwrap();
+    std::fs::write(&archive, bytes).unwrap();
+    let target = output.path().join("restored");
+    assert!(ecad_editor::archive::restore(&archive, &target).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
+fn s1_f08_underlay_three_way_conflicts_never_overwrite_pending_geometry() {
+    use ecad_model::underlay::{Underlay, UnderlayShapes, Units, UnitsFrom};
+    use ecad_model::{Command, Point};
+    let mut base = ecad_model::sample::start_circuit().unwrap();
+    let page = *base.pages.keys().next().unwrap();
+    let underlay = Underlay {
+        source: "base.dxf".into(),
+        shapes: std::sync::Arc::new(UnderlayShapes::default()),
+        at: Point::new(0.0, 0.0),
+        scale: 1.0,
+        visible: true,
+        units: Units::Millimetres,
+        units_from: UnitsFrom::Assumed,
+    };
+    base.apply(Command::SetUnderlay { page, underlay: Some(Box::new(underlay.clone())) }).unwrap();
+    let mut ours = base.clone();
+    let mut theirs = base.clone();
+    let mut modified = underlay;
+    modified.source = "pending.dxf".into();
+    ours.apply(Command::SetUnderlay { page, underlay: Some(Box::new(modified)) }).unwrap();
+    theirs.apply(Command::SetUnderlay { page, underlay: None }).unwrap();
+    let (result, conflicts) = lifecycle::merge3(&base, &ours, &theirs).unwrap();
+    assert_eq!(result, ours);
+    assert!(conflicts.iter().any(|c| c.contains("underlay")));
+}
+
+#[test]
+fn s1_f09_dirty_editor_cannot_confirm_a_lifecycle_transition() {
+    use ecad_editor::session::{Session, UiEvent};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    initial_as_built(dir);
+    lifecycle::open_package(dir, &person(), "A", "").unwrap();
+    let mut s = Session::open(dir).unwrap();
+    s.handle(UiEvent::ReviewCancelPackage);
+    assert!(s.frame(None, [0, 0, 0]).lifecycle.review.is_some());
+    s.handle(UiEvent::Structure { op: "add_section".into(), args: json!({ "designation": "=PENDING" }) });
+    assert!(s.editor().is_dirty());
+    let pending = s.editor().project().clone();
+    s.handle(UiEvent::ConfirmLifecycle);
+    assert!(s.editor().is_dirty());
+    assert_eq!(s.editor().project(), &pending);
+    assert!(lc::open_package(dir).unwrap().is_some());
 }

@@ -1399,6 +1399,7 @@ impl Session {
         self.seen = Some(seen);
         self.dir = dir;
         self.panning = None;
+        self.lifecycle = Default::default();
         self.after_open();
         self.note_conversion();
         self.fit();

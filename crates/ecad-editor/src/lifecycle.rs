@@ -59,7 +59,33 @@ fn locked(dir: &Path) -> Result<store::Lock, String> {
     if !v.clean() {
         return Err(ProjectError::External { dir: dir.to_owned(), summary: v.summary() }.to_string());
     }
+    lc::validate_references(dir).map_err(err)?;
     Ok(lock)
+}
+
+/// Exact engineering and lifecycle workflow state shown during a person's review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewToken {
+    pub revision: Revision,
+    pub workflow: String,
+}
+
+pub fn review_token(dir: &Path) -> Result<ReviewToken, String> {
+    let manifest = state::read_manifest(dir).map_err(err)?.ok_or("no committed manifest")?;
+    let records: Vec<_> = manifest
+        .workflow
+        .iter()
+        .filter(|(path, _)| path.starts_with("baselines/") || path.starts_with("modifications/"))
+        .collect();
+    let bytes = serde_json::to_vec(&records).map_err(|e| e.to_string())?;
+    Ok(ReviewToken { revision: manifest.revision(), workflow: state::sha256(&bytes) })
+}
+
+fn check_review(dir: &Path, reviewed: &ReviewToken) -> Result<(), String> {
+    if review_token(dir)? != *reviewed {
+        return Err("the engineering or lifecycle state changed: review it again".into());
+    }
+    Ok(())
 }
 
 fn record(actor: &Actor, kind: RecordKind, title: &str, outcome: &str, base: &Revision) -> ChangeRecord {
@@ -72,6 +98,8 @@ fn record(actor: &Actor, kind: RecordKind, title: &str, outcome: &str, base: &Re
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Status {
     pub revision: String,
+    /// Digest of the lifecycle records accompanying this revision.
+    pub workflow: String,
     pub baselines: Vec<BaselineRow>,
     pub packages: Vec<PackageRow>,
     /// The open package, if any.
@@ -153,13 +181,19 @@ fn awaiting(all: &[(Baseline, BaselineRef)], packages: &[Package]) -> Vec<(Basel
     all.iter()
         .filter(|(b, _)| b.kind.is_release())
         .filter(|(b, _)| !all.iter().any(|(x, _)| x.installed_from.as_ref().is_some_and(|f| f.id == b.id)))
-        .filter(|(b, _)| match &b.package {
-            Some(id) => packages.iter().any(|p| p.id == *id && p.status == PackageStatus::Released),
+        .filter(|(b, reference)| match &b.package {
+            Some(id) => packages.iter().any(|p| {
+                p.id == *id && p.status == PackageStatus::Released && p.release.as_ref() == Some(reference)
+            }),
             None => true,
         })
-        // A later as-built supersedes an initial release never confirmed.
+        // A later installed release supersedes older releases, regardless of package.
         .filter(|(b, _)| {
-            b.package.is_some() || !all.iter().any(|(x, _)| x.kind == BaselineKind::AsBuilt && x.sequence > b.sequence)
+            !all.iter().filter(|(x, _)| x.kind == BaselineKind::AsBuilt).any(|(x, _)| {
+                x.installed_from.as_ref().is_some_and(|source| {
+                    all.iter().any(|(release, reference)| reference == source && release.sequence > b.sequence)
+                })
+            })
         })
         .cloned()
         .collect()
@@ -167,13 +201,21 @@ fn awaiting(all: &[(Baseline, BaselineRef)], packages: &[Package]) -> Vec<(Basel
 
 /// The folder's states.
 pub fn status(dir: &Path) -> Result<Status, String> {
+    let revision = state::committed(dir).map_err(err)?;
+    let token = if revision.project.is_empty() { None } else { Some(review_token(dir)?) };
     let all = lc::baselines(dir).map_err(err)?;
     let packages = lc::packages(dir).map_err(err)?;
-    let revision = state::committed(dir).map_err(err)?;
+    if let Some(reviewed) = &token {
+        check_review(dir, reviewed)?;
+        if reviewed.revision != revision {
+            return Err("the engineering state changed: refresh it".into());
+        }
+    }
     let open = packages.iter().find(|p| p.status.is_open());
     let as_built = all.iter().rev().find(|(b, _)| b.kind == BaselineKind::AsBuilt);
     Ok(Status {
         revision: revision.to_string(),
+        workflow: token.map(|r| r.workflow).unwrap_or_default(),
         baselines: all.iter().map(|(b, r)| BaselineRow::of(b, r)).collect(),
         packages: packages.iter().map(PackageRow::of).collect(),
         open: open.map(PackageRow::of),
@@ -348,9 +390,9 @@ pub fn package_report(dir: &Path, progress: &dyn Progress) -> Result<(Package, C
     let p = lc::open_package(dir).map_err(err)?.ok_or("no modification package is open")?;
     let (base_b, before) = load_baseline(dir, &p.base)?;
     let after = working(dir)?;
-    let built = load_baseline(dir, &p.as_built).ok().map(|(_, b)| b);
+    let built = Some(load_baseline(dir, &p.as_built)?.1);
     let latest = match lc::latest_as_built(dir).map_err(err)? {
-        Some((_, r)) if r != p.as_built => load_baseline(dir, &r).ok().map(|(_, b)| b),
+        Some((_, r)) if r != p.as_built => Some(load_baseline(dir, &r)?.1),
         _ => built,
     };
     let sources = Sources {
@@ -365,13 +407,11 @@ pub fn package_report(dir: &Path, progress: &dyn Progress) -> Result<(Package, C
 
 /// Approve the open package (12.7): a person, at the exact revision and comparison reviewed.
 /// Any later engineering change returns it to proposed.
-pub fn approve_package(dir: &Path, actor: &Actor, reviewed: &Revision, impact: &str) -> Result<Package, String> {
+pub fn approve_package(dir: &Path, actor: &Actor, reviewed: &ReviewToken, impact: &str) -> Result<Package, String> {
     allowed(actor, "approve a modification package", false)?;
     let _lock = locked(dir)?;
     let revision = state::committed(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     let (mut p, report) = package_report(dir, &Quiet)?;
     if p.status != PackageStatus::Proposed {
         return Err(format!("{} is not waiting for approval", p.label()));
@@ -403,22 +443,21 @@ pub fn approve_package(dir: &Path, actor: &Actor, reviewed: &Revision, impact: &
 pub fn release(
     dir: &Path,
     actor: &Actor,
-    reviewed: &Revision,
+    reviewed: &ReviewToken,
     opts: &BaselineOptions,
 ) -> Result<(Baseline, BaselineRef), String> {
     allowed(actor, "release", false)?;
     let _lock = locked(dir)?;
     let (revision, files) = lc::committed_engineering(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     let project = working(dir)?;
     let open = lc::open_package(dir).map_err(err)?;
     let as_built = lc::latest_as_built(dir).map_err(err)?;
     let (kind, package) = match (&open, &as_built) {
         (Some(p), _) => {
-            let valid =
-                p.status == PackageStatus::Approved && p.approval.as_ref().is_some_and(|a| a.revision == revision);
+            let (_, report) = package_report(dir, &Quiet)?;
+            let valid = p.status == PackageStatus::Approved
+                && p.approval.as_ref().is_some_and(|a| a.revision == revision && a.impact == report.impact.digest);
             if !valid {
                 return Err(format!(
                     "{} needs a valid approval at the current revision {revision} before release",
@@ -527,15 +566,13 @@ pub fn confirm_installation(
     actor: &Actor,
     released: &BaselineRef,
     deviations: Option<&DeviationSet>,
-    reviewed: &Revision,
+    reviewed: &ReviewToken,
     name: &str,
 ) -> Result<Installed, String> {
     allowed(actor, "confirm physical installation", false)?;
     let _lock = locked(dir)?;
     let revision = state::committed(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     let all = lc::baselines(dir).map_err(err)?;
     let packages = lc::packages(dir).map_err(err)?;
     let (rb, rref) =
@@ -549,9 +586,9 @@ pub fn confirm_installation(
     if !awaiting(&all, &packages).iter().any(|(b, _)| b.id == rb.id) {
         return Err(format!("{} is not awaiting installation (already installed, superseded or reopened)", rb.label()));
     }
-    let (_, mut built) = load_baseline(dir, &rref)?;
+    let (_, released_project) = load_baseline(dir, &rref)?;
+    let mut built = released_project.clone();
     let mut dev_record = None;
-    let mut applied_commands = Vec::new();
     if let Some(d) = deviations {
         // The deviations must be exactly those reviewed, lowered against this release.
         let base = Revision { project: String::new(), generation: 0, content: rb.content.clone() };
@@ -572,7 +609,6 @@ pub fn confirm_installation(
         built
             .apply(ecad_model::Command::Batch(d.change_set.commands.clone()))
             .map_err(|e| format!("a deviation doesn't apply to the release: {e}"))?;
-        applied_commands = d.change_set.commands.clone();
         dev_record = Some(Deviations { hash: d.hash(), lines: d.lines.clone() });
     }
     let files = lc::render_for(&built, dir).map_err(err)?;
@@ -623,23 +659,31 @@ pub fn confirm_installation(
     let mut work = working(dir)?;
     let mut unreconciled = None;
     let mut work_changed = false;
-    if !applied_commands.is_empty() {
-        let mut trial = work.clone();
-        match trial.apply(ecad_model::Command::Batch(applied_commands.clone())) {
-            Ok(_) => {
-                work = trial;
-                work_changed = true;
+    if deviations.is_some() {
+        match merge3(&released_project, &work, &built) {
+            Ok((merged, conflicts)) if conflicts.is_empty() => {
+                work_changed = merged != work;
+                work = merged;
+            }
+            Ok((_, conflicts)) => {
+                unreconciled = Some(format!(
+                    "commissioning conflicts: {}; working project unchanged; reconcile deviations with pending work",
+                    conflicts.join("; ")
+                ));
             }
             Err(e) => {
-                unreconciled = Some(format!(
-                    "the deviations don't apply to the working project ({e}): reconcile them in the open package"
-                ))
+                unreconciled = Some(format!("commissioning reconciliation failed: {e}; reconcile pending work"));
             }
         }
     }
     if let Some(mut open) = lc::open_package(dir).map_err(err)? {
         let rebase = open.base == rref;
         open.as_built = reference.clone();
+        if open.status == PackageStatus::Approved {
+            open.status = PackageStatus::Proposed;
+            open.approval = None;
+            open.event("system", "approval invalidated", "installation changed the as-built comparison");
+        }
         if rebase {
             open.base = reference.clone();
         }
@@ -676,13 +720,11 @@ pub fn confirm_installation(
 /// Cancel the open package (D36): an explicit global operation. The working project returns
 /// to the package's base baseline; the package is kept, cancelled, with a snapshot of its
 /// working state for reopening.
-pub fn cancel_package(dir: &Path, actor: &Actor, reviewed: &Revision) -> Result<Package, String> {
+pub fn cancel_package(dir: &Path, actor: &Actor, reviewed: &ReviewToken) -> Result<Package, String> {
     allowed(actor, "cancel a modification package", false)?;
     let _lock = locked(dir)?;
     let (revision, files) = lc::committed_engineering(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     let mut p = lc::open_package(dir).map_err(err)?.ok_or("no modification package is open")?;
     let (_, base) = load_baseline(dir, &p.base)?;
     let current = working(dir)?;
@@ -742,7 +784,18 @@ pub fn preview_reopen(dir: &Path, id: &str) -> Result<ReopenPlan, String> {
             let (_, theirs) = load_baseline(dir, &snap)?;
             merge3(&base, &current, &theirs)?
         }
-        PackageStatus::Released => (current.clone(), Vec::new()),
+        PackageStatus::Released => {
+            let reference = p.release.as_ref().ok_or("the released package has no release")?;
+            let all = lc::baselines(dir).map_err(err)?;
+            let packages = lc::packages(dir).map_err(err)?;
+            let pending = awaiting(&all, &packages);
+            let (released, _) =
+                pending.iter().find(|(_, r)| r == reference).ok_or("the release no longer awaits installation")?;
+            if pending.iter().any(|(b, _)| b.sequence > released.sequence) {
+                return Err("a newer release awaits installation; reopen it before withdrawing its predecessor".into());
+            }
+            (current.clone(), Vec::new())
+        }
         other => return Err(format!("{} can't be reopened: it is {}", p.label(), other.label())),
     };
     let sources = Sources { from: "working project".into(), to: format!("reopened {}", p.title), ..Default::default() };
@@ -753,13 +806,11 @@ pub fn preview_reopen(dir: &Path, id: &str) -> Result<ReopenPlan, String> {
 /// Reopen a cancelled package (its changes reapplied as one change, refused on any conflict)
 /// or a released one not installed yet (back to proposed; its release no longer awaits
 /// installation). Only when no other package is open.
-pub fn reopen_package(dir: &Path, actor: &Actor, id: &str, reviewed: &Revision) -> Result<Package, String> {
+pub fn reopen_package(dir: &Path, actor: &Actor, id: &str, reviewed: &ReviewToken) -> Result<Package, String> {
     allowed(actor, "reopen a modification package", false)?;
     let _lock = locked(dir)?;
     let revision = state::committed(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     if let Some(open) = lc::open_package(dir).map_err(err)? {
         return Err(format!("{} is open; only one modification package is open at a time (D36)", open.label()));
     }
@@ -780,6 +831,11 @@ pub fn reopen_package(dir: &Path, actor: &Actor, id: &str, reviewed: &Revision) 
     p.approval = None;
     let r = record(actor, RecordKind::Package, &format!("Package reopened: {}", p.title), "reopened", &revision);
     if was == PackageStatus::Released {
+        if let Some((built, reference)) = lc::latest_as_built(dir).map_err(err)?
+            && built.installed_from.as_ref() == Some(&p.base)
+        {
+            p.base = reference;
+        }
         let release = p.release.take().map(|r| r.to_string()).unwrap_or_default();
         p.event(
             &actor.label(),
@@ -801,14 +857,12 @@ pub fn restore_baseline(
     dir: &Path,
     actor: &Actor,
     which: &BaselineRef,
-    reviewed: &Revision,
+    reviewed: &ReviewToken,
 ) -> Result<Revision, String> {
     allowed(actor, "restore a baseline", false)?;
     let _lock = locked(dir)?;
     let revision = state::committed(dir).map_err(err)?;
-    if *reviewed != revision {
-        return Err(format!("the project is at {revision}, not {reviewed} as reviewed: review it again"));
-    }
+    check_review(dir, reviewed)?;
     let (b, project) = load_baseline(dir, which)?;
     let mut workflow = Vec::new();
     if lc::latest_as_built(dir).map_err(err)?.is_some() {
@@ -836,19 +890,24 @@ pub fn merge3(base: &Project, ours: &Project, theirs: &Project) -> Result<(Proje
     let mut conflicts = Vec::new();
     let merged = merge_value(&b, &o, &t, "", &mut conflicts);
     let names = |path: &str| describe(ours, theirs, path);
-    let conflicts: Vec<String> = conflicts.iter().map(|p| names(p)).collect();
+    let mut conflicts: Vec<String> = conflicts.iter().map(|p| names(p)).collect();
     let mut project: Project =
         serde_json::from_value(merged).map_err(|e| format!("the merged project isn't valid: {e}"))?;
     // Not serialized: underlays by page, objects by hash (immutable, so the union).
     project.underlays = ours.underlays.clone();
-    for (page, u) in &theirs.underlays {
-        if base.underlays.get(page) != Some(u) {
-            project.underlays.insert(*page, u.clone());
+    let pages: std::collections::BTreeSet<_> =
+        base.underlays.keys().chain(ours.underlays.keys()).chain(theirs.underlays.keys()).copied().collect();
+    for page in pages {
+        let (b, o, t) = (base.underlays.get(&page), ours.underlays.get(&page), theirs.underlays.get(&page));
+        if t == b || o == t {
+            continue;
         }
-    }
-    for page in base.underlays.keys() {
-        if !theirs.underlays.contains_key(page) && ours.underlays.get(page) == base.underlays.get(page) {
-            project.underlays.remove(page);
+        if o != b {
+            conflicts.push(format!("underlay {page:?} changed both ways"));
+        } else if let Some(u) = t {
+            project.underlays.insert(page, u.clone());
+        } else {
+            project.underlays.remove(&page);
         }
     }
     project.objects = ours.objects.clone();

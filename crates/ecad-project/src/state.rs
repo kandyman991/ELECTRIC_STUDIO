@@ -103,6 +103,11 @@ impl Manifest {
     pub fn revision(&self) -> Revision {
         Revision { project: self.project.clone(), generation: self.generation, content: self.content.clone() }
     }
+
+    /// Independent digest check for untrusted archive admission.
+    pub fn content_matches_files(&self) -> bool {
+        digest(self.files.iter().map(|(p, e)| (p.as_str(), e.sha256.as_str()))) == self.content
+    }
 }
 
 pub fn sha256(bytes: &[u8]) -> String {

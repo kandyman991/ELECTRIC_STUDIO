@@ -32,11 +32,29 @@ fn e<E: std::fmt::Display>(x: E) -> String {
     x.to_string()
 }
 
-/// Archive the project in `dir` into the file `out` (outside the project folder).
+/// Resolve the destination's parent once; never follow a link at the destination leaf.
+fn destination(path: &Path) -> Result<PathBuf, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("the destination needs a name")?;
+    state::check_path(name)?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = std::fs::canonicalize(parent).map_err(e)?;
+    state::check_on_disk(&parent, name)?;
+    let path = parent.join(name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_attributes() & 0x400 != 0) {
+            return Err("the destination is a reparse point".into());
+        }
+    }
+    Ok(path)
+}
+
+/// Archive the project in `dir` into a new file `out` (outside the project folder).
 pub fn archive(dir: &Path, out: &Path) -> Result<Summary, String> {
     let dir_abs = std::fs::canonicalize(dir).map_err(e)?;
-    let out_parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let out_parent = std::fs::canonicalize(out_parent).map_err(|x| format!("{}: {x}", out_parent.display()))?;
+    let out = destination(out)?;
+    let out_parent = out.parent().ok_or("archive destination has no parent")?;
     if out_parent.starts_with(&dir_abs) {
         return Err("write the archive outside the project folder".into());
     }
@@ -50,6 +68,9 @@ pub fn archive(dir: &Path, out: &Path) -> Result<Summary, String> {
         return Err(format!("not archived: {}", v.summary()));
     }
     let manifest = state::read_manifest(dir).map_err(e)?.ok_or("no committed manifest")?;
+    if !manifest.content_matches_files() {
+        return Err("the committed content digest does not match the engineering file hashes".into());
+    }
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let read = |rel: &str| -> Result<Vec<u8>, String> {
         state::check_on_disk(dir, rel)?;
@@ -78,6 +99,13 @@ pub fn archive(dir: &Path, out: &Path) -> Result<Summary, String> {
         files.push((rel, bytes));
     }
     // Durable objects: everything reachable from the roots, present and intact.
+    lc::validate_references(dir).map_err(e)?;
+    for (baseline, _) in lc::baselines(dir).map_err(e)? {
+        let integrity = lc::verify_baseline(dir, &baseline, false).map_err(e)?;
+        if !integrity.complete() {
+            return Err(integrity.summary());
+        }
+    }
     let roots = lc::roots(dir).map_err(e)?;
     let report = objects::verify(dir, &roots, false).map_err(e)?;
     if !report.intact() {
@@ -91,13 +119,11 @@ pub fn archive(dir: &Path, out: &Path) -> Result<Summary, String> {
     let revision = manifest.revision().to_string();
     let bytes = ecad_exchange::archive::write(&files, &revision, &lc::now())?;
     // Written beside its target, then renamed: never a half-written archive.
-    let tmp = out.with_extension("ecad-archive-new");
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp).map_err(|x| format!("{}: {x}", tmp.display()))?;
-        f.write_all(&bytes).and_then(|()| f.sync_all()).map_err(|x| format!("{}: {x}", tmp.display()))?;
-    }
-    std::fs::rename(&tmp, out).map_err(|x| format!("{}: {x}", out.display()))?;
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(out_parent).map_err(e)?;
+    tmp.write_all(&bytes).and_then(|()| tmp.as_file().sync_all()).map_err(e)?;
+    tmp.persist_noclobber(&out).map_err(e)?;
+    sync_folder(out_parent)?;
     Ok(Summary {
         revision,
         files: files.len(),
@@ -107,15 +133,18 @@ pub fn archive(dir: &Path, out: &Path) -> Result<Summary, String> {
     })
 }
 
-fn staging_for(target: &Path) -> Result<PathBuf, String> {
-    let name = target.file_name().and_then(|n| n.to_str()).ok_or("the target needs a folder name")?;
-    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    Ok(parent.join(format!(".{name}.ecad-restore-{}", std::process::id())))
+fn sync_folder(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    std::fs::File::open(path).and_then(|f| f.sync_all()).map_err(e)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Restore the archive `file` into the new folder `target` (absent or empty).
 pub fn restore(file: &Path, target: &Path) -> Result<Summary, String> {
-    match std::fs::read_dir(target) {
+    let target = destination(target)?;
+    match std::fs::read_dir(&target) {
         Ok(mut entries) => {
             if entries.next().is_some() {
                 return Err(format!("{} is not empty: restore into a new folder", target.display()));
@@ -126,29 +155,26 @@ pub fn restore(file: &Path, target: &Path) -> Result<Summary, String> {
     }
     let bytes = ecad_project::read_bounded(file, ecad_exchange::archive::LIMITS.max_file).map_err(e)?;
     let archive = ecad_exchange::archive::read(&bytes)?;
-    let staging = staging_for(target)?;
-    if std::fs::symlink_metadata(&staging).is_ok() {
-        return Err(format!("{} is in the way: remove it first", staging.display()));
+    let parent = target.parent().ok_or("restore destination has no parent")?;
+    let staging = tempfile::Builder::new().prefix(".ecad-restore-").tempdir_in(parent).map_err(e)?;
+    let summary = write_and_verify(staging.path(), &archive).map_err(|why| format!("not restored: {why}"))?;
+    // Check the destination again after staging; never remove a nonempty directory or a link.
+    if destination(&target)? != target {
+        return Err("restore destination changed during staging".into());
     }
-    std::fs::create_dir_all(&staging).map_err(|x| format!("{}: {x}", staging.display()))?;
-    let result = write_and_verify(&staging, &archive);
-    match result {
-        Ok(summary) => {
-            if target.exists() {
-                std::fs::remove_dir(target).map_err(|x| format!("{}: {x}", target.display()))?;
-            }
-            std::fs::rename(&staging, target).map_err(|x| format!("{}: {x}", target.display()))?;
-            Ok(summary)
-        }
-        Err(why) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Err(format!("not restored: {why}"))
-        }
+    if target.exists() {
+        std::fs::remove_dir(&target).map_err(|x| format!("{}: {x}", target.display()))?;
     }
+    std::fs::rename(staging.path(), &target).map_err(|x| format!("{}: {x}", target.display()))?;
+    sync_folder(parent)?;
+    Ok(summary)
 }
 
 fn write_and_verify(staging: &Path, archive: &ecad_exchange::archive::Archive) -> Result<Summary, String> {
     use std::io::Write;
+    for folder in ["pages", "symbols", "underlays"] {
+        std::fs::create_dir(staging.join(folder)).map_err(e)?;
+    }
     for (path, bytes) in &archive.files {
         state::check_path(path)?;
         let target = staging.join(path);
@@ -165,8 +191,9 @@ fn write_and_verify(staging: &Path, archive: &ecad_exchange::archive::Archive) -
     }
     // The restored folder must be exactly a committed project.
     let v = state::verify(staging, &Quiet).map_err(e)?;
-    if v.committed.is_none() {
-        return Err("the archive has no committed manifest".into());
+    let manifest = state::read_manifest(staging).map_err(e)?.ok_or("the archive has no committed manifest")?;
+    if !manifest.content_matches_files() {
+        return Err("the restored content digest does not match the engineering file hashes".into());
     }
     if !v.clean() || !v.unexpected.is_empty() {
         return Err(format!("the restored project doesn't match its committed manifest: {}", v.summary()));
@@ -174,6 +201,7 @@ fn write_and_verify(staging: &Path, archive: &ecad_exchange::archive::Archive) -
     if v.committed.as_ref().map(ToString::to_string) != Some(archive.manifest.revision.clone()) {
         return Err("the archive's revision doesn't match its committed manifest".into());
     }
+    lc::validate_references(staging).map_err(e)?;
     let baselines = lc::baselines(staging).map_err(e)?;
     for (b, _) in &baselines {
         let integrity = lc::verify_baseline(staging, b, false).map_err(e)?;
@@ -186,6 +214,20 @@ fn write_and_verify(staging: &Path, archive: &ecad_exchange::archive::Archive) -
     if !report.intact() {
         return Err(format!("objects: {}", report.summary()));
     }
+    // Flush each containing directory before publishing the verified folder.
+    let folders: std::collections::BTreeSet<_> = archive
+        .files
+        .iter()
+        .filter_map(|(path, _)| Path::new(path).parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    for folder in folders.iter().rev() {
+        sync_folder(&staging.join(folder))?;
+    }
+    if staging.join(".ecad").is_dir() {
+        sync_folder(&staging.join(".ecad"))?;
+    }
+    sync_folder(staging)?;
     Ok(Summary {
         revision: archive.manifest.revision.clone(),
         files: archive.files.len(),
@@ -199,6 +241,14 @@ fn write_and_verify(staging: &Path, archive: &ecad_exchange::archive::Archive) -
 /// each), and unreferenced (listed, never deleted here). With `repair`, damaged objects are
 /// moved to `objects/damaged/`.
 pub fn verify_objects(dir: &Path, repair: bool) -> Result<objects::Report, String> {
+    // Quarantine must not race a lifecycle commit or object staging.
+    let _lock = if repair {
+        let lock = store::Lock::take(dir).map_err(e)?;
+        store::recover(dir).map_err(e)?;
+        Some(lock)
+    } else {
+        None
+    };
     let roots = lc::roots(dir).map_err(e)?;
     objects::verify(dir, &roots, repair).map_err(e)
 }

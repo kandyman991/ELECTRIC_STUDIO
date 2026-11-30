@@ -359,7 +359,7 @@ pub fn read_baseline(dir: &Path, id: &str) -> Result<(Baseline, BaselineRef)> {
     let bytes = state::read_workflow(dir, &path)?;
     let b: Baseline =
         serde_json::from_slice(&bytes).map_err(|source| ProjectError::Json { path: dir.join(&path), source })?;
-    if b.id != id {
+    if b.id != id || b.format != 1 {
         return Err(ProjectError::Canonical { path: dir.join(&path), reason: "its id doesn't match its name".into() });
     }
     for p in b.files.keys() {
@@ -418,7 +418,7 @@ pub fn read_package(dir: &Path, id: &str) -> Result<Package> {
     let bytes = state::read_workflow(dir, &path)?;
     let p: Package =
         serde_json::from_slice(&bytes).map_err(|source| ProjectError::Json { path: dir.join(&path), source })?;
-    if p.id != id {
+    if p.id != id || p.format != 1 {
         return Err(ProjectError::Canonical { path: dir.join(&path), reason: "its id doesn't match its name".into() });
     }
     Ok(p)
@@ -584,7 +584,7 @@ pub fn stage_baseline(dir: &Path, new: NewBaseline<'_>) -> Result<Baseline> {
         .and_then(|(_, b)| serde_json::from_slice::<serde_json::Value>(b).ok())
         .and_then(|v| v.get("format").and_then(serde_json::Value::as_u64))
         .unwrap_or(0) as u32;
-    Ok(Baseline {
+    let baseline = Baseline {
         format: 1,
         id: new.id,
         sequence: next_sequence(dir, BASELINES)?,
@@ -605,7 +605,12 @@ pub fn stage_baseline(dir: &Path, new: NewBaseline<'_>) -> Result<Baseline> {
         installed_from: new.installed_from,
         deviations: new.deviations,
         approval: new.approval,
-    })
+    };
+    let integrity = verify_baseline(dir, &baseline, false)?;
+    if !integrity.complete() {
+        return Err(ProjectError::Lifecycle { dir: dir.to_owned(), reason: integrity.summary() });
+    }
+    Ok(baseline)
 }
 
 thread_local! {
@@ -715,6 +720,45 @@ pub fn verify_baseline(dir: &Path, b: &Baseline, repair: bool) -> Result<Integri
     if digest != b.content {
         out.record.push("its file list doesn't match its recorded content".into());
     }
+    // The record is not an authority for its own dependency closure. Decode its
+    // engineering files and discover the pinned product revisions and their assets.
+    let unavailable = |name: &str| {
+        out.missing.iter().chain(&out.damaged).any(|(hash, _)| hash == name)
+    };
+    for document in &b.issued {
+        if !unavailable(&document.sha256)
+            && objects::read(dir, &document.sha256)?.is_some_and(|bytes| bytes.len() as u64 != document.size)
+        {
+            out.record.push(format!("issued {} size differs from its record", document.name));
+        }
+    }
+    if !b.files.values().any(|entry| unavailable(&entry.sha256)) {
+        match snapshot_project(dir, b) {
+            Ok(project) => {
+                for (product, problem) in project.missing_objects() {
+                    out.record.push(format!("{product}: {problem}"));
+                }
+                let roots = project.referenced_objects();
+                for name in roots.iter().filter(|name| !b.objects.contains_key(*name)) {
+                    out.record.push(format!("undeclared required object {name}"));
+                }
+                let required: BTreeMap<_, _> =
+                    roots.into_iter().map(|name| (name, format!("{}: engineering dependency", b.label()))).collect();
+                let extra = objects::verify(dir, &required, repair)?;
+                for missing in extra.missing {
+                    if !out.missing.iter().any(|(name, _)| name == &missing.0) {
+                        out.missing.push(missing);
+                    }
+                }
+                for damaged in extra.damaged {
+                    if !out.damaged.iter().any(|(name, _)| name == &damaged.0) {
+                        out.damaged.push(damaged);
+                    }
+                }
+            }
+            Err(e) => out.record.push(format!("invalid engineering snapshot: {e}")),
+        }
+    }
     Ok(out)
 }
 
@@ -725,12 +769,44 @@ pub fn baseline_files(dir: &Path, b: &Baseline) -> Result<Vec<(String, Vec<u8>)>
     if !integrity.complete() {
         return Err(ProjectError::Lifecycle { dir: dir.to_owned(), reason: integrity.summary() });
     }
+    snapshot_files(dir, b)
+}
+
+fn snapshot_files(dir: &Path, b: &Baseline) -> Result<Files> {
+    if b.format != 1 || state::digest(b.files.iter().map(|(p, e)| (p.as_str(), e.sha256.as_str()))) != b.content {
+        return Err(ProjectError::Lifecycle {
+            dir: dir.to_owned(),
+            reason: format!("{}: invalid baseline format or content digest", b.label()),
+        });
+    }
     let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (path, e) in &b.files {
+        let valid = match path.split_once('/') {
+            None => !path.starts_with('.') && path.ends_with(".json"),
+            Some((folder, file)) => {
+                ["pages", "symbols", "underlays"].contains(&folder)
+                    && !file.starts_with('.')
+                    && !file.contains('/')
+                    && file.ends_with(".json")
+            }
+        };
+        if !valid || state::check_path(path).is_err() || !seen.insert(path.to_lowercase()) {
+            return Err(ProjectError::Lifecycle {
+                dir: dir.to_owned(),
+                reason: format!("{}: invalid or colliding engineering path {path}", b.label()),
+            });
+        }
         let bytes = objects::read(dir, &e.sha256)?.ok_or_else(|| ProjectError::Lifecycle {
             dir: dir.to_owned(),
             reason: format!("{}: {path} is missing", b.label()),
         })?;
+        if bytes.len() as u64 != e.size {
+            return Err(ProjectError::Lifecycle {
+                dir: dir.to_owned(),
+                reason: format!("{}: {path} size differs from its record", b.label()),
+            });
+        }
         out.push((path.clone(), bytes));
     }
     Ok(out)
@@ -751,8 +827,20 @@ pub fn issued_document(dir: &Path, b: &Baseline, name: &str) -> Result<Vec<u8>> 
 /// Open a baseline as a read-only project (the same loader, the format readers of its
 /// version), refused when incomplete or damaged.
 pub fn load_baseline(dir: &Path, b: &Baseline) -> Result<ecad_model::Project> {
-    let files = baseline_files(dir, b)?;
+    let integrity = verify_baseline(dir, b, false)?;
+    if !integrity.complete() {
+        return Err(ProjectError::Lifecycle { dir: dir.to_owned(), reason: integrity.summary() });
+    }
+    snapshot_project(dir, b)
+}
+
+fn snapshot_project(dir: &Path, b: &Baseline) -> Result<ecad_model::Project> {
+    let files = snapshot_files(dir, b)?;
     let tmp = tempfile::tempdir().map_err(io(&std::env::temp_dir()))?;
+    for folder in ["pages", "symbols", "underlays"] {
+        let path = tmp.path().join(folder);
+        std::fs::create_dir(&path).map_err(io(&path))?;
+    }
     for (path, bytes) in &files {
         let target = tmp.path().join(path);
         if let Some(parent) = target.parent() {
@@ -760,9 +848,109 @@ pub fn load_baseline(dir: &Path, b: &Baseline) -> Result<ecad_model::Project> {
         }
         std::fs::write(&target, bytes).map_err(io(&target))?;
     }
+    if crate::format_of(tmp.path())? != b.project_format {
+        return Err(ProjectError::Lifecycle {
+            dir: dir.to_owned(),
+            reason: format!("{}: project format differs from its record", b.label()),
+        });
+    }
     let mut project = crate::load(tmp.path())?;
     crate::load_closure(dir, &mut project)?;
     Ok(project)
+}
+
+/// Validate lifecycle links independently of the manifest's byte-level integrity.
+/// Historical releases may remain after withdrawal; only the package's current release is active.
+pub fn validate_references(dir: &Path) -> Result<()> {
+    let all = baselines(dir)?;
+    let packages = packages(dir)?;
+    let invalid = |reason: String| ProjectError::Lifecycle { dir: dir.to_owned(), reason };
+    let resolve = |reference: &BaselineRef| {
+        all.iter()
+            .find(|(_, r)| r == reference)
+            .map(|(b, _)| b)
+            .ok_or_else(|| invalid(format!("missing or changed baseline reference {reference}")))
+    };
+    let mut sequences = std::collections::BTreeSet::new();
+    for (b, _) in &all {
+        if b.sequence == 0 || !sequences.insert(b.sequence) {
+            return Err(invalid(format!("invalid baseline sequence for {}", b.label())));
+        }
+        if let Some(id) = &b.package
+            && !packages.iter().any(|p| &p.id == id)
+        {
+            return Err(invalid(format!("{} names a missing package {id}", b.label())));
+        }
+        match (&b.installed_from, b.kind) {
+            (Some(reference), BaselineKind::AsBuilt) => {
+                let source = resolve(reference)?;
+                if !source.kind.is_release() || source.sequence >= b.sequence || source.package != b.package {
+                    return Err(invalid(format!("{} has an invalid installed release", b.label())));
+                }
+            }
+            (None, BaselineKind::AsBuilt) | (Some(_), _) => {
+                return Err(invalid(format!("{} has an invalid installation reference", b.label())));
+            }
+            _ => {}
+        }
+    }
+    sequences.clear();
+    let mut open = 0;
+    let revision = state::committed(dir)?;
+    for p in &packages {
+        if p.sequence == 0 || !sequences.insert(p.sequence) {
+            return Err(invalid(format!("invalid package sequence for {}", p.label())));
+        }
+        let base = resolve(&p.base)?;
+        let built = resolve(&p.as_built)?;
+        if !(base.kind.is_release() || base.kind == BaselineKind::AsBuilt) || built.kind != BaselineKind::AsBuilt {
+            return Err(invalid(format!("{} has an invalid base or as-built reference", p.label())));
+        }
+        if let Some(reference) = &p.release {
+            let released = resolve(reference)?;
+            if released.kind != BaselineKind::Revision || released.package.as_ref() != Some(&p.id) {
+                return Err(invalid(format!("{} has an invalid release reference", p.label())));
+            }
+        }
+        if let Some(reference) = &p.snapshot {
+            let snapshot = resolve(reference)?;
+            if snapshot.kind != BaselineKind::Package || snapshot.package.as_ref() != Some(&p.id) {
+                return Err(invalid(format!("{} has an invalid snapshot reference", p.label())));
+            }
+        }
+        if let Some(i) = &p.installation {
+            let installed = resolve(&i.as_built)?;
+            let released = resolve(&i.released)?;
+            if p.release.as_ref() != Some(&i.released)
+                || installed.kind != BaselineKind::AsBuilt
+                || installed.installed_from.as_ref() != Some(&i.released)
+                || released.package.as_ref() != Some(&p.id)
+            {
+                return Err(invalid(format!("{} has an invalid installation", p.label())));
+            }
+        }
+        let valid = match p.status {
+            PackageStatus::Proposed => p.approval.is_none() && p.release.is_none() && p.installation.is_none(),
+            PackageStatus::Approved => {
+                p.approval.as_ref().is_some_and(|a| a.revision == revision)
+                    && p.release.is_none()
+                    && p.installation.is_none()
+            }
+            PackageStatus::Released => p.approval.is_some() && p.release.is_some() && p.installation.is_none(),
+            PackageStatus::Installed => p.approval.is_some() && p.release.is_some() && p.installation.is_some(),
+            PackageStatus::Cancelled => p.approval.is_none() && p.snapshot.is_some() && p.installation.is_none(),
+        };
+        if !valid {
+            return Err(invalid(format!("{} has inconsistent lifecycle state", p.label())));
+        }
+        if p.status.is_open() {
+            open += 1;
+        }
+    }
+    if open > 1 {
+        return Err(invalid("more than one modification package is open".into()));
+    }
+    Ok(())
 }
 
 /// Every durable object something in the folder needs, with what needs it (D38's roots): the
@@ -774,10 +962,35 @@ pub fn roots(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     let mut project = crate::load(dir)?;
     crate::load_closure(dir, &mut project)?;
-    for name in project.referenced_objects() {
+    let required = project.referenced_objects();
+    let problems = project.missing_objects();
+    if required.iter().all(|n| project.objects.contains_key(n)) && !problems.is_empty() {
+        return Err(ProjectError::Lifecycle {
+            dir: dir.to_owned(),
+            reason: format!("invalid working project dependencies: {problems:?}"),
+        });
+    }
+    for name in required {
         out.insert(name, "the working project".to_owned());
     }
     for (b, _) in baselines(dir)? {
+        let project = snapshot_project(dir, &b)?;
+        let required = project.referenced_objects();
+        let problems = project.missing_objects();
+        if required.iter().all(|n| project.objects.contains_key(n)) && !problems.is_empty() {
+            return Err(ProjectError::Lifecycle {
+                dir: dir.to_owned(),
+                reason: format!("{}: invalid dependencies: {problems:?}", b.label()),
+            });
+        }
+        for name in required {
+            if !b.objects.contains_key(&name) {
+                return Err(ProjectError::Lifecycle {
+                    dir: dir.to_owned(),
+                    reason: format!("{}: undeclared required object {name}", b.label()),
+                });
+            }
+        }
         for (name, what) in b.needs() {
             out.entry(name).or_insert(what);
         }
@@ -830,7 +1043,11 @@ pub fn cleanup(dir: &Path, reviewed: &Cleanup, grace: std::time::Duration) -> Re
     if v.committed.is_some() && !v.clean() {
         return Err(ProjectError::External { dir: dir.to_owned(), summary: v.summary() });
     }
+    validate_references(dir)?;
     let fresh = plan_cleanup(dir, grace)?;
+    if !fresh.problems.intact() {
+        return Err(ProjectError::Lifecycle { dir: dir.to_owned(), reason: fresh.problems.summary() });
+    }
     let roots = roots(dir)?;
     let mut deleted = Vec::new();
     for name in reviewed.removable.iter().filter(|n| fresh.removable.contains(n)) {

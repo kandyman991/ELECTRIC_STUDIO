@@ -387,9 +387,9 @@ fn baselines_packages_reports_and_archives_from_the_command_line() {
     let d = Path::new(&dir);
     // The first release and installation are a person's (in the app).
     let person = Actor::Person { user: "engineer".into() };
-    let r = ecad_project::state::committed(d).unwrap();
+    let r = lifecycle::review_token(d).unwrap();
     let (_, released) = lifecycle::release(d, &person, &r, &BaselineOptions::default()).unwrap();
-    let r = ecad_project::state::committed(d).unwrap();
+    let r = lifecycle::review_token(d).unwrap();
     lifecycle::confirm_installation(d, &person, &released, None, &r, "As built").unwrap();
 
     let o = ecad(&["states", &dir]);

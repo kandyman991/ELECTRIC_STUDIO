@@ -12,9 +12,8 @@
 
 use super::{Session, load_editor_checked};
 use crate::change::Actor;
-use crate::lifecycle::{self, BaselineOptions, DeviationSet, Target};
+use crate::lifecycle::{self, BaselineOptions, DeviationSet, ReviewToken, Target};
 use crate::report::ChangeReport;
-use ecad_project::Revision;
 use ecad_project::lifecycle::{self as lc, BaselineRef};
 use ecad_project::state::{self, Quiet};
 use serde::{Deserialize, Serialize};
@@ -48,11 +47,11 @@ pub struct LifecycleReview {
 /// A review waiting for confirmation.
 #[derive(Clone, Debug)]
 pub(super) enum Pending {
-    Approve { revision: Revision, impact: String },
-    Release { revision: Revision, name: String },
-    Install { revision: Revision, released: BaselineRef, deviations: Option<Box<DeviationSet>>, name: String },
-    Cancel { revision: Revision },
-    Reopen { revision: Revision, package: String },
+    Approve { revision: ReviewToken, impact: String },
+    Release { revision: ReviewToken, name: String },
+    Install { revision: ReviewToken, released: BaselineRef, deviations: Option<Box<DeviationSet>>, name: String },
+    Cancel { revision: ReviewToken },
+    Reopen { revision: ReviewToken, package: String },
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +60,7 @@ pub(super) struct State {
     pub(super) pending: Option<Pending>,
     pub(super) review: Option<LifecycleReview>,
     pub(super) report: Option<String>,
+    review_editor_revision: Option<u64>,
 }
 
 fn report_lines(r: &ChangeReport) -> Vec<String> {
@@ -80,7 +80,7 @@ impl Session {
             }
             Err(e) => {
                 self.lifecycle.status = None;
-                self.editor.set_locked(None);
+                self.editor.set_locked(Some("Engineering states cannot be read; resolve the error before editing".into()));
                 self.message = Some(format!("Engineering states can't be read: {e}"));
             }
         }
@@ -92,6 +92,26 @@ impl Session {
             return false;
         }
         true
+    }
+
+    fn lifecycle_review_token(&mut self) -> Option<ReviewToken> {
+        self.lifecycle.pending = None;
+        self.lifecycle.review = None;
+        self.lifecycle.review_editor_revision = None;
+        match lifecycle::review_token(&self.dir) {
+            Ok(token) if token.revision == self.committed => {
+                self.lifecycle.review_editor_revision = Some(self.editor.revision());
+                Some(token)
+            }
+            Ok(_) => {
+                self.message = Some("The committed project changed: reopen it before review".into());
+                None
+            }
+            Err(e) => {
+                self.message = Some(e);
+                None
+            }
+        }
     }
 
     /// Reload the project after a transition that changed the working content.
@@ -138,14 +158,16 @@ impl Session {
         if !self.saved_first() {
             return;
         }
-        let revision = self.committed.clone();
+        let Some(revision) = self.lifecycle_review_token() else {
+            return;
+        };
         match lifecycle::package_report(&self.dir, &Quiet) {
             Ok((p, r)) => {
                 let blocked = r.is_empty() || p.status != lc::PackageStatus::Proposed;
                 self.lifecycle.review = Some(LifecycleReview {
                     action: "approve".into(),
                     title: format!("Approve {}", p.title),
-                    revision: revision.to_string(),
+                    revision: revision.revision.to_string(),
                     lines: report_lines(&r),
                     blocked,
                 });
@@ -159,7 +181,9 @@ impl Session {
         if !self.saved_first() {
             return;
         }
-        let revision = self.committed.clone();
+        let Some(revision) = self.lifecycle_review_token() else {
+            return;
+        };
         let gate = ecad_rules::release::validate(self.editor.project());
         let mut lines = vec![gate.summary(), ecad_rules::release::NOTE.to_owned()];
         if let Some(open) = self.lifecycle.status.as_ref().and_then(|s| s.open.clone()) {
@@ -169,7 +193,7 @@ impl Session {
         self.lifecycle.review = Some(LifecycleReview {
             action: "release".into(),
             title: "Release".into(),
-            revision: revision.to_string(),
+            revision: revision.revision.to_string(),
             lines,
             blocked: !gate.releasable(),
         });
@@ -182,7 +206,9 @@ impl Session {
         if !self.saved_first() {
             return;
         }
-        let revision = self.committed.clone();
+        let Some(revision) = self.lifecycle_review_token() else {
+            return;
+        };
         let found = lc::find_baseline(&self.dir, baseline).map_err(|e| e.to_string());
         let (b, released) = match found {
             Ok(x) => x,
@@ -216,7 +242,7 @@ impl Session {
         self.lifecycle.review = Some(LifecycleReview {
             action: "install".into(),
             title: format!("Confirm installation of {}", b.name),
-            revision: revision.to_string(),
+            revision: revision.revision.to_string(),
             lines,
             blocked: !b.kind.is_release(),
         });
@@ -228,7 +254,9 @@ impl Session {
         if !self.saved_first() {
             return;
         }
-        let revision = self.committed.clone();
+        let Some(revision) = self.lifecycle_review_token() else {
+            return;
+        };
         match lifecycle::package_report(&self.dir, &Quiet) {
             Ok((p, r)) => {
                 let mut lines = vec![format!(
@@ -240,7 +268,7 @@ impl Session {
                 self.lifecycle.review = Some(LifecycleReview {
                     action: "cancel".into(),
                     title: format!("Cancel {}", p.title),
-                    revision: revision.to_string(),
+                    revision: revision.revision.to_string(),
                     lines,
                     blocked: false,
                 });
@@ -254,7 +282,9 @@ impl Session {
         if !self.saved_first() {
             return;
         }
-        let revision = self.committed.clone();
+        let Some(revision) = self.lifecycle_review_token() else {
+            return;
+        };
         match lifecycle::preview_reopen(&self.dir, package) {
             Ok(plan) => {
                 let mut lines: Vec<String> = plan.conflicts.iter().map(|c| format!("Conflict: {c}")).collect();
@@ -262,7 +292,7 @@ impl Session {
                 self.lifecycle.review = Some(LifecycleReview {
                     action: "reopen".into(),
                     title: format!("Reopen {}", plan.package.title),
-                    revision: revision.to_string(),
+                    revision: revision.revision.to_string(),
                     lines,
                     blocked: !plan.conflicts.is_empty(),
                 });
@@ -274,6 +304,15 @@ impl Session {
 
     /// Confirm the review waiting.
     pub(super) fn confirm_lifecycle(&mut self) {
+        if !self.saved_first() {
+            self.dismiss_lifecycle();
+            return;
+        }
+        if self.lifecycle.review_editor_revision != Some(self.editor.revision()) {
+            self.dismiss_lifecycle();
+            self.message = Some("The editor changed: review the lifecycle action again".into());
+            return;
+        }
         let Some(pending) = self.lifecycle.pending.take() else {
             self.message = Some("Nothing to confirm".into());
             return;
