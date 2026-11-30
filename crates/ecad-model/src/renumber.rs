@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Scope {
     /// Every wire number, from the wire format, page by page.
     Wires,
+    TagScope(crate::numbering::TagScope),
     /// Every device tag `<prefix><n>`, per prefix, in drawing order.
     Devices,
     /// The terminal numbers of one strip, in drawing order. Undrawn groups keep theirs.
@@ -67,6 +68,7 @@ impl Project {
         let (changes, commands) = match scope {
             Scope::Wires => self.wire_renumbering(),
             Scope::Devices => self.device_renumbering(),
+            Scope::TagScope(scope) => self.scope_migration(scope)?,
             Scope::Terminals(strip) => self.terminal_renumbering(strip)?,
             Scope::Pages => self.page_renumbering(),
         };
@@ -84,6 +86,43 @@ impl Project {
             return Err(ModelError::StalePreview);
         }
         Ok(Command::Batch(r.commands.clone()))
+    }
+
+    fn scope_migration(&self, target: crate::numbering::TagScope) -> Result<(Vec<Change>, Vec<Command>)> {
+        use crate::numbering::Record;
+        if self.tag_scope == target {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut changes = vec![Change {
+            what: "Device numbering scope".into(),
+            from: self.tag_scope.label().into(),
+            to: target.label().into(),
+        }];
+        let mut commands = Vec::new();
+        let mut restore = Vec::new();
+        if target.is_project() {
+            for (records, reserved) in [(&self.numbering.reserved, true), (&self.numbering.retired, false)] {
+                for (id, note) in records {
+                    if let Identifier::SectionTag { tag, .. } = id {
+                        let global = Identifier::Tag { tag: tag.clone() };
+                        changes.push(Change {
+                            what: if reserved { "Reserved tag" } else { "Retired tag" }.into(),
+                            from: self.describe_identifier(id),
+                            to: tag.clone(),
+                        });
+                        let ids = vec![id.clone()];
+                        commands.push(if reserved { Command::Unreserve(ids) } else { Command::Reclaim(ids) });
+                        let records = vec![Record::new(global, note)];
+                        restore.push(if reserved { Command::Reserve(records) } else { Command::Retire(records) });
+                    }
+                }
+            }
+        }
+        commands.push(Command::SetTagScope(target));
+        commands.extend(restore);
+        let mut candidate = self.clone();
+        candidate.apply(Command::Batch(commands.clone()))?;
+        Ok((changes, commands))
     }
 
     fn wire_renumbering(&self) -> (Vec<Change>, Vec<Command>) {
@@ -131,7 +170,7 @@ impl Project {
     fn device_renumbering(&self) -> (Vec<Change>, Vec<Command>) {
         let pages = self.page_index();
         // Tags `<prefix><n>` by prefix; others keep theirs.
-        let mut series: BTreeMap<String, Vec<(Option<Place>, u64, DeviceId)>> = BTreeMap::new();
+        let mut series: BTreeMap<_, Vec<(Option<Place>, u64, DeviceId)>> = BTreeMap::new();
         for d in self.devices.values() {
             let digits = d.tag.len() - d.tag.trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let (prefix, n) = d.tag.split_at(d.tag.len() - digits);
@@ -140,27 +179,37 @@ impl Project {
             }
             let Ok(n) = n.parse::<u64>() else { continue };
             let first = self.functions_of(d.id).filter_map(|f| self.place_of(f.id, &pages)).min();
-            series.entry(prefix.to_owned()).or_default().push((first, n, d.id));
+            let section = if self.tag_scope.is_project() { None } else { d.section };
+            series.entry((section, prefix.to_owned())).or_default().push((first, n, d.id));
+        }
+        // Fixed names and the proposed names already assigned constrain the next candidate.
+        // Old names of devices in the plan are vacated before applying the final names.
+        let mut proposed = self.clone();
+        for (_, _, id) in series.values().flatten() {
+            proposed.devices.remove(id);
         }
         let mut renames = Vec::new();
-        for (prefix, mut members) in series {
+        for ((section, prefix), mut members) in series {
             // Drawn in drawing order, then undrawn by their number.
             members.sort_by_key(|(place, n, id)| (place.is_none(), *place, *n, *id));
-            let ours: BTreeSet<DeviceId> = members.iter().map(|m| m.2).collect();
             let mut n = 0u64;
             for (_, _, id) in members {
+                let Some(device) = self.devices.get(&id) else { continue };
                 let tag = loop {
                     n += 1;
                     let t = format!("{prefix}{n}");
-                    let other = self.device_by_tag(&t).is_some_and(|d| !ours.contains(&d.id));
-                    if !other && self.available(&Identifier::Tag { tag: t.clone() }) {
+                    if proposed.tag_name_conflict(&t, device.section, device.location, None).is_none()
+                        && proposed.check_tag_available(section, &t).is_ok()
+                    {
                         break t;
                     }
                 };
-                let old = self.devices.get(&id).map(|d| d.tag.clone()).unwrap_or_default();
-                if tag != old {
-                    renames.push((id, old, tag));
+                if tag != device.tag {
+                    renames.push((id, device.tag.clone(), tag.clone()));
                 }
+                let mut device = device.clone();
+                device.tag = tag;
+                proposed.devices.insert(id, device);
             }
         }
         // Through temporary names, so no two devices share a tag on the way.
@@ -170,7 +219,13 @@ impl Project {
                 id: *id,
                 tag: temporary(format!("~renumbering~{}", id.0), |tag| {
                     let key = Identifier::Tag { tag: tag.into() };
-                    self.available(&key) && !self.in_use(&key)
+                    let section = self.devices.get(id).and_then(|d| d.section);
+                    let location = self.devices.get(id).and_then(|d| d.location);
+                    self.available(&key)
+                        && !self.in_use(&key)
+                        && self.check_tag_available(section, tag).is_ok()
+                        && self.tag_name_conflict(tag, section, location, Some(*id)).is_none()
+                        && proposed.tag_name_conflict(tag, section, location, Some(*id)).is_none()
                 }),
             })
             .collect();

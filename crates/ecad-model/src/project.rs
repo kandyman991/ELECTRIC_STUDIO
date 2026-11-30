@@ -183,6 +183,9 @@ pub struct Device {
     pub id: DeviceId,
     /// IEC 81346 reference designation, e.g. `-K1` or `=A1+B2-K1`.
     pub tag: String,
+    /// Once shown with its full designation, a device keeps that drawing convention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub qualified_label: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Catalogue parts this device is built from, with quantities.
@@ -205,6 +208,7 @@ impl Device {
         Device {
             id,
             tag: tag.to_owned(),
+            qualified_label: false,
             description: description.to_owned(),
             parts: Vec::new(),
             section: None,
@@ -549,6 +553,11 @@ pub enum Command {
         id: DeviceId,
         tag: String,
     },
+    /// Restore the drawing-label convention when undoing a rename.
+    SetDeviceLabelQualification {
+        id: DeviceId,
+        qualified: bool,
+    },
     SetDescription {
         id: DeviceId,
         description: String,
@@ -746,6 +755,7 @@ pub enum Command {
     /// Explicitly allow retired identifiers to be used again.
     Reclaim(Vec<crate::numbering::Identifier>),
     SetNumberingPolicies(crate::numbering::Policies),
+    SetTagScope(crate::numbering::TagScope),
     /// Mark a device safety-related, or unmark it (a person's act: assistants can't weaken a
     /// safety classification, D19).
     SetSafetyRelated {
@@ -842,8 +852,8 @@ pub enum ModelError {
     StructureTooDeep(usize),
     #[error("a project can't have more than {0} sections or locations")]
     StructureTooLarge(usize),
-    #[error("`{0}` would name two devices ({1} and {2}): rename one, or change its section or location")]
-    AmbiguousDesignation(String, String, String),
+    #[error("`{0}` would name two devices (id:{first} and id:{second}): choose a different tag or a print convention that distinguishes them", first = .1.0, second = .2.0)]
+    AmbiguousDesignation(String, DeviceId, DeviceId),
     #[error("{0}: a terminal group is renamed whole or not at all")]
     InvalidReconciliation(String),
     #[error("no page {0:?}")]
@@ -1062,6 +1072,9 @@ pub struct Project {
     /// Which operation classes trusted automation may apply (D42); `project.json`.
     #[serde(default, skip_serializing_if = "crate::policy::Automation::is_empty")]
     pub automation: crate::policy::Automation,
+    /// Product-tag namespace, selected through a previewed numbering migration.
+    #[serde(default, skip_serializing_if = "crate::numbering::TagScope::is_project")]
+    pub tag_scope: crate::numbering::TagScope,
     /// Numbering policies, reserved and retired identifiers, bounded resources (S0,
     /// `numbering.json`).
     #[serde(default, skip_serializing_if = "crate::numbering::Numbering::is_empty")]
@@ -1126,8 +1139,15 @@ impl Project {
     pub fn device(&self, id: DeviceId) -> Result<&Device> {
         self.devices.get(&id).ok_or(ModelError::NoDevice(id))
     }
+    /// Look up a unique product tag. An ambiguous tag cannot identify a device.
     pub fn device_by_tag(&self, tag: &str) -> Option<&Device> {
-        self.devices.values().find(|d| d.tag == tag)
+        let mut matches = self.devices.values().filter(|d| d.tag == tag);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub(crate) fn tag_in_use(&self, tag: &str) -> bool {
+        self.devices.values().any(|d| d.tag == tag)
     }
     pub fn function(&self, id: FunctionId) -> Result<&Function> {
         self.functions.get(&id).ok_or(ModelError::NoFunction(id))
@@ -1176,7 +1196,7 @@ impl Project {
         if f.node.is_none() {
             self.device(f.device)?;
         }
-        Ok((self.label_of(f).to_owned(), self.designation(f, &r.point).to_owned()))
+        Ok((self.drawing_selector(f), self.designation(f, &r.point).to_owned()))
     }
 
     // ---- cross-references ----
@@ -1428,6 +1448,10 @@ impl Project {
     }
 
     /// The name a drawing is labelled with: its node's name, or its device's tag.
+    pub fn drawing_label(&self, f: &Function) -> String {
+        if f.node.is_some() { self.label_of(f).to_owned() } else { self.device_label(f.device) }
+    }
+
     pub fn label_of(&self, f: &Function) -> &str {
         match f.node {
             Some(n) => self.nodes.get(&n).map_or("", |n| n.name.as_str()),
@@ -1444,6 +1468,11 @@ impl Project {
     /// the point's own name (node drawings, a point without a terminal).
     pub fn designation<'a>(&'a self, f: &'a Function, point: &'a str) -> &'a str {
         f.terminals.get(point).and_then(|t| self.terminals.get(t)).map_or(point, |t| t.designation.as_str())
+    }
+
+    /// The reference used to address the equipment behind a drawing in an operation.
+    pub fn drawing_selector(&self, f: &Function) -> String {
+        if f.node.is_some() { self.label_of(f).to_owned() } else { self.device_selector(f.device) }
     }
 
     /// Whether a wire not drawn yet ends on `e`.
@@ -1474,7 +1503,7 @@ impl Project {
     pub fn describe_end(&self, e: &crate::Endpoint) -> (String, String) {
         match e {
             crate::Endpoint::Terminal(t) => match self.terminals.get(t) {
-                Some(t) => (self.device(t.device).map(|d| d.tag.clone()).unwrap_or_default(), t.designation.clone()),
+                Some(t) => (self.device_selector(t.device), t.designation.clone()),
                 None => (String::new(), String::new()),
             },
             crate::Endpoint::Node(n) => (self.nodes.get(n).map(|n| n.name.clone()).unwrap_or_default(), String::new()),
@@ -1841,7 +1870,7 @@ impl Project {
         (1..)
             .map(|n| format!("{prefix}{n}"))
             .find(|t| {
-                self.device_by_tag(t).is_none()
+                !self.tag_in_use(t)
                     && !self.nodes.values().any(|n| n.name == *t)
                     && self.available(&crate::numbering::Identifier::Tag { tag: t.clone() })
             })
@@ -1869,7 +1898,7 @@ impl Project {
         // One device: checked against the others; a structure or convention change: all.
         let one = match &cmd {
             Command::AddDevice(d) => Some(Some(d.id)),
-            Command::RenameDevice { id, .. } => Some(Some(*id)),
+            Command::RenameDevice { id, .. } | Command::SetDeviceLabelQualification { id, .. } => Some(Some(*id)),
             Command::AssignDevice { device, .. } => Some(Some(*device)),
             Command::UpdateSection(_)
             | Command::UpdateLocation(_)
@@ -1893,14 +1922,15 @@ impl Project {
 
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
-            Command::AddDevice(d) => {
+            Command::AddDevice(mut d) => {
                 if self.devices.contains_key(&d.id) {
                     return Err(ModelError::DuplicateId(d.id.0));
                 }
                 self.check_part_refs(&d.parts)?;
-                self.check_tag(&d.tag, None)?;
+                self.check_tag(&d.tag, d.section, None)?;
                 self.check_assignment(d.section, d.location)?;
                 let id = d.id;
+                d.qualified_label |= self.short_label_taken(&d.tag, id);
                 self.devices.insert(id, d);
                 Ok(Command::RemoveDevice(id))
             }
@@ -1922,10 +1952,22 @@ impl Project {
                 Ok(Command::AddDevice(d))
             }
             Command::RenameDevice { id, tag } => {
-                self.check_tag(&tag, Some(id))?;
+                self.check_tag(&tag, self.device(id)?.section, Some(id))?;
+                let qualify = self.short_label_taken(&tag, id);
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
                 let old = std::mem::replace(&mut d.tag, tag);
-                Ok(Command::RenameDevice { id, tag: old })
+                let rename = Command::RenameDevice { id, tag: old };
+                if qualify && !d.qualified_label {
+                    d.qualified_label = true;
+                    Ok(Command::Batch(vec![rename, Command::SetDeviceLabelQualification { id, qualified: false }]))
+                } else {
+                    Ok(rename)
+                }
+            }
+            Command::SetDeviceLabelQualification { id, qualified } => {
+                let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
+                let previous = std::mem::replace(&mut d.qualified_label, qualified);
+                Ok(Command::SetDeviceLabelQualification { id, qualified: previous })
             }
             Command::SetDescription { id, description } => {
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
@@ -2658,6 +2700,7 @@ impl Project {
             | Command::Unreserve(_)
             | Command::Retire(_)
             | Command::Reclaim(_)
+            | Command::SetTagScope(_)
             | Command::SetNumberingPolicies(_)
             | Command::SetCapacity { .. }) => self.apply_numbering(cmd),
             Command::ReplaceDevice { id, parts, designations } => self.apply_replace(id, parts, designations),
@@ -2705,15 +2748,21 @@ impl Project {
         }
     }
 
-    fn check_tag(&self, tag: &str, except: Option<DeviceId>) -> Result<()> {
+    pub(crate) fn check_tag(&self, tag: &str, section: Option<SectionId>, except: Option<DeviceId>) -> Result<()> {
         if tag.trim().is_empty() {
             return Err(ModelError::EmptyTag);
         }
-        match self.device_by_tag(tag) {
-            Some(d) if Some(d.id) != except => Err(ModelError::DuplicateTag(tag.to_owned())),
-            Some(_) => Ok(()),
-            None => self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() }),
+        if self
+            .devices
+            .values()
+            .any(|d| d.tag == tag && Some(d.id) != except && (self.tag_scope.is_project() || d.section == section))
+        {
+            return Err(ModelError::DuplicateTag(tag.to_owned()));
         }
+        if except.and_then(|id| self.devices.get(&id)).is_some_and(|d| d.tag == tag && d.section == section) {
+            return Ok(());
+        }
+        self.check_tag_available(section, tag)
     }
 
     /// A numbered physical group has one designation, unique on its device, even undrawn.

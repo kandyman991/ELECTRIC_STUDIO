@@ -424,7 +424,7 @@ impl Impact {
 }
 
 fn tag_of(p: &Project, d: ecad_model::DeviceId) -> String {
-    p.device(d).map(|d| d.tag.clone()).unwrap_or_default()
+    p.device_label(d)
 }
 
 /// The impact of going from `before` to `after` (a change set's preview, or outside changes'
@@ -438,18 +438,19 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     let ids: BTreeSet<_> = before.devices.keys().chain(after.devices.keys()).copied().collect();
     for id in ids {
         let (a, b) = (before.devices.get(&id), after.devices.get(&id));
-        if a == b {
+        let before_label = before.device_label(id);
+        let after_label = after.device_label(id);
+        if a == b && before_label == after_label {
             continue;
         }
         changed_devices.insert(id);
-        let show = |d: Option<&ecad_model::Device>| d.map(|d| d.tag.clone()).unwrap_or_default();
         let change = match (a, b) {
             (None, _) => "added",
             (_, None) => "removed",
             (Some(x), Some(y)) if x.tag != y.tag => "renamed",
             _ => "changed",
         };
-        i.devices.push(Item { id: id.0.to_string(), change: change.into(), before: show(a), after: show(b) });
+        i.devices.push(Item { id: id.0.to_string(), change: change.into(), before: before_label, after: after_label });
     }
     let tids: BTreeSet<_> = before.terminals.keys().chain(after.terminals.keys()).copied().collect();
     for id in tids {
@@ -603,11 +604,18 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         }
     }
     for (id, item) in before.panel_items.iter().chain(&after.panel_items) {
-        if before.panel_items.get(id) != after.panel_items.get(id) {
-            pages.insert(item.page);
-            if let ecad_model::PanelItemKind::Device { device } = item.kind {
+        let item_changed = before.panel_items.get(id) != after.panel_items.get(id);
+        if let ecad_model::PanelItemKind::Device { device } = item.kind {
+            // A footprint can show a changed device label without its placement changing.
+            if changed_devices.contains(&device) {
+                pages.insert(item.page);
+            }
+            if item_changed {
                 changed_devices.insert(device);
             }
+        }
+        if item_changed {
+            pages.insert(item.page);
         }
     }
     for (id, location) in before.boxes.iter().chain(&after.boxes) {
@@ -624,6 +632,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     names.dedup();
     i.pages = names;
     for (what, differs) in [
+        ("device numbering scope", before.tag_scope != after.tag_scope),
         ("nodes", before.nodes != after.nodes),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),

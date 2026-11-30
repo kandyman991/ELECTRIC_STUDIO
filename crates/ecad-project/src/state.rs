@@ -589,6 +589,9 @@ fn commit_inner(
         Some(m) if m.content != content || reconcile => crate::lifecycle::gate(dir, extras, m)?,
         _ => Vec::new(),
     };
+    if !reconcile {
+        super::backup_before_format_upgrade(dir, files)?;
+    }
     write_objects(dir, &entries)?;
     let (project, generation) = match &old {
         Some(m) if m.content == content && !reconcile => (m.project.clone(), m.generation),

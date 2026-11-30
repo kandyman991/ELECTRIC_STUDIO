@@ -76,7 +76,7 @@ impl Session {
     pub(super) fn structure_info(&self) -> StructureInfo {
         let p = self.editor.project();
         let devices = |pred: &dyn Fn(&ecad_model::Device) -> bool| {
-            let mut v: Vec<String> = p.devices.values().filter(|d| pred(d)).map(|d| d.tag.clone()).collect();
+            let mut v: Vec<String> = p.devices.values().filter(|d| pred(d)).map(|d| p.device_selector(d.id)).collect();
             v.sort();
             v
         };

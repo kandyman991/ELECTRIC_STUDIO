@@ -20,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+/// Prefix for an explicit device UUID in a textual reference.
+pub const ID_SELECTOR: &str = "id:";
+
 /// A functional section: a function the machine performs, independent of where it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
@@ -362,13 +365,40 @@ impl Project {
     /// tag and the project's convention (D3, D4). A device in neither is its tag.
     pub fn full_designation(&self, device: DeviceId) -> String {
         let Ok(d) = self.device(device) else { return String::new() };
+        self.designation_for(&d.tag, d.section, d.location)
+    }
+
+    fn designation_for(&self, tag: &str, section: Option<SectionId>, location: Option<LocationId>) -> String {
         let c = &self.structure.convention;
-        let function = d.section.filter(|_| c.section).map(|s| self.section_designation(s)).unwrap_or_default();
-        let location = d.location.filter(|_| c.location).map(|l| self.location_designation(l)).unwrap_or_default();
+        let function = section.filter(|_| c.section).map(|s| self.section_designation(s)).unwrap_or_default();
+        let location = location.filter(|_| c.location).map(|l| self.location_designation(l)).unwrap_or_default();
         match c.order {
-            Order::FunctionFirst => format!("{function}{location}{}", d.tag),
-            Order::LocationFirst => format!("{location}{function}{}", d.tag),
+            Order::FunctionFirst => format!("{function}{location}{tag}"),
+            Order::LocationFirst => format!("{location}{function}{tag}"),
         }
+    }
+
+    /// Check a candidate against the printed and raw names of other devices.
+    pub(crate) fn tag_name_conflict(
+        &self,
+        tag: &str,
+        section: Option<SectionId>,
+        location: Option<LocationId>,
+        except: Option<DeviceId>,
+    ) -> Option<(String, DeviceId)> {
+        let full = self.designation_for(tag, section, location);
+        for other in self.devices.values().filter(|d| Some(d.id) != except) {
+            if other.tag == full || (other.tag == tag && (self.tag_scope.is_project() || other.section == section)) {
+                return Some((other.tag.clone(), other.id));
+            }
+            if tag.ends_with(&other.tag) || full.ends_with(&other.tag) {
+                let printed = self.full_designation(other.id);
+                if printed == tag || printed == full {
+                    return Some((printed, other.id));
+                }
+            }
+        }
+        None
     }
 
     /// The section with this designation (`=CONV.DRV`, or `CONV.DRV`), case-insensitively.
@@ -527,6 +557,9 @@ impl Project {
     /// full designation of another (F01). Without sections and locations every full
     /// designation is its tag, which is unique already.
     pub fn check_designations(&self) -> Result<()> {
+        if !self.tag_scope.is_project() {
+            return self.check_numbering_scope(self.tag_scope);
+        }
         if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
             return Ok(());
         }
@@ -537,8 +570,7 @@ impl Project {
             for name in [d.tag.clone(), self.full_designation(d.id)] {
                 match names.get(&name) {
                     Some(other) if *other != d.id => {
-                        let other = self.devices.get(other).map(|o| o.tag.clone()).unwrap_or_default();
-                        return Err(ModelError::AmbiguousDesignation(name, other, d.tag.clone()));
+                        return Err(self.designation_conflict(&name, *other, d.id));
                     }
                     _ => {
                         names.insert(name, d.id);
@@ -553,27 +585,104 @@ impl Project {
     /// ends with its tag, so only devices in a section or location whose tag ends one of this
     /// device's names need their designation computed.
     pub fn check_device_names(&self, id: DeviceId) -> Result<()> {
-        if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
-            return Ok(());
-        }
         let Some(d) = self.devices.get(&id) else { return Ok(()) };
-        let full = self.full_designation(id);
-        for o in self.devices.values().filter(|o| o.id != id) {
-            let clash = if o.tag == d.tag || o.tag == full {
-                Some(o.tag.clone())
-            } else if (o.section.is_some() || o.location.is_some())
-                && (d.tag.ends_with(&o.tag) || full.ends_with(&o.tag))
-            {
-                let theirs = self.full_designation(o.id);
-                (theirs == d.tag || theirs == full).then_some(theirs)
-            } else {
-                None
+        if let Some((name, other)) = self.tag_name_conflict(&d.tag, d.section, d.location, Some(id)) {
+            return Err(self.designation_conflict(&name, other, id));
+        }
+        if !d.qualified_label && self.short_label_taken(&d.tag, id) {
+            return Err(ModelError::DuplicateTag(d.tag.clone()));
+        }
+        Ok(())
+    }
+
+    /// Check the proposed numbering scope against the actual print convention. Preview
+    /// callers may supply a candidate project without touching the working copy.
+    pub fn check_numbering_scope(&self, scope: crate::numbering::TagScope) -> Result<()> {
+        use crate::numbering::TagScope;
+        let mut tags = BTreeMap::new();
+        let mut short = BTreeMap::new();
+        let mut printed = BTreeMap::new();
+        for d in self.devices.values() {
+            self.check_assignment(d.section, d.location)?;
+            let section = match scope {
+                TagScope::Project => None,
+                TagScope::Section => d.section,
             };
-            if let Some(name) = clash {
-                return Err(ModelError::AmbiguousDesignation(name, o.tag.clone(), d.tag.clone()));
+            if let Some(other) = tags.insert((section, d.tag.as_str()), d.id) {
+                return Err(self.designation_conflict(&d.tag, other, d.id));
+            }
+            if !d.qualified_label
+                && let Some(other) = short.insert(d.tag.as_str(), d.id)
+            {
+                return Err(self.designation_conflict(&d.tag, other, d.id));
+            }
+            let full = self.full_designation(d.id);
+            if let Some(other) = printed.insert(full.clone(), d.id) {
+                return Err(self.designation_conflict(&full, other, d.id));
+            }
+        }
+        // A legacy textual tag must never shadow the qualified selector of another
+        // device. A repeated bare tag can only be used with explicit scope or identity.
+        for d in self.devices.values() {
+            if let Some(other) = printed.get(&d.tag)
+                && *other != d.id
+            {
+                return Err(self.designation_conflict(&d.tag, *other, d.id));
             }
         }
         Ok(())
+    }
+
+    fn designation_conflict(&self, name: &str, first: DeviceId, second: DeviceId) -> ModelError {
+        ModelError::AmbiguousDesignation(name.to_owned(), first, second)
+    }
+
+    pub(crate) fn short_label_taken(&self, tag: &str, except: DeviceId) -> bool {
+        !self.tag_scope.is_project()
+            && self.devices.values().any(|d| d.id != except && !d.qualified_label && d.tag == tag)
+    }
+
+    /// The stable label shown on drawings, independent of other devices being added or deleted.
+    pub fn device_label(&self, id: DeviceId) -> String {
+        let Ok(d) = self.device(id) else { return String::new() };
+        if d.qualified_label { self.full_designation(id) } else { d.tag.clone() }
+    }
+
+    /// An unambiguous text reference for queries and diagnostics.
+    pub fn device_selector(&self, id: DeviceId) -> String {
+        if self.tag_scope.is_project() { self.device_label(id) } else { self.full_designation(id) }
+    }
+
+    /// Resolve a textual equipment reference across the UUID, tag and designation namespaces.
+    /// A reference matching multiple devices must be qualified by the caller.
+    pub fn device_reference(&self, reference: &str) -> std::result::Result<Option<DeviceId>, String> {
+        let r = reference.trim();
+        // By identity: the explicit `id:<UUID>` or a bare UUID.
+        let id_text = r.strip_prefix(ID_SELECTOR).unwrap_or(r);
+        let by_id = Uuid::parse_str(id_text.trim()).ok().map(DeviceId).filter(|d| self.devices.contains_key(d));
+        let mut matches = self.devices_named(r);
+        if r.starts_with(ID_SELECTOR) && by_id.is_none() && matches.is_empty() {
+            return Err(format!("`{r}`: no device has that id"));
+        }
+        // By text, always: a tag or full designation equal to the reference, even if it reads as
+        // a UUID or starts with `id:`.
+        matches.extend(by_id);
+        matches.sort();
+        matches.dedup();
+        match matches.as_slice() {
+            [] => Ok(None),
+            [d] => Ok(Some(*d)),
+            many => {
+                let which: Vec<String> =
+                    many.iter().map(|d| format!("{} ({ID_SELECTOR}{})", self.device_selector(*d), d.0)).collect();
+                let selector = if self.tag_scope.is_project() { "by" } else { "by full designation or by" };
+                Err(format!(
+                    "`{r}` names {} devices: {}; name one {selector} `{ID_SELECTOR}<UUID>`",
+                    many.len(),
+                    which.join(", ")
+                ))
+            }
+        }
     }
 
     /// The devices a reference names: by tag or by full designation (normally one; more only
@@ -628,6 +737,11 @@ impl Project {
                 }
                 if let Some(d) = self.devices.values().find(|d| d.section == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
+                }
+                if self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(
+                    |key| matches!(key, crate::Identifier::SectionTag { section: Some(section), .. } if *section == id),
+                ) {
+                    return Err(ModelError::StructureInUse(designation, "has reserved or retired device tags".into()));
                 }
                 let s = self.structure.sections.remove(&id).ok_or(ModelError::NoSection(id))?;
                 if !retire {
@@ -705,6 +819,10 @@ impl Project {
             }
             Command::AssignDevice { device, section, location } => {
                 self.check_assignment(section, location)?;
+                let current = self.device(device)?;
+                if current.section != section && !self.tag_scope.is_project() {
+                    self.check_tag(&current.tag, section, Some(device))?;
+                }
                 let d = self.devices.get_mut(&device).ok_or(ModelError::NoDevice(device))?;
                 let old = Command::AssignDevice { device, section: d.section, location: d.location };
                 d.section = section;
@@ -864,14 +982,22 @@ impl Project {
         self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() })
     }
 
-    /// Devices whose printed designation differs between `self` and `after` (a relabelling,
-    /// D3): (device, before, after), for devices in both.
+    /// Relabelling (D3) for devices in both projects: changed full designations, or
+    /// drawing labels that change when a section-scoped tag becomes ambiguous or unique.
     pub fn relabelled(&self, after: &Project) -> Vec<(DeviceId, String, String)> {
+        let scoped = !self.tag_scope.is_project() || !after.tag_scope.is_project();
         self.devices
             .keys()
             .filter(|d| after.devices.contains_key(d))
             .filter_map(|d| {
                 let (a, b) = (self.full_designation(*d), after.full_designation(*d));
+                if a != b {
+                    return Some((*d, a, b));
+                }
+                if !scoped {
+                    return None;
+                }
+                let (a, b) = (self.device_label(*d), after.device_label(*d));
                 (a != b).then_some((*d, a, b))
             })
             .collect()

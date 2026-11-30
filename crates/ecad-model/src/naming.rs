@@ -148,6 +148,11 @@ impl Project {
     /// The tag for a new device drawn with `symbol` on `page`. Potential and interruption points
     /// and junctions are names, not device tags: they keep their own prefix (`L+1`, `I1`, `J1`).
     pub fn new_tag(&self, symbol: &SymbolId, page: PageId) -> String {
+        self.new_tag_in_section(symbol, page, None)
+    }
+
+    /// Allocate for an exact destination; a missing section is refused by placement.
+    pub fn new_tag_in_section(&self, symbol: &SymbolId, page: PageId, section: Option<crate::SectionId>) -> String {
         let (prefix, role) = match self.symbol(symbol) {
             Ok(s) => (s.tag_prefix.clone(), s.role),
             Err(_) => ("-".to_owned(), Role::Single),
@@ -160,11 +165,29 @@ impl Project {
             Some((before, width, after)) => self.next_in_series(
                 crate::numbering::Kind::Tag,
                 (&before, width, &after),
-                |t| self.device_by_tag(t).is_some() || self.nodes.values().any(|n| n.name == t),
-                self.devices.values().map(|d| d.tag.clone()),
-                |tag| crate::numbering::Identifier::Tag { tag },
+                |t| {
+                    self.tag_name_conflict(t, section, None, None).is_some()
+                        || self.nodes.values().any(|n| n.name == t)
+                        || !self.available(&crate::Identifier::Tag { tag: t.to_owned() })
+                },
+                self.devices
+                    .values()
+                    .filter(|d| self.tag_scope.is_project() || d.section == section)
+                    .map(|d| d.tag.clone()),
+                |tag| self.tag_key(section, tag),
             ),
-            None => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),
+            None if self.node_kind_of(symbol).is_some() => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),
+            None => {
+                let prefix = if prefix.is_empty() { "-" } else { &prefix };
+                (1..)
+                    .map(|n| format!("{prefix}{n}"))
+                    .find(|t| {
+                        self.tag_name_conflict(t, section, None, None).is_none()
+                            && !self.nodes.values().any(|n| n.name == *t)
+                            && self.check_tag_available(section, t).is_ok()
+                    })
+                    .unwrap_or_default()
+            }
         }
     }
 

@@ -129,8 +129,7 @@ fn numbering(p: &Project, json: bool) -> Result<ExitCode, String> {
     let list = |m: &std::collections::BTreeMap<ecad_model::Identifier, String>| -> Vec<(String, String)> {
         m.iter().map(|(id, note)| (p.describe_identifier(id), note.clone())).collect()
     };
-    let capacities: Vec<(String, u32)> =
-        n.capacities.iter().map(|(d, c)| (p.device(*d).map(|d| d.tag.clone()).unwrap_or_default(), *c)).collect();
+    let capacities: Vec<(String, u32)> = n.capacities.iter().map(|(d, c)| (p.device_selector(*d), *c)).collect();
     if json {
         let policies: serde_json::Map<String, serde_json::Value> = Kind::ALL
             .iter()

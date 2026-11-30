@@ -220,7 +220,7 @@ struct Fields {
     description: String,
     number: String,
     /// "Belongs to" device tag for a contact.
-    owner: String,
+    owner: ContactOwnerField,
     /// A wire's cross-section, colour, cable and core.
     cross_section: String,
     colour: String,
@@ -230,6 +230,28 @@ struct Fields {
     address: String,
     plc_symbol: String,
     comment: String,
+}
+
+#[derive(Default)]
+struct ContactOwnerField {
+    designation: String,
+    text: String,
+}
+
+impl ContactOwnerField {
+    fn sync(&mut self, designation: &str) {
+        if self.designation != designation {
+            designation.clone_into(&mut self.designation);
+            self.text.clone_from(&self.designation);
+        }
+    }
+
+    fn finish_edit(&mut self, lost_focus: bool) -> Option<String> {
+        if !lost_focus || self.text.trim() == self.designation {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.text, self.designation.clone()))
+    }
 }
 
 /// Ask for a project folder with the system's folder picker.
@@ -464,8 +486,8 @@ impl App {
     fn inspector(&mut self, ui: &mut egui::Ui, frame: &Frame) {
         ui.heading("Selection");
         let key = frame.selection.as_ref().map(|sel| match sel {
-            SelectionInfo::Device { tag, description, symbol, terminal, plc, .. } => {
-                format!("device {tag} {description} {symbol} {terminal:?} {plc:?}")
+            SelectionInfo::Device { device_id, tag, description, symbol, terminal, plc, .. } => {
+                format!("device {device_id:?} {tag} {description} {symbol} {terminal:?} {plc:?}")
             }
             SelectionInfo::Wire { number, from, to, cross_section, colour, cable, core, .. } => {
                 format!("wire {from} {to} {number:?} {cross_section} {colour} {cable} {core}")
@@ -509,6 +531,7 @@ impl App {
         let mut events = Vec::new();
         match &frame.selection {
             Some(SelectionInfo::Device {
+                device_id,
                 tag,
                 description,
                 symbol,
@@ -536,11 +559,13 @@ impl App {
                 if *section_safety_related {
                     ui.small(format!("Safety-related through its section {section}"));
                 }
-                if !frame.structure.sections.is_empty() || !frame.structure.locations.is_empty() {
+                if !device_id.is_none()
+                    && (!frame.structure.sections.is_empty() || !frame.structure.locations.is_empty())
+                {
                     ui.small(format!("Designation: {designation}"));
                     let assign = |key: &str, value: &str| UiEvent::Structure {
                         op: "assign_device".into(),
-                        args: serde_json::json!({ "tag": tag, key: value }),
+                        args: serde_json::json!({ "tag": format!("id:{}", device_id.0), key: value }),
                     };
                     if let Some(chosen) =
                         structure_choice(ui, "device-section", "Section", section, &frame.structure.sections)
@@ -552,9 +577,6 @@ impl App {
                     {
                         events.push(assign("location", &chosen));
                     }
-                }
-                if self.fields.owner.is_empty() {
-                    self.fields.owner = tag.clone();
                 }
                 ui.label("Device tag");
                 if ui.text_edit_singleline(&mut self.fields.tag).lost_focus() && self.fields.tag.trim() != tag {
@@ -659,11 +681,14 @@ impl App {
                             }
                         }
                         ui.label("Belongs to device");
-                        let edit = ui.text_edit_singleline(&mut self.fields.owner);
-                        if edit.lost_focus() && self.fields.owner.trim() != tag {
-                            events.push(UiEvent::AssignTo { tag: self.fields.owner.clone() });
+                        self.fields.owner.sync(designation);
+                        let edit = ui.text_edit_singleline(&mut self.fields.owner.text);
+                        if let Some(tag) = self.fields.owner.finish_edit(edit.lost_focus()) {
+                            events.push(UiEvent::AssignTo { tag });
                         }
-                        ui.small("Type a coil's tag, e.g. -K1, to make this one of its contacts.");
+                        ui.small(
+                            "Type a coil's unambiguous tag, full designation or id to make this one of its contacts.",
+                        );
                     }
                     "terminal" => {
                         ui.add_space(8.0);
@@ -1052,6 +1077,12 @@ impl App {
                 self.black_box.open = true;
             }
         });
+        if let Some(current) = &frame.placement_section
+            && let Some(designation) =
+                structure_choice(ui, "placement-section", "Place in", current, &frame.structure.sections)
+        {
+            self.send(UiEvent::PlacementSection { designation });
+        }
         let filter = self.symbol_filter.trim().to_lowercase();
         let mut events = Vec::new();
         egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
@@ -1392,6 +1423,14 @@ impl App {
                     events.push(UiEvent::PreviewRenumbering { scope: RenumberScope::Pages });
                 }
             });
+            ui.horizontal(|ui| {
+                use ecad_model::numbering::TagScope;
+                ui.label(format!("Device numbering: {}", frame.tag_scope.label()));
+                let target = if frame.tag_scope.is_project() { TagScope::Section } else { TagScope::Project };
+                if ui.button(format!("Change to {}…", target.label())).clicked() {
+                    events.push(UiEvent::PreviewRenumbering { scope: RenumberScope::TagScope(target) });
+                }
+            });
             ui.small("New devices and wires follow the naming; existing tags, numbers and pages are never renumbered unless you confirm a renumbering.");
             ui.add_space(6.0);
             ui.strong("Engineering interface");
@@ -1675,7 +1714,7 @@ impl App {
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Renumber").clicked() {
+                if ui.button("Confirm changes").clicked() {
                     answer = Some(UiEvent::ConfirmRenumbering);
                 }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2796,5 +2835,29 @@ fn parent_of(designation: &str) -> String {
     match designation.rfind('.') {
         Some(i) => designation[..i].to_owned(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContactOwnerField;
+
+    #[test]
+    fn contact_owner_refreshes_after_a_move_and_submits_only_an_edit() {
+        let mut field = ContactOwnerField::default();
+        field.sync("=A-K1");
+        assert_eq!(field.text, "=A-K1");
+        assert_eq!(field.finish_edit(true), None);
+
+        field.text = "=OLD-K2".into();
+        field.sync("=B-K1");
+        assert_eq!(field.text, "=B-K1");
+        assert_eq!(field.finish_edit(true), None);
+
+        field.text = "=B-K2".into();
+        field.sync("=B-K1");
+        assert_eq!(field.finish_edit(false), None);
+        assert_eq!(field.finish_edit(true).as_deref(), Some("=B-K2"));
+        assert_eq!(field.finish_edit(true), None);
     }
 }

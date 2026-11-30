@@ -182,6 +182,14 @@ const CORE: &[Def] = &[
         args: &[],
         mcp: true,
     },
+    Def {
+        name: "preview_numbering_scope",
+        title: "Preview numbering scope",
+        description: "Check a numbering policy against the current equipment, print convention and numbering holds.",
+        class: Class::Query,
+        args: &[text("scope", "project or section")],
+        mcp: true,
+    },
     // Identity-preserving construction operations.
     records::ADD_PAGE_EXACT,
     records::REMOVE_EMPTY_PAGE,
@@ -247,7 +255,8 @@ const CORE: &[Def] = &[
             text("page", "A page name, or #n for the n-th page"),
             number("x", "mm from the left of the page"),
             number("y", "mm from the bottom of the page"),
-            opt("device", "An existing device to add this drawing to, like -K1"),
+            opt("device", "An existing device to add this drawing to, by designation or id"),
+            opt("section", "Functional section for a new device, like =CONV.DRV"),
         ],
         mcp: true,
     },
@@ -505,6 +514,19 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         }
         "list_symbols" => Ok(queries::list_symbols(p, s(args, "search"))),
         "numbering" => Ok(queries::numbering(p)),
+        "preview_numbering_scope" => {
+            use ecad_model::numbering::TagScope;
+            let scope = match req(args, "scope")? {
+                "project" => TagScope::Project,
+                "section" => TagScope::Section,
+                _ => return Err("scope must be project or section".into()),
+            };
+            let preview =
+                p.preview_renumbering(ecad_model::renumber::Scope::TagScope(scope)).map_err(|e| e.to_string())?;
+            let changes: Vec<_> =
+                preview.changes.iter().map(|c| json!({ "what": c.what, "from": c.from, "to": c.to })).collect();
+            Ok(json!({ "current": p.tag_scope, "target": scope, "changes": changes }))
+        }
         "list_structure" => Ok(structure::list(p)),
         other => Err(format!("unknown query `{other}`")),
     }
@@ -606,10 +628,18 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
         }
         "place_symbol" => {
             let page = find_page(e.project(), req(args, "page")?)?;
-            let f = e.script_place(req(args, "symbol")?, page, num(args, "x")?, num(args, "y")?, s(args, "device"))?;
+            let section = s(args, "section").map(|name| structure::find_section(e.project(), name)).transpose()?;
+            let f = e.script_place_in_section(
+                req(args, "symbol")?,
+                page,
+                num(args, "x")?,
+                num(args, "y")?,
+                s(args, "device"),
+                section,
+            )?;
             let p = e.project();
             let func = p.function(f).map_err(|e| e.to_string())?;
-            Ok(json!({ "tag": p.label_of(func), "drawing": f.0.to_string() }))
+            Ok(json!({ "tag": p.drawing_selector(func), "drawing": f.0.to_string() }))
         }
         "connect" => {
             let id = e.script_connect(req(args, "from")?, req(args, "to")?)?;
@@ -628,13 +658,22 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
         }
         "edit_device" => {
             let tag = req(args, "tag")?;
+            let device = if e.project().tag_scope.is_project() { None } else { Some(find_device(e.project(), tag)?) };
             e.script_edit_device(tag, s(args, "new_tag"), s(args, "description"))?;
-            Ok(json!({ "tag": s(args, "new_tag").unwrap_or(tag) }))
+            let reference = device
+                .map(|id| e.project().device_selector(id))
+                .unwrap_or_else(|| s(args, "new_tag").unwrap_or(tag).to_owned());
+            Ok(json!({ "tag": reference }))
         }
         "set_plc_channel" => {
             let (card, channel) = (req(args, "card")?, req(args, "channel")?);
             e.script_set_plc_channel(card, channel, s(args, "address"), s(args, "symbol"), s(args, "comment"))?;
-            Ok(json!({ "channel": format!("{card}:{channel}") }))
+            let reference = if e.project().tag_scope.is_project() {
+                card.to_owned()
+            } else {
+                e.project().device_selector(find_device(e.project(), card)?)
+            };
+            Ok(json!({ "channel": format!("{reference}:{channel}") }))
         }
         "add_page" => {
             let after = match s(args, "after") {
@@ -735,7 +774,7 @@ mod queries {
             "wires": p.connections.len(),
             "errors": errors,
             "warnings": checks.len() - errors,
-            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| d.tag.clone())).collect::<Vec<_>>(),
+            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| p.device_selector(d.id))).collect::<Vec<_>>(),
             "sections": p.structure.sections.len(),
             "locations": p.structure.locations.len(),
         })
@@ -751,12 +790,10 @@ mod queries {
             .iter()
             .map(|k| (k.label().to_owned(), serde_json::to_value(n.policies.strategy(*k)).unwrap_or_default()))
             .collect();
-        let capacities: Vec<Value> = n
-            .capacities
-            .iter()
-            .map(|(d, c)| json!({ "device": p.device(*d).map(|d| d.tag.clone()).unwrap_or_default(), "capacity": c }))
-            .collect();
+        let capacities: Vec<Value> =
+            n.capacities.iter().map(|(d, c)| json!({ "device": p.device_selector(*d), "capacity": c })).collect();
         json!({
+            "tag_scope": p.tag_scope,
             "policies": policies,
             "page_suffix": n.policies.page_suffix,
             "capacities": capacities,
@@ -772,7 +809,7 @@ mod queries {
     pub fn list_devices(p: &Project, page: Option<&str>) -> Result<Value, String> {
         let only = page.map(|name| find_page(p, name)).transpose()?;
         let mut devices: Vec<&ecad_model::Device> = p.devices.values().collect();
-        devices.sort_by(|a, b| a.tag.cmp(&b.tag));
+        devices.sort_by(|a, b| a.tag.cmp(&b.tag).then(a.id.cmp(&b.id)));
         let list: Vec<Value> = devices
             .into_iter()
             .filter(|d| only.is_none_or(|pg| p.functions_of(d.id).any(|f| f.page == pg)))

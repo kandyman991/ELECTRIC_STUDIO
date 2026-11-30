@@ -57,7 +57,11 @@ fn unresolved_products(p: &Project) -> Vec<Blocker> {
         .flat_map(|d| d.parts.iter().filter(|r| !p.parts.contains_key(&r.product)).map(move |r| (d, r)))
         .map(|(d, r)| Blocker {
             rule: "unresolved-product",
-            message: format!("{} refers to product {} that the catalogue doesn't have", d.tag, r.product.0),
+            message: format!(
+                "{} refers to product {} that the catalogue doesn't have",
+                p.device_selector(d.id),
+                r.product.0
+            ),
         })
         .collect()
 }

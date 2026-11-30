@@ -66,6 +66,10 @@ pub enum UiEvent {
     Tool {
         tool: String,
     },
+    /// Destination for ordinary new-device placement. An empty designation selects the root.
+    PlacementSection {
+        designation: String,
+    },
     /// New tag for the selected symbol's device.
     Rename {
         tag: String,
@@ -495,6 +499,7 @@ pub struct SheetGrid {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SelectionInfo {
     Device {
+        device_id: DeviceId,
         tag: String,
         description: String,
         symbol: String,
@@ -657,6 +662,8 @@ pub struct Frame {
     pub status: String,
     /// `select`, `wire`, or the symbol id being placed.
     pub tool: String,
+    /// Available when the project has sections. An empty string represents the numbering root.
+    pub placement_section: Option<String>,
     /// Set on a layout page.
     pub layout: Option<LayoutInfo>,
     pub selection: Option<SelectionInfo>,
@@ -690,6 +697,7 @@ pub struct Frame {
     pub prompt: Option<String>,
     /// A renumbering previewed and waiting to be confirmed or cancelled.
     pub renumbering: Option<RenumberingInfo>,
+    pub tag_scope: ecad_model::numbering::TagScope,
     /// Sections, locations and the convention (M8).
     pub structure: structure::StructureInfo,
     /// A structure edit previewed and waiting to be confirmed or cancelled.
@@ -722,6 +730,7 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RenumberScope {
+    TagScope(ecad_model::numbering::TagScope),
     Wires,
     Devices,
     Pages,
@@ -983,6 +992,24 @@ impl Session {
                 }
                 symbol => Tool::Place(SymbolId::new(symbol)),
             }),
+            UiEvent::PlacementSection { designation } => {
+                let section = if designation.is_empty() {
+                    Ok(None)
+                } else {
+                    self.editor
+                        .project()
+                        .section_by_designation(&designation)
+                        .map(Some)
+                        .ok_or_else(|| format!("no section `{designation}`"))
+                };
+                match section {
+                    Ok(section) => {
+                        let result = self.editor.set_placement_section(section);
+                        self.report(result);
+                    }
+                    Err(error) => self.message = Some(error),
+                }
+            }
             UiEvent::AddLayoutPage { width, height } => {
                 let r = self.editor.add_layout_page(width, height);
                 self.report(r);
@@ -1163,7 +1190,9 @@ impl Session {
                 self.report(r);
             }
             UiEvent::PreviewRenumbering { scope } => {
+                self.renumbering = None;
                 let scope = match scope {
+                    RenumberScope::TagScope(target) => Some(ecad_model::renumber::Scope::TagScope(target)),
                     RenumberScope::Wires => Some(ecad_model::renumber::Scope::Wires),
                     RenumberScope::Devices => Some(ecad_model::renumber::Scope::Devices),
                     RenumberScope::Pages => Some(ecad_model::renumber::Scope::Pages),
@@ -1605,7 +1634,7 @@ impl Session {
                     let ((w, h), known) = project.device_size(id);
                     Some(UnplacedDevice {
                         id: id.0.to_string(),
-                        tag: d.tag.clone(),
+                        tag: project.device_selector(id),
                         description: d.description.clone(),
                         size: if known { format!("{} x {}", fmt(w), fmt(h)) } else { String::new() },
                     })
@@ -1633,7 +1662,7 @@ impl Session {
                         } else {
                             "unknown: give its parts a size in the parts catalogue".into()
                         };
-                        ("device", d.tag.clone(), d.description.clone(), w, h, size)
+                        ("device", project.device_selector(*device), d.description.clone(), w, h, size)
                     }
                 };
                 Some(SelectionInfo::PanelItem {
@@ -1712,6 +1741,7 @@ impl Session {
                     Role::Single => Vec::new(),
                 };
                 Some(SelectionInfo::Device {
+                    device_id: d.id,
                     safety_related: project.safety_related.contains(&d.id),
                     section_safety_related: d.section.is_some_and(|s| project.section_safety_related(s)),
                     designation: project.full_designation(d.id),
@@ -1781,7 +1811,7 @@ impl Session {
                 let mut devices: Vec<String> = project
                     .functions_on(b.page)
                     .filter(|f| b.contains(f.position))
-                    .filter_map(|f| project.device(f.device).ok().map(|d| d.tag.clone()))
+                    .filter_map(|f| project.device(f.device).ok().map(|d| project.device_selector(d.id)))
                     .collect();
                 devices.sort();
                 devices.dedup();
@@ -1859,6 +1889,8 @@ impl Session {
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),
             },
+            placement_section: (!project.tag_scope.is_project())
+                .then(|| editor.placement_section().map(|id| project.section_designation(id)).unwrap_or_default()),
             layout: self.layout_info(),
             selection: self.selection_info(),
             undo: editor.undo_label().map(str::to_owned),
@@ -1981,15 +2013,17 @@ impl Session {
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             lifecycle: self.lifecycle_info(),
+            tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),
                 safety: self.renumbering_effects.1.clone(),
                 title: match r.scope {
+                    ecad_model::renumber::Scope::TagScope(_) => "Change device numbering scope".into(),
                     ecad_model::renumber::Scope::Wires => "Renumber all wires".into(),
                     ecad_model::renumber::Scope::Devices => "Renumber all devices".into(),
                     ecad_model::renumber::Scope::Pages => "Renumber all pages".into(),
                     ecad_model::renumber::Scope::Terminals(d) => {
-                        format!("Renumber {}", project.device(d).map(|d| d.tag.as_str()).unwrap_or(""))
+                        format!("Renumber {}", project.device_selector(d))
                     }
                 },
                 changes: r.changes.iter().map(|c| (c.what.clone(), c.from.clone(), c.to.clone())).collect(),

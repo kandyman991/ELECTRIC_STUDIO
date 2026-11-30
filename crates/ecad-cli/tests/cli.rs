@@ -438,3 +438,31 @@ fn baselines_packages_reports_and_archives_from_the_command_line() {
     let o = ecad(&["objects", "verify", &dir]);
     assert!(o.status.success(), "every referenced object kept: {}", text(&o));
 }
+
+#[test]
+fn scoped_device_edits_require_an_unambiguous_reference() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::structure::Section;
+    use ecad_model::{Command, Device, DeviceId, Project, SectionId};
+
+    let mut project = Project::new("scope");
+    project.add_page(ecad_model::Page::new("1", 1));
+    project.apply(Command::SetTagScope(TagScope::Section)).unwrap();
+    for name in ["A", "B"] {
+        let section = SectionId::new();
+        project.apply(Command::AddSection(Section::new(section, name, None))).unwrap();
+        let d = Device { section: Some(section), ..Device::new(DeviceId::new(), "-K1", "") };
+        project.apply(Command::AddDevice(d)).unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    ecad_project::save(&project, tmp.path()).unwrap();
+    let dir = tmp.path().to_str().unwrap();
+    let o = ecad(&["run", dir, "edit_device", "tag=-K1", "description=Revised", "--json"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let output = text(&o);
+    assert!(output.contains("names 2 devices"), "{output}");
+    assert!(output.contains("=A-K1") && output.contains("=B-K1"), "{output}");
+    let o = ecad(&["run", dir, "edit_device", "tag==B-K1", "description=Revised", "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("=B-K1"), "{}", text(&o));
+}

@@ -87,7 +87,7 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                 }
                 // A device too narrow to write in is labelled with its neighbours, above them.
                 if !narrow(lo, hi) {
-                    let tag = project.device(*device).map(|d| d.tag.clone()).unwrap_or_default();
+                    let tag = project.device_label(*device);
                     label_in(d, &tags, mid, pw, ph, &tag, 2.0)?;
                 }
             }
@@ -103,7 +103,7 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
         if let Some(first) = run.first() {
             let top = run.iter().map(|r| r.2.y).fold(f64::MIN, f64::max);
             let names: Vec<String> =
-                run.iter().filter_map(|r| project.device(r.0).ok().map(|d| d.tag.clone())).collect();
+                run.iter().filter_map(|r| project.device(r.0).ok().map(|d| project.device_label(d.id))).collect();
             add_text(
                 d,
                 &tags,

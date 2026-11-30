@@ -960,3 +960,48 @@ fn s1_f09_dirty_editor_cannot_confirm_a_lifecycle_transition() {
     assert_eq!(s.editor().project(), &pending);
     assert!(lc::open_package(dir).unwrap().is_some());
 }
+
+#[test]
+fn scoped_numbering_requires_an_open_package_and_invalidates_approval() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    releasable_conveyor(dir);
+    let (released, installed) = initial_as_built(dir);
+    let original = ecad_project::load(dir).unwrap();
+    let migrate = |mut project: Project| {
+        let preview = project.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+        project.apply_renumbering(&preview).unwrap();
+        project
+    };
+    let before = files(dir);
+    assert!(matches!(ecad_project::save(&migrate(original.clone()), dir), Err(ProjectError::PackageRequired(_))));
+    assert_eq!(files(dir), before);
+
+    lifecycle::open_package(dir, &person(), "Number by section", "").unwrap();
+    edit(dir, &[("edit_device", json!({ "tag": "-M1", "description": "Updated motor" }))]).unwrap();
+    let (_, review) = lifecycle::package_report(dir, &Quiet).unwrap();
+    lifecycle::approve_package(dir, &person(), &reviewed(dir), &review.impact.digest).unwrap();
+    let legacy_format = ecad_project::format_of(dir).unwrap();
+    let pre_migration = ecad_project::load(dir).unwrap();
+    let migrated = migrate(pre_migration.clone());
+    ecad_project::save(&migrated, dir).unwrap();
+    assert_eq!(ecad_project::format_of(dir).unwrap(), 4);
+    let backup = dir.join(".ecad/backup-before-format-4");
+    assert_eq!(ecad_project::format_of(&backup).unwrap(), legacy_format);
+    assert_eq!(ecad_project::load(&backup).unwrap(), pre_migration);
+    assert_eq!(lc::open_package(dir).unwrap().unwrap().status, PackageStatus::Proposed);
+    assert_eq!(lifecycle::load_baseline(dir, &installed).unwrap().1, original);
+    let (record, _) = lc::read_baseline(dir, &released.id).unwrap();
+    assert!(lc::verify_baseline(dir, &record, false).unwrap().complete());
+
+    let restored = tempfile::tempdir().unwrap();
+    let archive = restored.path().join("project.zip");
+    let target = restored.path().join("project");
+    ecad_editor::archive::archive(dir, &archive).unwrap();
+    ecad_editor::archive::restore(&archive, &target).unwrap();
+    assert_eq!(ecad_project::load(&target).unwrap(), migrated);
+    assert_eq!(lifecycle::load_baseline(&target, &installed).unwrap().1, original);
+}

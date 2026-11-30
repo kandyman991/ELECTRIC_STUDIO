@@ -846,3 +846,408 @@ fn f01_1_references_to_one_device_by_id_and_by_text_are_not_ambiguous() {
     let e = ecad_editor::script::find_device(&t, &format!("id:{}", a.0)).unwrap_err();
     assert!(e.contains("names 2 devices"), "{e}");
 }
+
+#[test]
+fn duplicate_product_tags_are_occupied_but_cannot_identify_a_device() {
+    let mut p = Project::new("lookup");
+    let first = device(&mut p, "-K1");
+    let second = device(&mut p, "-K2");
+    p.devices.get_mut(&second).unwrap().tag = "-K1".into();
+    assert!(p.device_by_tag("-K1").is_none());
+    assert!(p.in_use(&ecad_model::numbering::Identifier::Tag { tag: "-K1".into() }));
+    assert_eq!(p.next_tag("-K"), "-K2");
+    assert_eq!(p.device(first).unwrap().id, first);
+    assert_eq!(p.device(second).unwrap().id, second);
+    assert!(p.apply(Command::AddDevice(Device::new(DeviceId::new(), "-K1", ""))).is_err());
+}
+
+#[test]
+fn section_policy_preserves_print_convention_and_refuses_collisions_atomically() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+    let mut p = conveyor().unwrap();
+    let a = p.device_by_tag("-K1").unwrap().id;
+    let original = p.clone();
+    let forward = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    assert_eq!(p, original);
+    let inverse = p.apply_renumbering(&forward).unwrap();
+    assert_eq!(p.devices, original.devices);
+    assert_eq!(p.structure, original.structure);
+    let migrated = p.clone();
+    let redo = p.apply(inverse).unwrap();
+    assert_eq!(p, original);
+    p.apply(redo).unwrap();
+    assert_eq!(p, migrated);
+    let b = DeviceId::new();
+    let section = section(&mut p, "SECOND", None);
+    let mut second = Device::new(b, "-K1", "");
+    second.section = Some(section);
+    second.location = p.device(a).unwrap().location;
+    p.apply(Command::AddDevice(second)).unwrap();
+    assert_eq!(p.device_reference(&p.full_designation(a)).unwrap(), Some(a));
+    assert_eq!(p.device_reference(&p.full_designation(b)).unwrap(), Some(b));
+    assert!(p.device_reference("-K1").is_err());
+    assert!(registry::query(&p, "device_details", &json!({ "tag": "-K1" })).is_err());
+    assert_ne!(p.device_label(a), p.device_label(b));
+    let before = p.clone();
+    let convention = ecad_model::structure::Convention { section: false, ..p.structure.convention.clone() };
+    let error = p.apply(Command::SetConvention(convention)).unwrap_err().to_string();
+    assert!(error.contains(&a.0.to_string()) && error.contains(&b.0.to_string()), "{error}");
+    assert_eq!(p, before);
+    assert!(p.preview_renumbering(Scope::TagScope(TagScope::Project)).is_err());
+    assert_eq!(p, before);
+    let dir = saved(&p);
+    assert_eq!(ecad_project::format_of(dir.path()).unwrap(), 4);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+}
+
+#[test]
+fn conveyor_section_numbering_preserves_identity_and_distinguishes_outputs() {
+    use ecad_model::numbering::{Record, TagScope};
+    use ecad_model::renumber::Scope;
+
+    let mut p = conveyor().unwrap();
+    let wired = p.device_reference("-K1").unwrap().unwrap();
+    let a = section(&mut p, "ALLOC_A", None);
+    let b = section(&mut p, "ALLOC_B", None);
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+    p.apply(Command::Reserve(vec![Record::new(
+        ecad_model::Identifier::SectionTag { section: Some(a), tag: "-K1".into() },
+        "spare",
+    )]))
+    .unwrap();
+    let place = |p: &mut Project, name: &str, x: i32| {
+        let edit = registry::lower(
+            p,
+            "place_symbol",
+            &json!({ "symbol": "iec.coil", "page": "4", "x": x, "y": 60, "section": name }),
+        )
+        .unwrap();
+        p.apply(Command::Batch(edit.commands)).unwrap();
+        edit.result
+    };
+    place(&mut p, "=ALLOC_A", 220);
+    place(&mut p, "=ALLOC_B", 240);
+    let retired_tag = "-K3";
+    let spare = DeviceId::new();
+    let mut device = Device::new(spare, retired_tag, "Spare");
+    device.section = Some(a);
+    p.apply(Command::AddDevice(device)).unwrap();
+    let removal = p.removal(vec![Command::RemoveDevice(spare)]).unwrap();
+    p.apply(Command::Batch(removal)).unwrap();
+    let scoped_tag = |section| ecad_model::Identifier::SectionTag { section: Some(section), tag: retired_tag.into() };
+    assert!(p.numbering.retired.contains_key(&scoped_tag(a)));
+    assert!(!p.numbering.retired.contains_key(&scoped_tag(b)));
+    place(&mut p, "=ALLOC_A", 280);
+    assert!(p.device_reference("=ALLOC_A-K4").unwrap().is_some());
+
+    let result = place(&mut p, "=ALLOC_B", 260);
+    place(&mut p, "=ALLOC_B", 300);
+    assert!(p.device_reference("=ALLOC_B-K3").unwrap().is_some());
+    let first = p.device_reference("=ALLOC_A-K2").unwrap().unwrap();
+    let second = p.device_reference("=ALLOC_B-K2").unwrap().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(p.device(first).unwrap().section, Some(a));
+    assert_eq!(p.device(second).unwrap().section, Some(b));
+    assert!(p.device_reference("-K2").is_err());
+    assert_eq!(result["tag"], "=ALLOC_B-K2");
+    assert!(registry::lower(
+        &p,
+        "place_symbol",
+        &json!({ "symbol": "iec.coil", "page": "4", "x": 280, "y": 60, "device": "=ALLOC_B-K2", "section": "=ALLOC_A" }),
+    )
+    .is_err());
+
+    let wire = registry::lower(&p, "connect", &json!({ "from": "=ALLOC_A-K2:A1", "to": "=ALLOC_B-K2:A1" })).unwrap();
+    p.apply(Command::Batch(wire.commands)).unwrap();
+    let wire_report = ecad_reports::csv(&p, "wire-list").unwrap().unwrap();
+    assert!(wire_report.lines().any(|line| line.contains("=ALLOC_A-K2") && line.contains("=ALLOC_B-K2")));
+    let page = p.functions_of(first).next().unwrap().page;
+    let drawing = ecad_view::page_dxf(&p, page).unwrap();
+    let report = ecad_reports::csv(&p, "devices-without-parts").unwrap().unwrap();
+    for label in ["=ALLOC_A-K2", "=ALLOC_B-K2"] {
+        assert!(drawing.contains(label), "DXF should contain {label}");
+        assert!(report.lines().any(|line| line.starts_with(&format!("{label},"))), "CSV should contain {label}");
+    }
+
+    assert!(ecad_view::page_png(&p, page, 640, 480).unwrap().starts_with(b"\x89PNG"));
+    assert!(ecad_view::page_dwg(&p, page).unwrap().starts_with(b"AC10"));
+    assert!(ecad_view::project_pdf(&p).unwrap().starts_with(b"%PDF-"));
+
+    let before = p.clone();
+    assert!(p.apply(Command::AssignDevice { device: first, section: Some(b), location: None }).is_err());
+    assert_eq!(p, before, "a conflicting move must leave the project intact");
+
+    let location = p.device(wired).unwrap().location;
+    assert!(p.connections.values().any(|wire| {
+        p.functions[&wire.from.function].device == wired || p.functions[&wire.to.function].device == wired
+    }));
+    let destination = section(&mut p, "MOVE", None);
+    let inverse = p.apply(Command::AssignDevice { device: wired, section: Some(destination), location }).unwrap();
+    let moved_label = p.full_designation(wired);
+    assert!(moved_label.starts_with("=MOVE"));
+    assert_eq!(p.device_reference(&moved_label).unwrap(), Some(wired));
+    assert_eq!(p.connections, before.connections);
+    assert_eq!(p.functions, before.functions);
+    assert_eq!(p.terminals, before.terminals);
+    let dir = saved(&p);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+    p.apply(inverse).unwrap();
+    assert_eq!(p.device(wired).unwrap(), before.device(wired).unwrap());
+    assert_eq!(p.connections, before.connections);
+}
+
+#[test]
+fn scoped_allocation_and_renumbering_skip_designations_that_would_print_alike() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let mut p = Project::new("hidden sections");
+    let page = ecad_model::Page::new("1", 1);
+    p.add_page(page);
+    let a = section(&mut p, "A", None);
+    let b = section(&mut p, "B", None);
+    let first = device(&mut p, "-K1");
+    let second = device(&mut p, "-K9");
+    p.apply(Command::AssignDevice { device: first, section: Some(a), location: None }).unwrap();
+    p.apply(Command::AssignDevice { device: second, section: Some(b), location: None }).unwrap();
+    let convention = ecad_model::structure::Convention { section: false, ..p.structure.convention.clone() };
+    p.apply(Command::SetConvention(convention)).unwrap();
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+
+    let before = p.clone();
+    let preview = p.preview_renumbering(Scope::Devices).unwrap();
+    let inverse = p.apply_renumbering(&preview).unwrap();
+    let mut tags = [p.device(first).unwrap().tag.as_str(), p.device(second).unwrap().tag.as_str()];
+    tags.sort();
+    assert_eq!(tags, ["-K1", "-K2"]);
+    p.apply(inverse).unwrap();
+    assert_eq!(p, before);
+
+    // With only -K1 in the other section, a new series must skip it and place -K2.
+    p.apply(Command::RemoveDevice(second)).unwrap();
+    for symbol in ecad_model::library::iec() {
+        p.add_symbol(symbol);
+    }
+    let edit = registry::lower(
+        &p,
+        "place_symbol",
+        &json!({ "symbol": "iec.coil", "page": "1", "x": 40, "y": 60, "section": "=B" }),
+    )
+    .unwrap();
+    p.apply(Command::Batch(edit.commands)).unwrap();
+    assert_eq!(edit.result["tag"], "-K2");
+    assert_eq!(p.device(p.device_reference("-K2").unwrap().unwrap()).unwrap().section, Some(b));
+}
+
+#[test]
+fn a_scoped_rename_previews_safety_drawing_labels_and_requires_confirmation() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let mut p = conveyor().unwrap();
+    let other = section(&mut p, "OTHER", None);
+    let safety = p.device_reference("-K3").unwrap().unwrap();
+    assert!(p.is_safety_related(safety));
+    let full = p.full_designation(safety).replace("-K3", "-K78");
+    let mut pages = p.functions_of(safety).map(|f| p.page(f.page).unwrap().name.clone()).collect::<Vec<_>>();
+    let panel_page = p.panel_item_of(safety).unwrap().page;
+    pages.push(p.page(panel_page).unwrap().name.clone());
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+    let other_device = DeviceId::new();
+    p.apply(Command::AddDevice(Device { section: Some(other), ..Device::new(other_device, "-K78", "Other") })).unwrap();
+    let cs = change::prepare(
+        &p,
+        base(),
+        cli(),
+        "",
+        "",
+        vec![op("edit_device", json!({ "tag": format!("id:{}", safety.0), "new_tag": "-K78" }))],
+    )
+    .unwrap();
+    let impact = change::preview(&p, &cs, &Quiet).unwrap();
+    assert!(impact.relabelled.iter().any(|i| i.id == safety.0.to_string() && i.after == full));
+    assert!(pages.iter().all(|page| impact.pages.contains(page)), "{impact:?}");
+    assert!(impact.safety_direct.iter().any(|label| label.contains(&full)), "{impact:?}");
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: false, safety: true }).is_err());
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: false }).is_err());
+    assert!(change::check_confirmations(&cs, &impact, Confirmations { global: true, safety: true }).is_ok());
+    let before = p.clone();
+    let redo = Command::RenameDevice { id: safety, tag: "-K78".into() };
+    let undo = p.apply(redo).unwrap();
+    assert_eq!(p.device_label(safety), full);
+    assert_eq!(p.device_label(other_device), "-K78");
+    let redo = p.apply(undo).unwrap();
+    assert_eq!(p, before);
+    p.apply(redo).unwrap();
+    assert_eq!(p.device_label(safety), full);
+}
+
+#[test]
+fn s2_retirement_rejects_invalid_section_namespaces_on_edit_and_load() {
+    use ecad_model::Identifier;
+    use ecad_model::numbering::{Record, TagScope};
+    use ecad_model::renumber::Scope;
+
+    let mut p = Project::new("retirement");
+    let existing = section(&mut p, "A", None);
+    let unknown = SectionId::new();
+    let scoped = |section, tag: &str| Identifier::SectionTag { section, tag: tag.into() };
+    let retire = |id| Command::Retire(vec![Record::new(id, "removed")]);
+    let before = p.clone();
+    assert!(p.apply(retire(scoped(Some(existing), "-K1"))).is_err());
+    assert_eq!(p, before);
+
+    let preview = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&preview).unwrap();
+    let before = p.clone();
+    for invalid in [scoped(Some(unknown), "-K1"), scoped(Some(existing), ""), scoped(None, " -K1")] {
+        assert!(p.apply(retire(invalid)).is_err());
+        assert_eq!(p, before);
+    }
+
+    p.apply(retire(scoped(Some(existing), "-K1"))).unwrap();
+    p.apply(retire(scoped(None, "-K1"))).unwrap();
+    let dir = saved(&p);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+
+    let mut corrupt = p.numbering.clone();
+    corrupt.retired.insert(scoped(Some(unknown), "-K2"), "invalid section".into());
+    std::fs::write(dir.path().join("numbering.json"), serde_json::to_vec(&corrupt).unwrap()).unwrap();
+    assert!(ecad_project::load(dir.path()).is_err());
+}
+
+#[test]
+fn desktop_scoped_placement_and_deletion_keep_existing_labels_through_reopen() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+
+    let mut p = Project::new("desktop scoped numbering");
+    for symbol in ecad_model::library::iec() {
+        p.add_symbol(symbol);
+    }
+    let one = p.add_page(ecad_model::Page::new("1", 1));
+    let two = p.add_page(ecad_model::Page::new("2", 2));
+    let three = p.add_page(ecad_model::Page::new("3", 3));
+    section(&mut p, "A", None);
+    section(&mut p, "B", None);
+    section(&mut p, "C", None);
+    section(&mut p, "D", None);
+    let edit = registry::lower(
+        &p,
+        "place_symbol",
+        &json!({ "symbol": "iec.coil", "page": "1", "x": 40, "y": 60, "section": "=A" }),
+    )
+    .unwrap();
+    p.apply(Command::Batch(edit.commands)).unwrap();
+    let original = p.device_reference("=A-K1").unwrap().unwrap();
+    let original_position = p.functions_of(original).next().unwrap().position;
+    let original_dxf = ecad_view::page_dxf(&p, one).unwrap();
+    let migration = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    p.apply_renumbering(&migration).unwrap();
+    assert_eq!(ecad_view::page_dxf(&p, one).unwrap(), original_dxf);
+    let dir = saved(&p);
+    let mut s = Session::open(dir.path()).unwrap();
+    s.handle(UiEvent::Resize { width: 1200.0, height: 900.0 });
+    let click = |s: &mut Session, point| {
+        let (x, y) = s.view().to_screen(point);
+        s.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
+        s.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    };
+    for (page, designation, x) in [(two, "=B", 80.0), (two, "=B", 104.0), (three, "=C", 80.0)] {
+        s.handle(UiEvent::ShowPage { id: page });
+        s.handle(UiEvent::Fit);
+        s.handle(UiEvent::PlacementSection { designation: designation.into() });
+        assert_eq!(s.frame(None, [0, 0, 0]).placement_section.as_deref(), Some(designation));
+        s.handle(UiEvent::Tool { tool: "iec.coil".into() });
+        click(&mut s, ecad_model::Point::new(x, 60.0));
+    }
+    let p = s.editor().project();
+    let kept = p.device_reference("=B-K1").unwrap().unwrap();
+    assert!(p.device_reference("=B-K2").unwrap().is_some());
+    assert!(p.device_reference("=C-K1").unwrap().is_some());
+    assert_eq!(p.device_label(original), "-K1");
+    assert_eq!(p.device_label(kept), "=B-K1");
+    assert_eq!(ecad_view::page_dxf(p, one).unwrap(), original_dxf);
+    assert!(registry::query(p, "device_details", &json!({ "tag": "-K1" })).is_err());
+    let checks = ecad_rules::check(p);
+    for designation in ["=A-K1", "=B-K1"] {
+        assert!(checks.iter().any(|finding| finding.rule == "missing-part" && finding.message.contains(designation)));
+    }
+    let mcp_project = saved(p);
+    let mut server = ecad_mcp::Server::open(mcp_project.path()).unwrap();
+    server.handle(
+        &json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
+    );
+    let details = |server: &mut ecad_mcp::Server, tag: &str| {
+        server
+            .handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "device_details", "arguments": { "tag": tag } }
+            }))
+            .unwrap()
+    };
+    assert_eq!(details(&mut server, "-K1")["result"]["isError"], true);
+    assert_eq!(details(&mut server, "=B-K1")["result"]["structuredContent"]["designation"], "=B-K1");
+    let kept_dxf = ecad_view::page_dxf(p, two).unwrap();
+    assert!(kept_dxf.lines().any(|line| line.trim() == "=B-K1"));
+
+    s.handle(UiEvent::DeletePage);
+    assert!(!s.editor().project().pages.contains_key(&three));
+    s.handle(UiEvent::ShowPage { id: one });
+    s.handle(UiEvent::Fit);
+    s.handle(UiEvent::Tool { tool: "select".into() });
+    click(&mut s, original_position);
+    s.handle(UiEvent::Key { key: ecad_editor::KeyName::Delete });
+    assert!(s.editor().project().device(original).is_err());
+    let after_dxf = ecad_view::page_dxf(s.editor().project(), two).unwrap();
+    assert!(after_dxf.lines().any(|line| line.trim() == "=B-K1"));
+    s.handle(UiEvent::Save);
+    let reopened = ecad_project::load(dir.path()).unwrap();
+    assert_eq!(reopened.device_label(kept), "=B-K1");
+    assert_eq!(ecad_project::state::load_committed(dir.path()).unwrap(), reopened);
+
+    structure(&mut s, "assign_device", json!({ "tag": "=B-K1", "section": "=D" }));
+    let preview = s.frame(None, [0, 0, 0]).structure_change.unwrap();
+    assert!(preview.relabelled.iter().any(|(_, before, after)| before == "=B-K1" && after == "=D-K1"));
+    assert_eq!(s.editor().project().device_label(kept), "=B-K1");
+    s.handle(UiEvent::ConfirmStructureChange);
+    assert_eq!(s.editor().project().device_label(kept), "=D-K1");
+}
+
+#[test]
+fn early_format_four_keeps_both_previously_qualified_drawing_labels() {
+    use ecad_model::numbering::TagScope;
+
+    let mut p = Project::new("early format four");
+    let a = section(&mut p, "A", None);
+    let b = section(&mut p, "B", None);
+    p.apply(Command::SetTagScope(TagScope::Section)).unwrap();
+    for section in [a, b] {
+        let id = DeviceId::new();
+        p.apply(Command::AddDevice(Device { section: Some(section), ..Device::new(id, "-K1", "") })).unwrap();
+    }
+    let dir = saved(&p);
+    let path = dir.path().join("devices.json");
+    let mut records: Vec<serde_json::Map<String, Value>> =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for record in &mut records {
+        record.remove("qualified_label");
+    }
+    std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
+    let mut loaded = ecad_project::load(dir.path()).unwrap();
+    let first = loaded.device_reference("=A-K1").unwrap().unwrap();
+    let second = loaded.device_reference("=B-K1").unwrap().unwrap();
+    assert_eq!(loaded.device_label(first), "=A-K1");
+    assert_eq!(loaded.device_label(second), "=B-K1");
+    loaded.apply(Command::RemoveDevice(first)).unwrap();
+    let preview = loaded.preview_renumbering(ecad_model::renumber::Scope::TagScope(TagScope::Project)).unwrap();
+    loaded.apply_renumbering(&preview).unwrap();
+    assert_eq!(loaded.device_label(second), "=B-K1");
+    let roundtrip = saved(&loaded);
+    assert_eq!(ecad_project::format_of(roundtrip.path()).unwrap(), 4);
+    assert_eq!(ecad_project::load(roundtrip.path()).unwrap(), loaded);
+}

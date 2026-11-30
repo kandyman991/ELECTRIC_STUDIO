@@ -165,6 +165,7 @@ pub struct Editor {
     history: History,
     page: PageId,
     tool: Tool,
+    placement_section: Option<ecad_model::SectionId>,
     selection: Option<Selected>,
     hover: Option<Hit>,
     drag: Option<Drag>,
@@ -242,6 +243,7 @@ impl Editor {
             history: History::new(),
             page,
             tool: Tool::Select,
+            placement_section: None,
             selection: None,
             hover: None,
             drag: None,
@@ -741,6 +743,7 @@ impl Editor {
     pub fn apply_renumbering(&mut self, r: &ecad_model::renumber::Renumbering) -> Result<(), ModelError> {
         let command = self.project.renumbering_command(r)?;
         let label = match r.scope {
+            ecad_model::renumber::Scope::TagScope(_) => "Change device numbering scope".to_owned(),
             ecad_model::renumber::Scope::Wires => "Renumber all wires".to_owned(),
             ecad_model::renumber::Scope::Devices => "Renumber all devices".to_owned(),
             ecad_model::renumber::Scope::Pages => "Renumber all pages".to_owned(),
@@ -1289,7 +1292,7 @@ impl Editor {
     }
 
     fn tag_of(&self, f: FunctionId) -> String {
-        self.project.function(f).map(|f| self.project.label_of(f).to_owned()).unwrap_or_default()
+        self.project.function(f).map(|f| self.project.drawing_label(f)).unwrap_or_default()
     }
 
     fn wire_name(&self, c: ConnectionId) -> String {
@@ -1304,11 +1307,36 @@ impl Editor {
         self.report(result.map(|_| ()));
     }
 
-    /// Place a symbol as a new device on `page` (the project's next tag), undoably.
     pub(crate) fn place_new(&mut self, page: PageId, symbol: &SymbolId, at: Point) -> Result<FunctionId, ModelError> {
+        self.place_new_in_section(page, symbol, at, self.placement_section)
+    }
+
+    pub fn placement_section(&self) -> Option<ecad_model::SectionId> {
+        self.placement_section
+    }
+
+    pub fn set_placement_section(&mut self, section: Option<ecad_model::SectionId>) -> Result<(), ModelError> {
+        if let Some(section) = section {
+            self.project.section(section)?;
+        }
+        self.placement_section = section;
+        Ok(())
+    }
+
+    /// Place a new device directly in its functional section, without a temporary root tag.
+    pub(crate) fn place_new_in_section(
+        &mut self,
+        page: PageId,
+        symbol: &SymbolId,
+        at: Point,
+        section: Option<ecad_model::SectionId>,
+    ) -> Result<FunctionId, ModelError> {
         self.project.symbol(symbol)?;
+        if let Some(section) = section {
+            self.project.section(section)?;
+        }
         // The project's tag format: -K1, or A2SB1 with the page in front.
-        let tag = self.project.new_tag(symbol, page);
+        let tag = self.project.new_tag_in_section(symbol, page, section);
         // A junction, potential or interruption point is a new node (D1), not a device.
         if let Some(kind) = self.project.node_kind_of(symbol) {
             let node = ecad_model::NodeId::new();
@@ -1339,8 +1367,10 @@ impl Editor {
         };
         let device = DeviceId::new();
         let function = FunctionId::new();
+        let mut record = Device::new(device, &tag, &description);
+        record.section = section;
         let cmd = Command::Batch(vec![
-            Command::AddDevice(Device::new(device, &tag, &description)),
+            Command::AddDevice(record),
             Command::Place(Function {
                 node: None,
                 terminals: Default::default(),
@@ -1592,6 +1622,9 @@ impl Editor {
         self.revision += 1;
         self.scene += 1;
         self.status = status;
+        if self.placement_section.is_some_and(|id| !self.project.structure.sections.contains_key(&id)) {
+            self.placement_section = None;
+        }
         // Undo can remove the page being shown (undoing "Add page").
         if self.project.page(self.page).is_err()
             && let Some(first) = self.project.pages_in_order().first()
