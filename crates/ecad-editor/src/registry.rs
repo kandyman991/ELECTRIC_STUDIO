@@ -735,7 +735,7 @@ mod queries {
             "wires": p.connections.len(),
             "errors": errors,
             "warnings": checks.len() - errors,
-            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| d.tag.clone())).collect::<Vec<_>>(),
+            "safety_related": p.safety_devices().iter().filter_map(|d| p.device(*d).ok().map(|d| p.device_label(d.id))).collect::<Vec<_>>(),
             "sections": p.structure.sections.len(),
             "locations": p.structure.locations.len(),
         })
@@ -754,9 +754,10 @@ mod queries {
         let capacities: Vec<Value> = n
             .capacities
             .iter()
-            .map(|(d, c)| json!({ "device": p.device(*d).map(|d| d.tag.clone()).unwrap_or_default(), "capacity": c }))
+            .map(|(d, c)| json!({ "device": p.device_label(*d), "capacity": c }))
             .collect();
         json!({
+            "tag_scope": p.tag_scope,
             "policies": policies,
             "page_suffix": n.policies.page_suffix,
             "capacities": capacities,
@@ -772,7 +773,7 @@ mod queries {
     pub fn list_devices(p: &Project, page: Option<&str>) -> Result<Value, String> {
         let only = page.map(|name| find_page(p, name)).transpose()?;
         let mut devices: Vec<&ecad_model::Device> = p.devices.values().collect();
-        devices.sort_by(|a, b| a.tag.cmp(&b.tag));
+        devices.sort_by(|a, b| a.tag.cmp(&b.tag).then(a.id.cmp(&b.id)));
         let list: Vec<Value> = devices
             .into_iter()
             .filter(|d| only.is_none_or(|pg| p.functions_of(d.id).any(|f| f.page == pg)))

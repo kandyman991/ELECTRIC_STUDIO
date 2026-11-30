@@ -860,3 +860,43 @@ fn duplicate_product_tags_are_occupied_but_cannot_identify_a_device() {
     assert_eq!(p.device(second).unwrap().id, second);
     assert!(p.apply(Command::AddDevice(Device::new(DeviceId::new(), "-K1", ""))).is_err());
 }
+
+#[test]
+fn section_policy_preserves_print_convention_and_refuses_collisions_atomically() {
+    use ecad_model::numbering::TagScope;
+    use ecad_model::renumber::Scope;
+    let mut p = conveyor().unwrap();
+    let a = p.device_by_tag("-K1").unwrap().id;
+    let original = p.clone();
+    let forward = p.preview_renumbering(Scope::TagScope(TagScope::Section)).unwrap();
+    assert_eq!(p, original);
+    let inverse = p.apply_renumbering(&forward).unwrap();
+    assert_eq!(p.devices, original.devices);
+    assert_eq!(p.structure, original.structure);
+    let migrated = p.clone();
+    let redo = p.apply(inverse).unwrap();
+    assert_eq!(p, original);
+    p.apply(redo).unwrap();
+    assert_eq!(p, migrated);
+    let b = DeviceId::new();
+    let section = section(&mut p, "SECOND", None);
+    let mut second = Device::new(b, "-K1", "");
+    second.section = Some(section);
+    second.location = p.device(a).unwrap().location;
+    p.apply(Command::AddDevice(second)).unwrap();
+    assert_eq!(p.device_reference(&p.full_designation(a)).unwrap(), Some(a));
+    assert_eq!(p.device_reference(&p.full_designation(b)).unwrap(), Some(b));
+    assert!(p.device_reference("-K1").is_err());
+    assert!(registry::query(&p, "device_details", &json!({ "tag": "-K1" })).is_err());
+    assert_ne!(p.device_label(a), p.device_label(b));
+    let before = p.clone();
+    let convention = ecad_model::structure::Convention { section: false, ..p.structure.convention.clone() };
+    let error = p.apply(Command::SetConvention(convention)).unwrap_err().to_string();
+    assert!(error.contains(&a.0.to_string()) && error.contains(&b.0.to_string()), "{error}");
+    assert_eq!(p, before);
+    assert!(p.preview_renumbering(Scope::TagScope(TagScope::Project)).is_err());
+    assert_eq!(p, before);
+    let dir = saved(&p);
+    assert_eq!(ecad_project::format_of(dir.path()).unwrap(), 4);
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+}

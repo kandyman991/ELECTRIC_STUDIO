@@ -1392,6 +1392,14 @@ impl App {
                     events.push(UiEvent::PreviewRenumbering { scope: RenumberScope::Pages });
                 }
             });
+            ui.horizontal(|ui| {
+                use ecad_model::numbering::TagScope;
+                ui.label(format!("Device numbering: {}", frame.tag_scope.label()));
+                let target = if frame.tag_scope.is_project() { TagScope::Section } else { TagScope::Project };
+                if ui.button(format!("Change to {}…", target.label())).clicked() {
+                    events.push(UiEvent::PreviewRenumbering { scope: RenumberScope::TagScope(target) });
+                }
+            });
             ui.small("New devices and wires follow the naming; existing tags, numbers and pages are never renumbered unless you confirm a renumbering.");
             ui.add_space(6.0);
             ui.strong("Engineering interface");
@@ -1675,7 +1683,7 @@ impl App {
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Renumber").clicked() {
+                if ui.button("Confirm changes").clicked() {
                     answer = Some(UiEvent::ConfirmRenumbering);
                 }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

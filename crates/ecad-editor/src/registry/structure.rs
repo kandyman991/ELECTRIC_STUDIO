@@ -385,7 +385,7 @@ pub(super) fn command(p: &Project, name: &str, args: &Value) -> Result<(Command,
 /// The `list_structure` query: both trees with what is in them, and the convention.
 pub(super) fn list(p: &Project) -> Value {
     let devices_in = |pred: &dyn Fn(&ecad_model::Device) -> bool| -> Vec<String> {
-        let mut v: Vec<String> = p.devices.values().filter(|d| pred(d)).map(|d| d.tag.clone()).collect();
+        let mut v: Vec<String> = p.devices.values().filter(|d| pred(d)).map(|d| p.device_label(d.id)).collect();
         v.sort();
         v
     };

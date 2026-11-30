@@ -424,7 +424,7 @@ impl Impact {
 }
 
 fn tag_of(p: &Project, d: ecad_model::DeviceId) -> String {
-    p.device(d).map(|d| d.tag.clone()).unwrap_or_default()
+    p.device_label(d)
 }
 
 /// The impact of going from `before` to `after` (a change set's preview, or outside changes'
@@ -442,14 +442,13 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             continue;
         }
         changed_devices.insert(id);
-        let show = |d: Option<&ecad_model::Device>| d.map(|d| d.tag.clone()).unwrap_or_default();
         let change = match (a, b) {
             (None, _) => "added",
             (_, None) => "removed",
             (Some(x), Some(y)) if x.tag != y.tag => "renamed",
             _ => "changed",
         };
-        i.devices.push(Item { id: id.0.to_string(), change: change.into(), before: show(a), after: show(b) });
+        i.devices.push(Item { id: id.0.to_string(), change: change.into(), before: before.device_label(id), after: after.device_label(id) });
     }
     let tids: BTreeSet<_> = before.terminals.keys().chain(after.terminals.keys()).copied().collect();
     for id in tids {
@@ -624,6 +623,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     names.dedup();
     i.pages = names;
     for (what, differs) in [
+        ("device numbering scope", before.tag_scope != after.tag_scope),
         ("nodes", before.nodes != after.nodes),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),

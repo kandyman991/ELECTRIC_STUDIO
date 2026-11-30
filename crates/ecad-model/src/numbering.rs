@@ -27,6 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Identifier {
     /// A device tag, `-K10`.
     Tag { tag: String },
+    /// A product tag held in the root or in one exact functional section.
+    SectionTag { section: Option<crate::SectionId>, tag: String },
     /// A cable tag, `-W3`.
     Cable { tag: String },
     /// A wire number, `W12`, `105`.
@@ -39,6 +41,28 @@ pub enum Identifier {
     Core { cable: CableId, core: String },
     /// A page name, `3a`.
     Page { name: String },
+}
+
+/// Namespace for a device product tag. Only section UUIDs define independent namespaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TagScope {
+    #[default]
+    Project,
+    Section,
+}
+
+impl TagScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project-wide",
+            Self::Section => "Per functional section",
+        }
+    }
+
+    pub fn is_project(&self) -> bool {
+        *self == Self::Project
+    }
 }
 
 /// The kinds a numbering policy is set for.
@@ -214,10 +238,27 @@ fn page_root(name: &str) -> &str {
 }
 
 impl Project {
+    pub(crate) fn tag_key(&self, section: Option<crate::SectionId>, tag: String) -> Identifier {
+        match self.tag_scope {
+            TagScope::Project => Identifier::Tag { tag },
+            TagScope::Section => Identifier::SectionTag { section, tag },
+        }
+    }
+
+    pub(crate) fn check_tag_available(&self, section: Option<crate::SectionId>, tag: &str) -> Result<()> {
+        // Holds inherited from project-wide numbering still protect the tag in every section.
+        self.check_available(&Identifier::Tag { tag: tag.to_owned() })?;
+        if !self.tag_scope.is_project() {
+            self.check_available(&self.tag_key(section, tag.to_owned()))?;
+        }
+        Ok(())
+    }
+
     /// Whether an identifier is assigned to something in the project now.
     pub fn in_use(&self, id: &Identifier) -> bool {
         match id {
             Identifier::Tag { tag } => self.tag_in_use(tag),
+            Identifier::SectionTag { section, tag } => self.devices.values().any(|d| d.section == *section && d.tag == *tag),
             Identifier::Cable { tag } => self.cables.values().any(|c| &c.tag == tag),
             Identifier::Wire { number } => self.wire_number_in_use(number),
             Identifier::Terminal { device, designation } => {
@@ -247,6 +288,10 @@ impl Project {
         let tag = |d: &DeviceId| self.device(*d).map(|d| d.tag.clone()).unwrap_or_else(|_| "?".into());
         match id {
             Identifier::Tag { tag } | Identifier::Cable { tag } => tag.clone(),
+            Identifier::SectionTag { section, tag } => {
+                let scope = section.map_or_else(|| "root".into(), |s| self.section_designation(s));
+                format!("{scope} {tag}")
+            }
             Identifier::Wire { number } => format!("wire {number}"),
             Identifier::Terminal { device, designation } => format!("{}:{designation}", tag(device)),
             Identifier::Address { address } => address.clone(),
@@ -279,7 +324,7 @@ impl Project {
     /// (Bounded resources are freed, not retired.)
     pub fn retirable(&self) -> BTreeSet<Identifier> {
         let mut out = BTreeSet::new();
-        out.extend(self.devices.values().map(|d| Identifier::Tag { tag: d.tag.clone() }));
+        out.extend(self.devices.values().map(|d| self.tag_key(d.section, d.tag.clone())));
         out.extend(self.cables.values().map(|c| Identifier::Cable { tag: c.tag.clone() }));
         out.extend(
             self.connections
@@ -366,6 +411,7 @@ impl Project {
         as_id: impl Fn(String) -> Identifier,
     ) -> String {
         let retired = self.numbering.retired.keys().filter_map(|id| match (kind, id) {
+            (Kind::Tag, Identifier::SectionTag { section, tag }) if as_id(tag.clone()) == (Identifier::SectionTag { section: *section, tag: tag.clone() }) => Some(tag.clone()),
             (Kind::Tag, Identifier::Tag { tag: v })
             | (Kind::Cable, Identifier::Cable { tag: v })
             | (Kind::Wire, Identifier::Wire { number: v })
@@ -625,7 +671,7 @@ impl Project {
             }
             Ok((x..=y).map(|n| format!("{pa}{n:0w$}", w = if na.starts_with('0') { na.len() } else { 0 })).collect())
         };
-        let device = |t: &str| self.device_by_tag(t).map(|d| d.id).ok_or_else(|| format!("no device {t}"));
+        let device = |t: &str| self.device_reference(t)?.ok_or_else(|| format!("no device {t}"));
         let cable =
             |t: &str| self.cables.values().find(|c| c.tag == t).map(|c| c.id).ok_or_else(|| format!("no cable {t}"));
         let owned = |s: &str| -> std::result::Result<(String, String), String> {
@@ -636,6 +682,13 @@ impl Project {
         };
         Ok(match kind {
             "tag" => expand(rest)?.into_iter().map(|tag| Identifier::Tag { tag }).collect(),
+            "section-tag" => {
+                let (owner, value) = owned(rest)?;
+                let section = if owner == "root" { None } else {
+                    Some(crate::SectionId(uuid::Uuid::parse_str(&owner).map_err(|_| format!("invalid section id {owner}"))?))
+                };
+                expand(&value)?.into_iter().map(|tag| Identifier::SectionTag { section, tag }).collect()
+            }
             "cable" => expand(rest)?.into_iter().map(|tag| Identifier::Cable { tag }).collect(),
             "wire" => expand(rest)?.into_iter().map(|number| Identifier::Wire { number }).collect(),
             "page" => expand(rest)?.into_iter().map(|name| Identifier::Page { name }).collect(),
@@ -698,6 +751,14 @@ impl Project {
         let bad = || ModelError::BadIdentifier(self.describe_identifier(id));
         let blank = |s: &str| s.trim().is_empty() || s.trim() != s;
         match id {
+            Identifier::SectionTag { section, tag } => {
+                if self.tag_scope.is_project() || blank(tag) {
+                    return Err(bad());
+                }
+                if let Some(s) = section {
+                    self.section(*s)?;
+                }
+            }
             Identifier::Tag { tag: s }
             | Identifier::Cable { tag: s }
             | Identifier::Wire { number: s }
@@ -795,6 +856,13 @@ impl Project {
                     .filter_map(|id| self.numbering.retired.remove(&id).map(|note| Record { id, note }))
                     .collect();
                 Ok(Command::Retire(records))
+            }
+            Command::SetTagScope(scope) => {
+                self.check_numbering_scope(scope)?;
+                if scope.is_project() && self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(|id| matches!(id, Identifier::SectionTag { .. })) {
+                    return Err(ModelError::BadIdentifier("section-specific holds must be converted before switching to project-wide numbering".into()));
+                }
+                Ok(Command::SetTagScope(std::mem::replace(&mut self.tag_scope, scope)))
             }
             Command::SetNumberingPolicies(policies) => {
                 Ok(Command::SetNumberingPolicies(std::mem::replace(&mut self.numbering.policies, policies)))

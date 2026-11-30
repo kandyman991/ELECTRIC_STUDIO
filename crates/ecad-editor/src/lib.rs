@@ -741,6 +741,7 @@ impl Editor {
     pub fn apply_renumbering(&mut self, r: &ecad_model::renumber::Renumbering) -> Result<(), ModelError> {
         let command = self.project.renumbering_command(r)?;
         let label = match r.scope {
+            ecad_model::renumber::Scope::TagScope(_) => "Change device numbering scope".to_owned(),
             ecad_model::renumber::Scope::Wires => "Renumber all wires".to_owned(),
             ecad_model::renumber::Scope::Devices => "Renumber all devices".to_owned(),
             ecad_model::renumber::Scope::Pages => "Renumber all pages".to_owned(),

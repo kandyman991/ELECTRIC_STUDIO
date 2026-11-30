@@ -96,7 +96,7 @@ fn channels(project: &Project) -> Vec<Channel> {
     let mut cards: Vec<(String, Vec<ChannelRef>)> = project
         .devices
         .values()
-        .map(|d| (d.tag.clone(), project.plc_channels_of(d.id)))
+        .map(|d| (project.device_label(d.id), project.plc_channels_of(d.id)))
         .filter(|(_, channels)| !channels.is_empty())
         .collect();
     cards.sort_by(|a, b| a.0.cmp(&b.0));

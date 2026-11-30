@@ -334,7 +334,7 @@ fn structure(out: &mut Out) {
     if let Err(ecad_model::ModelError::AmbiguousDesignation(name, a, b)) = p.check_designations() {
         // Reported at the first drawing of either device.
         let at =
-            [b, a].iter().filter_map(|t| p.device_by_tag(t)).find_map(|d| p.functions_of(d.id).min_by_key(|f| f.id));
+            [b, a].into_iter().find_map(|id| p.functions_of(id).min_by_key(|f| f.id));
         if let Some(f) = at {
             let id = f.id;
             out.at_function("ambiguous-designation", id, format!("`{name}` names two devices"));

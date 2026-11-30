@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Scope {
     /// Every wire number, from the wire format, page by page.
     Wires,
+    TagScope(crate::numbering::TagScope),
     /// Every device tag `<prefix><n>`, per prefix, in drawing order.
     Devices,
     /// The terminal numbers of one strip, in drawing order. Undrawn groups keep theirs.
@@ -67,6 +68,7 @@ impl Project {
         let (changes, commands) = match scope {
             Scope::Wires => self.wire_renumbering(),
             Scope::Devices => self.device_renumbering(),
+            Scope::TagScope(scope) => self.scope_migration(scope)?,
             Scope::Terminals(strip) => self.terminal_renumbering(strip)?,
             Scope::Pages => self.page_renumbering(),
         };
@@ -84,6 +86,43 @@ impl Project {
             return Err(ModelError::StalePreview);
         }
         Ok(Command::Batch(r.commands.clone()))
+    }
+
+    fn scope_migration(&self, target: crate::numbering::TagScope) -> Result<(Vec<Change>, Vec<Command>)> {
+        use crate::numbering::Record;
+        if self.tag_scope == target {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let mut changes = vec![Change {
+            what: "Device numbering scope".into(),
+            from: self.tag_scope.label().into(),
+            to: target.label().into(),
+        }];
+        let mut commands = Vec::new();
+        let mut restore = Vec::new();
+        if target.is_project() {
+            for (records, reserved) in [(&self.numbering.reserved, true), (&self.numbering.retired, false)] {
+                for (id, note) in records {
+                    if let Identifier::SectionTag { tag, .. } = id {
+                        let global = Identifier::Tag { tag: tag.clone() };
+                        changes.push(Change {
+                            what: if reserved { "Reserved tag" } else { "Retired tag" }.into(),
+                            from: self.describe_identifier(id),
+                            to: tag.clone(),
+                        });
+                        let ids = vec![id.clone()];
+                        commands.push(if reserved { Command::Unreserve(ids) } else { Command::Reclaim(ids) });
+                        let records = vec![Record::new(global, note)];
+                        restore.push(if reserved { Command::Reserve(records) } else { Command::Retire(records) });
+                    }
+                }
+            }
+        }
+        commands.push(Command::SetTagScope(target));
+        commands.extend(restore);
+        let mut candidate = self.clone();
+        candidate.apply(Command::Batch(commands.clone()))?;
+        Ok((changes, commands))
     }
 
     fn wire_renumbering(&self) -> (Vec<Change>, Vec<Command>) {
@@ -131,7 +170,7 @@ impl Project {
     fn device_renumbering(&self) -> (Vec<Change>, Vec<Command>) {
         let pages = self.page_index();
         // Tags `<prefix><n>` by prefix; others keep theirs.
-        let mut series: BTreeMap<String, Vec<(Option<Place>, u64, DeviceId)>> = BTreeMap::new();
+        let mut series: BTreeMap<_, Vec<(Option<Place>, u64, DeviceId)>> = BTreeMap::new();
         for d in self.devices.values() {
             let digits = d.tag.len() - d.tag.trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let (prefix, n) = d.tag.split_at(d.tag.len() - digits);
@@ -140,10 +179,11 @@ impl Project {
             }
             let Ok(n) = n.parse::<u64>() else { continue };
             let first = self.functions_of(d.id).filter_map(|f| self.place_of(f.id, &pages)).min();
-            series.entry(prefix.to_owned()).or_default().push((first, n, d.id));
+            let section = if self.tag_scope.is_project() { None } else { d.section };
+            series.entry((section, prefix.to_owned())).or_default().push((first, n, d.id));
         }
         let mut renames = Vec::new();
-        for (prefix, mut members) in series {
+        for ((section, prefix), mut members) in series {
             // Drawn in drawing order, then undrawn by their number.
             members.sort_by_key(|(place, n, id)| (place.is_none(), *place, *n, *id));
             let ours: BTreeSet<DeviceId> = members.iter().map(|m| m.2).collect();
@@ -152,8 +192,8 @@ impl Project {
                 let tag = loop {
                     n += 1;
                     let t = format!("{prefix}{n}");
-                    let other = self.device_by_tag(&t).is_some_and(|d| !ours.contains(&d.id));
-                    if !other && self.available(&Identifier::Tag { tag: t.clone() }) {
+                    let other = self.devices.values().any(|d| d.tag == t && (self.tag_scope.is_project() || d.section == section) && !ours.contains(&d.id));
+                    if !other && self.check_tag_available(section, &t).is_ok() {
                         break t;
                     }
                 };

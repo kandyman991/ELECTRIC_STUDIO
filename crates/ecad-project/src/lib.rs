@@ -56,7 +56,8 @@ use std::path::{Path, PathBuf};
 /// The newest format this program writes: format 3 for projects with M9 component-library
 /// data, so builds that read only format 2 refuse them rather than silently drop that data
 /// (owner decision, 29 Nov 2026). It reads formats 1, 2 and 3.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
+const FORMAT_LIBRARY: u32 = 3;
 /// The format written for a project without M9 data, never upgraded needlessly.
 pub const FORMAT_BASE: u32 = 2;
 
@@ -90,7 +91,14 @@ pub fn uses_m9(project: &Project) -> bool {
 /// The format a save of `project` into `dir` writes: 3 with M9 data or once the folder is
 /// format 3 (never downgraded), else 2 (a format 2 project without M9 data is left as it is).
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    if uses_m9(project) || format_of(dir).is_ok_and(|f| f >= FORMAT) { FORMAT } else { FORMAT_BASE }
+    let minimum = if !project.tag_scope.is_project() {
+        FORMAT
+    } else if uses_m9(project) {
+        FORMAT_LIBRARY
+    } else {
+        FORMAT_BASE
+    };
+    minimum.max(format_of(dir).unwrap_or(FORMAT_BASE))
 }
 
 /// Where the first format 3 save keeps the folder's previous files, recoverable.
@@ -161,6 +169,8 @@ pub type Result<T> = std::result::Result<T, ProjectError>;
 struct ProjectFile {
     format: u32,
     name: String,
+    #[serde(default, skip_serializing_if = "ecad_model::numbering::TagScope::is_project")]
+    tag_scope: ecad_model::numbering::TagScope,
     /// Missing in projects saved before M2a; such projects get a sheet around their drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sheet: Option<Sheet>,
@@ -443,6 +453,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
     let head = ProjectFile {
         format,
         name: project.name.clone(),
+        tag_scope: project.tag_scope,
         sheet: Some(project.sheet),
         info: project.info.clone(),
         naming: project.naming.clone(),
@@ -503,7 +514,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
     }
 
     let mut devices: Vec<DeviceFile> = project.devices.values().map(|d| DeviceFile::of(project, d)).collect();
-    devices.sort_by(|a, b| a.tag.cmp(&b.tag));
+    devices.sort_by(|a, b| a.tag.cmp(&b.tag).then(a.id.cmp(&b.id)));
     files.push(("devices.json".to_owned(), render_json(Path::new("devices.json"), &devices)?));
 
     for s in project.symbols.values() {
@@ -676,13 +687,16 @@ fn commit_rendered(
 /// staging folder and moved into place in one rename; an interrupted copy leaves no backup and
 /// no change, and the commit that follows is the journalled transaction as always.
 fn backup_before_format_3(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
-    let upgrading = files.iter().any(|(n, b)| n == "project.json" && format_in(b) == Some(FORMAT));
+    let Some(target) = files.iter().find(|(n, _)| n == "project.json").and_then(|(_, b)| format_in(b)) else {
+        return Ok(());
+    };
     let Ok(old) = format_of(dir) else { return Ok(()) };
-    let backup = dir.join(BACKUP);
-    if !upgrading || old >= FORMAT || backup.exists() {
+    let name = if target == FORMAT { ".ecad/backup-before-format-4" } else { BACKUP };
+    let backup = dir.join(name);
+    if target < FORMAT_LIBRARY || old >= target || backup.exists() {
         return Ok(());
     }
-    let staging = dir.join(format!("{BACKUP}.ecad-new"));
+    let staging = dir.join(format!("{name}.ecad-new"));
     if staging.exists() {
         std::fs::remove_dir_all(&staging).map_err(io(&staging))?;
     }
@@ -695,7 +709,7 @@ fn backup_before_format_3(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<()>
         std::fs::copy(dir.join(&name), &to).map_err(io(&to))?;
     }
     let note = format!(
-        "The project as it was in format {old}, before its first format 3 save (M9). To go back, copy these files over the project's.\n"
+        "The project as it was in format {old}, before its first format {target} save. To go back, copy these files over the project's.\n"
     );
     std::fs::write(staging.join("README.txt"), note).map_err(io(&staging))?;
     std::fs::rename(&staging, &backup).map_err(io(&backup))?;
@@ -775,9 +789,12 @@ pub fn upgrade_note(dir: &Path) -> Option<String> {
 /// M9 data): older versions then refuse it, and the original is kept in [`BACKUP`].
 pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
     let found = format_of(dir).ok()?;
-    (found < FORMAT && written_format(project, dir) == FORMAT).then(|| {
+    let target = written_format(project, dir);
+    let reason = if target == FORMAT { "section-scoped numbering" } else { "component-library data" };
+    let backup = if target == FORMAT { ".ecad/backup-before-format-4" } else { BACKUP };
+    (target >= FORMAT_LIBRARY && found < target).then(|| {
         format!(
-            "this saves the project in format {FORMAT} (component-library data): versions of Electric Studio that read only format {found} refuse it; the format {found} files are kept in {BACKUP}"
+            "this saves the project in format {target} ({reason}): versions of Electric Studio that read only format {found} refuse it; the format {found} files are kept in {backup}"
         )
     })
 }
@@ -898,6 +915,10 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         return Err(ProjectError::Format { path, found: head.format });
     }
     let mut project = Project::new(&head.name);
+    if !head.tag_scope.is_project() && head.format < FORMAT {
+        return Err(ProjectError::Canonical { path, reason: "section-scoped numbering requires format 4".into() });
+    }
+    project.tag_scope = head.tag_scope;
     project.info = head.info;
     // Before the wires load, so per-potential numbering allows shared numbers.
     project.naming = head.naming;
@@ -1411,7 +1432,7 @@ mod tests {
         // An interrupted earlier migration left a staging folder: cleaned, then completed.
         std::fs::create_dir_all(dir.path().join(format!("{BACKUP}.ecad-new"))).unwrap();
         save(&m9, dir.path()).unwrap();
-        assert_eq!(format_of(dir.path()).unwrap(), FORMAT);
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_LIBRARY);
         assert_eq!(std::fs::read(dir.path().join(BACKUP).join("project.json")).unwrap(), untouched);
         assert!(dir.path().join(BACKUP).join("README.txt").exists());
         assert!(!dir.path().join(format!("{BACKUP}.ecad-new")).exists());
@@ -1420,7 +1441,7 @@ mod tests {
         assert_ne!(committed_digest(dir.path()), before);
         // Never downgraded, even with the M9 data gone.
         save(&p, dir.path()).unwrap();
-        assert_eq!(format_of(dir.path()).unwrap(), FORMAT);
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_LIBRARY);
         // A newer format is refused, not read.
         let path = dir.path().join("project.json");
         let text = std::fs::read_to_string(&path).unwrap().replace("\"format\": 3", "\"format\": 4");

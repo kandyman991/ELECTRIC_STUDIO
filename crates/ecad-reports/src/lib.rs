@@ -808,7 +808,7 @@ pub fn netlist_csv(project: &Project) -> Result<String, ModelError> {
             .unresolved
             .iter()
             .map(|u| {
-                let tag = project.function(u.end.function).map(|f| project.label_of(f).to_owned()).unwrap_or_default();
+                let tag = project.function(u.end.function).map(|f| project.drawing_label(f)).unwrap_or_default();
                 format!("{tag}:{}", u.end.point)
             })
             .collect();

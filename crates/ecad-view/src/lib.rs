@@ -352,7 +352,7 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
         Placer::new((Point::new(flo.x, tb.y), Point::new(fhi.x, fhi.y - COLUMN_BAND)))
     };
     for f in project.functions_on(page) {
-        let tag = project.label_of(f).to_owned();
+        let tag = project.drawing_label(f);
         let sym = project.symbol(&f.symbol)?;
         // Labels are placed in page coordinates, not inside the block, so they stay upright
         // and readable whatever the symbol's rotation.

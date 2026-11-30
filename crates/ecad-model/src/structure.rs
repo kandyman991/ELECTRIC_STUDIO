@@ -530,6 +530,9 @@ impl Project {
     /// full designation of another (F01). Without sections and locations every full
     /// designation is its tag, which is unique already.
     pub fn check_designations(&self) -> Result<()> {
+        if !self.tag_scope.is_project() {
+            return self.check_numbering_scope(self.tag_scope);
+        }
         if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
             return Ok(());
         }
@@ -540,8 +543,7 @@ impl Project {
             for name in [d.tag.clone(), self.full_designation(d.id)] {
                 match names.get(&name) {
                     Some(other) if *other != d.id => {
-                        let other = self.devices.get(other).map(|o| o.tag.clone()).unwrap_or_default();
-                        return Err(ModelError::AmbiguousDesignation(name, other, d.tag.clone()));
+                        return Err(self.designation_conflict(&name, *other, d.id));
                     }
                     _ => {
                         names.insert(name, d.id);
@@ -556,6 +558,9 @@ impl Project {
     /// ends with its tag, so only devices in a section or location whose tag ends one of this
     /// device's names need their designation computed.
     pub fn check_device_names(&self, id: DeviceId) -> Result<()> {
+        if !self.tag_scope.is_project() {
+            return self.check_numbering_scope(self.tag_scope);
+        }
         if self.structure.sections.is_empty() && self.structure.locations.is_empty() {
             return Ok(());
         }
@@ -573,10 +578,57 @@ impl Project {
                 None
             };
             if let Some(name) = clash {
-                return Err(ModelError::AmbiguousDesignation(name, o.tag.clone(), d.tag.clone()));
+                return Err(self.designation_conflict(&name, o.id, d.id));
             }
         }
         Ok(())
+    }
+
+    /// Check the proposed numbering scope against the actual print convention. Preview
+    /// callers may supply a candidate project without touching the working copy.
+    pub fn check_numbering_scope(&self, scope: crate::numbering::TagScope) -> Result<()> {
+        use crate::numbering::TagScope;
+        let mut tags = BTreeMap::new();
+        let mut printed = BTreeMap::new();
+        for d in self.devices.values() {
+            self.check_assignment(d.section, d.location)?;
+            let section = match scope {
+                TagScope::Project => None,
+                TagScope::Section => d.section,
+            };
+            if let Some(other) = tags.insert((section, d.tag.as_str()), d.id) {
+                return Err(self.designation_conflict(&d.tag, other, d.id));
+            }
+            let full = self.full_designation(d.id);
+            if let Some(other) = printed.insert(full.clone(), d.id) {
+                return Err(self.designation_conflict(&full, other, d.id));
+            }
+        }
+        // A legacy textual tag must never shadow the qualified selector of another
+        // device. A repeated bare tag can only be used with explicit scope or identity.
+        for d in self.devices.values() {
+            if let Some(other) = printed.get(&d.tag)
+                && *other != d.id
+            {
+                return Err(self.designation_conflict(&d.tag, *other, d.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn designation_conflict(&self, name: &str, first: DeviceId, second: DeviceId) -> ModelError {
+        ModelError::AmbiguousDesignation(name.to_owned(), first, second)
+    }
+
+    /// Keep an existing short label when it identifies one device, and qualify repeated
+    /// product tags using the project's print convention.
+    pub fn device_label(&self, id: DeviceId) -> String {
+        let Ok(d) = self.device(id) else { return String::new() };
+        if !self.tag_scope.is_project() && self.devices.values().any(|o| o.id != id && o.tag == d.tag) {
+            self.full_designation(id)
+        } else {
+            d.tag.clone()
+        }
     }
 
     /// Resolve a textual equipment reference across the UUID, tag and designation namespaces.
@@ -664,6 +716,11 @@ impl Project {
                 if let Some(d) = self.devices.values().find(|d| d.section == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
                 }
+                if self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(|key| {
+                    matches!(key, crate::Identifier::SectionTag { section: Some(section), .. } if *section == id)
+                }) {
+                    return Err(ModelError::StructureInUse(designation, "has reserved or retired device tags".into()));
+                }
                 let s = self.structure.sections.remove(&id).ok_or(ModelError::NoSection(id))?;
                 if !retire {
                     return Ok(Command::AddSection(s));
@@ -740,6 +797,10 @@ impl Project {
             }
             Command::AssignDevice { device, section, location } => {
                 self.check_assignment(section, location)?;
+                let current = self.device(device)?;
+                if current.section != section && !self.tag_scope.is_project() {
+                    self.check_tag(&current.tag, section, Some(device))?;
+                }
                 let d = self.devices.get_mut(&device).ok_or(ModelError::NoDevice(device))?;
                 let old = Command::AssignDevice { device, section: d.section, location: d.location };
                 d.section = section;

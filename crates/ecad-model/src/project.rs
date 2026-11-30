@@ -746,6 +746,7 @@ pub enum Command {
     /// Explicitly allow retired identifiers to be used again.
     Reclaim(Vec<crate::numbering::Identifier>),
     SetNumberingPolicies(crate::numbering::Policies),
+    SetTagScope(crate::numbering::TagScope),
     /// Mark a device safety-related, or unmark it (a person's act: assistants can't weaken a
     /// safety classification, D19).
     SetSafetyRelated {
@@ -842,8 +843,8 @@ pub enum ModelError {
     StructureTooDeep(usize),
     #[error("a project can't have more than {0} sections or locations")]
     StructureTooLarge(usize),
-    #[error("`{0}` would name two devices ({1} and {2}): rename one, or change its section or location")]
-    AmbiguousDesignation(String, String, String),
+    #[error("`{0}` would name two devices (id:{first} and id:{second}): choose a different tag or a print convention that distinguishes them", first = .1.0, second = .2.0)]
+    AmbiguousDesignation(String, DeviceId, DeviceId),
     #[error("{0}: a terminal group is renamed whole or not at all")]
     InvalidReconciliation(String),
     #[error("no page {0:?}")]
@@ -1062,6 +1063,9 @@ pub struct Project {
     /// Which operation classes trusted automation may apply (D42); `project.json`.
     #[serde(default, skip_serializing_if = "crate::policy::Automation::is_empty")]
     pub automation: crate::policy::Automation,
+    /// Product-tag namespace, selected through a previewed numbering migration.
+    #[serde(default, skip_serializing_if = "crate::numbering::TagScope::is_project")]
+    pub tag_scope: crate::numbering::TagScope,
     /// Numbering policies, reserved and retired identifiers, bounded resources (S0,
     /// `numbering.json`).
     #[serde(default, skip_serializing_if = "crate::numbering::Numbering::is_empty")]
@@ -1183,7 +1187,7 @@ impl Project {
         if f.node.is_none() {
             self.device(f.device)?;
         }
-        Ok((self.label_of(f).to_owned(), self.designation(f, &r.point).to_owned()))
+        Ok((self.drawing_label(f), self.designation(f, &r.point).to_owned()))
     }
 
     // ---- cross-references ----
@@ -1435,6 +1439,10 @@ impl Project {
     }
 
     /// The name a drawing is labelled with: its node's name, or its device's tag.
+    pub fn drawing_label(&self, f: &Function) -> String {
+        if f.node.is_some() { self.label_of(f).to_owned() } else { self.device_label(f.device) }
+    }
+
     pub fn label_of(&self, f: &Function) -> &str {
         match f.node {
             Some(n) => self.nodes.get(&n).map_or("", |n| n.name.as_str()),
@@ -1481,7 +1489,7 @@ impl Project {
     pub fn describe_end(&self, e: &crate::Endpoint) -> (String, String) {
         match e {
             crate::Endpoint::Terminal(t) => match self.terminals.get(t) {
-                Some(t) => (self.device(t.device).map(|d| d.tag.clone()).unwrap_or_default(), t.designation.clone()),
+                Some(t) => (self.device_label(t.device), t.designation.clone()),
                 None => (String::new(), String::new()),
             },
             crate::Endpoint::Node(n) => (self.nodes.get(n).map(|n| n.name.clone()).unwrap_or_default(), String::new()),
@@ -1905,7 +1913,7 @@ impl Project {
                     return Err(ModelError::DuplicateId(d.id.0));
                 }
                 self.check_part_refs(&d.parts)?;
-                self.check_tag(&d.tag, None)?;
+                self.check_tag(&d.tag, d.section, None)?;
                 self.check_assignment(d.section, d.location)?;
                 let id = d.id;
                 self.devices.insert(id, d);
@@ -1929,7 +1937,7 @@ impl Project {
                 Ok(Command::AddDevice(d))
             }
             Command::RenameDevice { id, tag } => {
-                self.check_tag(&tag, Some(id))?;
+                self.check_tag(&tag, self.device(id)?.section, Some(id))?;
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
                 let old = std::mem::replace(&mut d.tag, tag);
                 Ok(Command::RenameDevice { id, tag: old })
@@ -2665,6 +2673,7 @@ impl Project {
             | Command::Unreserve(_)
             | Command::Retire(_)
             | Command::Reclaim(_)
+            | Command::SetTagScope(_)
             | Command::SetNumberingPolicies(_)
             | Command::SetCapacity { .. }) => self.apply_numbering(cmd),
             Command::ReplaceDevice { id, parts, designations } => self.apply_replace(id, parts, designations),
@@ -2712,17 +2721,19 @@ impl Project {
         }
     }
 
-    fn check_tag(&self, tag: &str, except: Option<DeviceId>) -> Result<()> {
+    pub(crate) fn check_tag(&self, tag: &str, section: Option<SectionId>, except: Option<DeviceId>) -> Result<()> {
         if tag.trim().is_empty() {
             return Err(ModelError::EmptyTag);
         }
-        if self.devices.values().any(|d| d.tag == tag && Some(d.id) != except) {
+        if self.devices.values().any(|d| {
+            d.tag == tag && Some(d.id) != except && (self.tag_scope.is_project() || d.section == section)
+        }) {
             return Err(ModelError::DuplicateTag(tag.to_owned()));
         }
-        if except.and_then(|id| self.devices.get(&id)).is_some_and(|d| d.tag == tag) {
+        if except.and_then(|id| self.devices.get(&id)).is_some_and(|d| d.tag == tag && d.section == section) {
             return Ok(());
         }
-        self.check_available(&crate::numbering::Identifier::Tag { tag: tag.to_owned() })
+        self.check_tag_available(section, tag)
     }
 
     /// A numbered physical group has one designation, unique on its device, even undrawn.

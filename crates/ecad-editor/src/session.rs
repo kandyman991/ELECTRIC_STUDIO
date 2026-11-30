@@ -690,6 +690,7 @@ pub struct Frame {
     pub prompt: Option<String>,
     /// A renumbering previewed and waiting to be confirmed or cancelled.
     pub renumbering: Option<RenumberingInfo>,
+    pub tag_scope: ecad_model::numbering::TagScope,
     /// Sections, locations and the convention (M8).
     pub structure: structure::StructureInfo,
     /// A structure edit previewed and waiting to be confirmed or cancelled.
@@ -722,6 +723,7 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RenumberScope {
+    TagScope(ecad_model::numbering::TagScope),
     Wires,
     Devices,
     Pages,
@@ -1163,7 +1165,9 @@ impl Session {
                 self.report(r);
             }
             UiEvent::PreviewRenumbering { scope } => {
+                self.renumbering = None;
                 let scope = match scope {
+                    RenumberScope::TagScope(target) => Some(ecad_model::renumber::Scope::TagScope(target)),
                     RenumberScope::Wires => Some(ecad_model::renumber::Scope::Wires),
                     RenumberScope::Devices => Some(ecad_model::renumber::Scope::Devices),
                     RenumberScope::Pages => Some(ecad_model::renumber::Scope::Pages),
@@ -1981,10 +1985,12 @@ impl Session {
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             lifecycle: self.lifecycle_info(),
+            tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),
                 safety: self.renumbering_effects.1.clone(),
                 title: match r.scope {
+                    ecad_model::renumber::Scope::TagScope(_) => "Change device numbering scope".into(),
                     ecad_model::renumber::Scope::Wires => "Renumber all wires".into(),
                     ecad_model::renumber::Scope::Devices => "Renumber all devices".into(),
                     ecad_model::renumber::Scope::Pages => "Renumber all pages".into(),
