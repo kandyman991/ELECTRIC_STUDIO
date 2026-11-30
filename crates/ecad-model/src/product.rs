@@ -229,7 +229,7 @@ const UNITS: &[(&str, &str, f64)] = &[
     ("Nm", "Nm", 1.0),
 ];
 
-fn unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
+pub(crate) fn unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
     let n = name.trim();
     UNITS.iter().find(|(u, _, _)| *u == n).or_else(|| UNITS.iter().find(|(u, _, _)| u.eq_ignore_ascii_case(n))).copied()
 }
