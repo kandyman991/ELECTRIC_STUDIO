@@ -520,9 +520,8 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
                 "section" => TagScope::Section,
                 _ => return Err("scope must be project or section".into()),
             };
-            let preview = p
-                .preview_renumbering(ecad_model::renumber::Scope::TagScope(scope))
-                .map_err(|e| e.to_string())?;
+            let preview =
+                p.preview_renumbering(ecad_model::renumber::Scope::TagScope(scope)).map_err(|e| e.to_string())?;
             let changes: Vec<_> =
                 preview.changes.iter().map(|c| json!({ "what": c.what, "from": c.from, "to": c.to })).collect();
             Ok(json!({ "current": p.tag_scope, "target": scope, "changes": changes }))
