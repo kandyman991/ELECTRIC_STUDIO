@@ -532,4 +532,44 @@ mod tests {
         assert_eq!(range.check(&input, &part), Err(ConstraintFinding::MissingSpec("trip_min".into())));
     }
 
+
+    #[test]
+    fn integrity_checks_project_references_and_device_links() {
+        let (mut requirements, _, protector_ref) = dependency_fixture();
+        let mut project = crate::Project::new("Requirements fixture");
+        assert_eq!(requirements.validate(&project), Err(RequirementError::UnknownReference));
+        let section = motor().section;
+        project.apply(crate::Command::AddSection(crate::structure::Section::new(section, "DRV", None))).unwrap();
+        assert_eq!(requirements.validate(&project), Ok(()));
+        let device = crate::DeviceId::from_u128(8);
+        requirements.device_links.insert(device, protector_ref.requirement);
+        assert_eq!(requirements.validate(&project), Err(RequirementError::UnknownReference));
+        project.apply(crate::Command::AddDevice(crate::Device::new(device, "-Q1", "Protector"))).unwrap();
+        assert_eq!(requirements.validate(&project), Ok(()));
+        requirements.device_links.insert(device, RequirementId::from_u128(100));
+        assert_eq!(requirements.validate(&project), Err(RequirementError::UnknownReference));
+    }
+
+    #[test]
+    fn exact_minimum_and_unresolved_constraints() {
+        let mut part = protector(1.0, 2.0);
+        part.specs.push(crate::product::Spec {
+            name: "input_count".into(),
+            unknown: false,
+            raw: "8".into(),
+            value: Some(crate::product::SpecValue::Quantity { value: 8.0, unit: "1".into() }),
+        });
+        let value = |value| ResolvedParameter { value, fingerprint: String::new() };
+        let minimum = ProductConstraint::AtLeast { spec: "input_count".into() };
+        assert_eq!(minimum.check(&value(Some(ParameterValue::Count { value: 8 })), &part), Ok(()));
+        assert_eq!(
+            minimum.check(&value(Some(ParameterValue::Count { value: 9 })), &part),
+            Err(ConstraintFinding::Incompatible)
+        );
+        assert_eq!(minimum.check(&value(None), &part), Err(ConstraintFinding::UnresolvedInput));
+        let exact = ProductConstraint::Exact { spec: "trip_min".into() };
+        assert_eq!(exact.check(&value(Some(current(1000.0, "mA"))), &part), Ok(()));
+        assert_eq!(exact.check(&value(Some(current(1.1, "A"))), &part), Err(ConstraintFinding::Incompatible));
+    }
+
 }
