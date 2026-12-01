@@ -1,14 +1,15 @@
 //! Maker-independent equipment requirements (M11, D12/D14/D39).
 //!
-//! A requirement describes engineering intent, not the selected product or the installed
-//! device. This first model slice is deliberately independent of project persistence,
-//! selection, commands and UI. Those paths must share the same validation before admission.
+//! A requirement describes engineering intent independently of the selected product
+//! and the installed device.
 
 use crate::product::{Provenance, Verification};
 use crate::{LocationId, SectionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
+
+mod contract;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -122,7 +123,7 @@ pub struct Requirement {
     pub quantity: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etim_class: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "unique_map")]
     pub parameters: BTreeMap<String, Parameter>,
 }
 
@@ -150,6 +151,12 @@ pub enum RequirementError {
     ConflictingSource(ParameterRef),
     #[error("unknown requirement structure or device reference")]
     UnknownReference,
+    #[error("no equipment requirement {0:?}")]
+    UnknownRequirement(RequirementId),
+    #[error("cannot verify unresolved parameter {0:?}")]
+    UnresolvedVerification(ParameterRef),
+    #[error("{0} is linked to an equipment requirement: unlink it before removing it")]
+    LinkedDevice(String),
     #[error("cannot fingerprint parameter inputs: {0}")]
     Fingerprint(String),
     #[error("no requirement is linked to this device")]
@@ -198,10 +205,48 @@ impl Requirement {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "unique_map")]
     pub items: BTreeMap<RequirementId, Requirement>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "unique_map")]
     pub device_links: BTreeMap<crate::DeviceId, RequirementId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "unique_map")]
+    pub plc_reservations: BTreeMap<crate::DeviceId, PlcReservations>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlcReservations {
+    pub digital_inputs: u32,
+    pub digital_outputs: u32,
+}
+
+fn unique_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Ord + Deserialize<'de>,
+    V: Deserialize<'de>,
+{
+    struct UniqueMap<K, V>(std::marker::PhantomData<(K, V)>);
+
+    impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> serde::de::Visitor<'de> for UniqueMap<K, V> {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map with unique keys")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut source: A) -> Result<Self::Value, A::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some((key, value)) = source.next_entry()? {
+                if entries.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate equipment requirement map key"));
+                }
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(UniqueMap(std::marker::PhantomData))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +258,10 @@ pub struct ResolvedParameter {
 }
 
 impl Requirements {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.device_links.is_empty() && self.plc_reservations.is_empty()
+    }
+
     fn parameter(&self, reference: &ParameterRef) -> Result<&Parameter, RequirementError> {
         self.items
             .get(&reference.requirement)
@@ -238,13 +287,7 @@ impl Requirements {
             if p.value.as_ref().is_some_and(|v| !v.valid()) {
                 return Err(RequirementError::InvalidValue(current.parameter));
             }
-            inputs.push((
-                current.clone(),
-                &p.value,
-                &p.derived_from,
-                &p.provenance,
-                &p.etim_feature,
-            ));
+            inputs.push((current.clone(), &p.value, &p.derived_from, &p.provenance, &p.etim_feature));
             match &p.derived_from {
                 Some(next) => {
                     if p.value.is_some() {
@@ -255,8 +298,8 @@ impl Requirements {
                 None => break p.value.clone(),
             }
         };
-        let fingerprint = crate::content_hash::sha256_json(&inputs)
-            .map_err(|e| RequirementError::Fingerprint(e.to_string()))?;
+        let fingerprint =
+            crate::content_hash::sha256_json(&inputs).map_err(|e| RequirementError::Fingerprint(e.to_string()))?;
         Ok(ResolvedParameter { value, fingerprint })
     }
 
@@ -291,6 +334,16 @@ impl Requirements {
                 return Err(RequirementError::UnknownReference);
             }
         }
+        for device in self.plc_reservations.keys() {
+            if !self
+                .device_links
+                .get(device)
+                .and_then(|id| self.items.get(id))
+                .is_some_and(|r| matches!(r.kind, RequirementKind::Plc | RequirementKind::RemoteIo))
+            {
+                return Err(RequirementError::UnknownReference);
+            }
+        }
         Ok(())
     }
 }
@@ -314,6 +367,18 @@ pub enum ConstraintFinding {
     Incompatible,
 }
 
+impl std::fmt::Display for ConstraintFinding {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnresolvedInput => out.write_str("requirement input is unresolved"),
+            Self::MissingSpec(key) => write!(out, "product has no {key} specification"),
+            Self::AmbiguousSpec(key) => write!(out, "product lists {key} more than once"),
+            Self::InvalidSpec(key) => write!(out, "product has an invalid {key} specification"),
+            Self::Incompatible => out.write_str("product does not meet the requirement"),
+        }
+    }
+}
+
 fn catalogue_value<'a>(part: &'a crate::Part, key: &str) -> Result<&'a crate::product::SpecValue, ConstraintFinding> {
     let mut matches = part.specs.iter().filter(|s| s.name == key);
     let first = matches.next().ok_or_else(|| ConstraintFinding::MissingSpec(key.into()))?;
@@ -326,11 +391,7 @@ fn catalogue_value<'a>(part: &'a crate::Part, key: &str) -> Result<&'a crate::pr
     first.value.as_ref().ok_or_else(|| ConstraintFinding::InvalidSpec(key.into()))
 }
 
-fn comparable(
-    want: &ParameterValue,
-    part: &crate::Part,
-    key: &str,
-) -> Result<std::cmp::Ordering, ConstraintFinding> {
+fn comparable(want: &ParameterValue, part: &crate::Part, key: &str) -> Result<std::cmp::Ordering, ConstraintFinding> {
     use crate::product::SpecValue;
     let invalid = || ConstraintFinding::InvalidSpec(key.into());
     match (want, catalogue_value(part, key)?) {
@@ -424,10 +485,8 @@ impl Requirements {
         if constraints.is_empty() {
             return Err(RequirementError::MissingConstraints);
         }
-        let product = project
-            .parts
-            .get(&to)
-            .ok_or_else(|| RequirementError::Replacement(format!("unknown product {}", to.0)))?;
+        let product =
+            project.parts.get(&to).ok_or_else(|| RequirementError::Replacement(format!("unknown product {}", to.0)))?;
         let mut findings = Vec::new();
         for entry in constraints {
             let reference = ParameterRef { requirement, parameter: entry.parameter.clone() };
@@ -489,6 +548,10 @@ mod tests {
         let restored: Requirement = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored, req);
         assert!(restored.validate_shape().is_ok());
+        let id = req.id.0;
+        let entry = serde_json::to_string(&req).unwrap();
+        let duplicate = format!(r#"{{"items":{{"{id}":{entry},"{id}":{entry}}}}}"#);
+        assert!(serde_json::from_str::<Requirements>(&duplicate).unwrap_err().to_string().contains("duplicate"));
     }
 
     #[test]
@@ -504,6 +567,42 @@ mod tests {
         power.value = None;
         power.derived_from = Some(ParameterRef { requirement: req.id, parameter: "power".into() });
         assert_eq!(req.validate_shape(), Err(RequirementError::InvalidDependency("power".into())));
+    }
+
+    #[test]
+    fn requirement_edits_are_atomic_undoable_and_keep_references_live() {
+        use crate::structure::{Location, Section};
+        use crate::{Command, Device, DeviceId, LocationId, Project};
+
+        let (mut requirements, input, _) = dependency_fixture();
+        let section = requirements.items[&input.requirement].section;
+        let location = LocationId::new();
+        let device = DeviceId::new();
+        let mut project = Project::new("Requirements");
+        project.apply(Command::AddSection(Section::new(section, "A", None))).unwrap();
+        project.apply(Command::AddLocation(Location::new(location, "B", None, Default::default()))).unwrap();
+        project.apply(Command::AddDevice(Device::new(device, "-M1", "Motor"))).unwrap();
+        requirements.items.get_mut(&input.requirement).unwrap().location = Some(location);
+        requirements.device_links.insert(device, input.requirement);
+
+        let original = project.clone();
+        let undo = project.apply(Command::SetRequirements(requirements.clone())).unwrap();
+        let edited = project.clone();
+        assert_ne!(original.content_hash().unwrap(), edited.content_hash().unwrap());
+        for remove in
+            [Command::RemoveDevice(device), Command::RemoveSection(section), Command::RemoveLocation(location)]
+        {
+            assert!(project.apply(remove).is_err());
+            assert_eq!(project, edited);
+        }
+
+        requirements.items.remove(&input.requirement);
+        assert!(project.apply(Command::SetRequirements(requirements)).is_err());
+        assert_eq!(project, edited);
+        let redo = project.apply(undo).unwrap();
+        assert_eq!(project, original);
+        project.apply(redo).unwrap();
+        assert_eq!(project, edited);
     }
 
     fn parameter(value: Option<ParameterValue>, derived_from: Option<ParameterRef>) -> Parameter {
@@ -530,8 +629,7 @@ mod tests {
             etim_class: None,
             parameters: BTreeMap::from([(protector_ref.parameter.clone(), parameter(None, Some(motor_ref.clone())))]),
         };
-        let requirements =
-            Requirements { items: BTreeMap::from([(r4.id, r4), (r5.id, r5)]), device_links: BTreeMap::new() };
+        let requirements = Requirements { items: BTreeMap::from([(r4.id, r4), (r5.id, r5)]), ..Default::default() };
         (requirements, motor_ref, protector_ref)
     }
 
@@ -555,16 +653,28 @@ mod tests {
         let old = protector(1.0, 1.6);
         let resolved = requirements.resolve(&protector_ref).unwrap();
         assert_eq!(range.check(&resolved, &old), Ok(()));
-        requirements.items.get_mut(&protector_ref.requirement).unwrap()
-            .parameters.get_mut(&protector_ref.parameter).unwrap().verification = Some(Verification {
+        requirements
+            .items
+            .get_mut(&protector_ref.requirement)
+            .unwrap()
+            .parameters
+            .get_mut(&protector_ref.parameter)
+            .unwrap()
+            .verification = Some(Verification {
             by: "test person".into(),
             on: "test".into(),
             note: String::new(),
             value: resolved.fingerprint.clone(),
         });
         assert!(requirements.verification_matches(&protector_ref).unwrap());
-        requirements.items.get_mut(&motor_ref.requirement).unwrap()
-            .parameters.get_mut(&motor_ref.parameter).unwrap().value = Some(current(2600.0, "mA"));
+        requirements
+            .items
+            .get_mut(&motor_ref.requirement)
+            .unwrap()
+            .parameters
+            .get_mut(&motor_ref.parameter)
+            .unwrap()
+            .value = Some(current(2600.0, "mA"));
         let changed = requirements.resolve(&protector_ref).unwrap();
         assert_ne!(changed.fingerprint, resolved.fingerprint);
         assert!(!requirements.verification_matches(&protector_ref).unwrap());
@@ -575,11 +685,19 @@ mod tests {
     #[test]
     fn missing_cycles_and_conflicting_literals_are_not_resolved() {
         let (mut requirements, motor_ref, protector_ref) = dependency_fixture();
-        requirements.items.get_mut(&motor_ref.requirement).unwrap()
-            .parameters.insert(motor_ref.parameter.clone(), parameter(None, Some(protector_ref.clone())));
+        requirements
+            .items
+            .get_mut(&motor_ref.requirement)
+            .unwrap()
+            .parameters
+            .insert(motor_ref.parameter.clone(), parameter(None, Some(protector_ref.clone())));
         assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::DependencyCycle(_))));
-        requirements.items.get_mut(&motor_ref.requirement).unwrap()
-            .parameters.insert(motor_ref.parameter.clone(), parameter(Some(current(1.5, "A")), Some(protector_ref.clone())));
+        requirements
+            .items
+            .get_mut(&motor_ref.requirement)
+            .unwrap()
+            .parameters
+            .insert(motor_ref.parameter.clone(), parameter(Some(current(1.5, "A")), Some(protector_ref.clone())));
         assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::ConflictingSource(_))));
         requirements.items.remove(&motor_ref.requirement);
         assert!(matches!(requirements.resolve(&protector_ref), Err(RequirementError::MissingParameter(_))));
@@ -599,7 +717,6 @@ mod tests {
         part.specs.remove(0);
         assert_eq!(range.check(&input, &part), Err(ConstraintFinding::MissingSpec("trip_min".into())));
     }
-
 
     #[test]
     fn integrity_checks_project_references_and_device_links() {
@@ -644,7 +761,9 @@ mod tests {
     fn assessment_reuses_replacement_preview_without_mutating_the_project() {
         let (mut requirements, motor_ref, protector_ref) = dependency_fixture();
         let mut project = crate::Project::new("Requirements fixture");
-        project.apply(crate::Command::AddSection(crate::structure::Section::new(motor().section, "DRV", None))).unwrap();
+        project
+            .apply(crate::Command::AddSection(crate::structure::Section::new(motor().section, "DRV", None)))
+            .unwrap();
         let device = crate::DeviceId::from_u128(8);
         let old = protector(1.0, 1.6);
         let old_id = old.id;
@@ -669,8 +788,14 @@ mod tests {
         let before = assess(&requirements, old_id).unwrap();
         assert!(before.findings.is_empty());
         assert_eq!(before.replacement.device, device);
-        requirements.items.get_mut(&motor_ref.requirement).unwrap()
-            .parameters.get_mut(&motor_ref.parameter).unwrap().value = Some(current(2.6, "A"));
+        requirements
+            .items
+            .get_mut(&motor_ref.requirement)
+            .unwrap()
+            .parameters
+            .get_mut(&motor_ref.parameter)
+            .unwrap()
+            .value = Some(current(2.6, "A"));
         assert_eq!(assess(&requirements, old_id).unwrap().findings[0].finding, ConstraintFinding::Incompatible);
         let preview = assess(&requirements, next_id).unwrap();
         assert!(preview.findings.is_empty());
@@ -682,5 +807,4 @@ mod tests {
             Err(RequirementError::MissingConstraints)
         ));
     }
-
 }

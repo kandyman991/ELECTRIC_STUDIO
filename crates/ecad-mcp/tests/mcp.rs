@@ -113,6 +113,9 @@ fn the_read_tools_describe_the_project() {
     assert!(sym["symbols"].as_array().unwrap().iter().any(|x| x["id"] == "iec.coil"));
     let (devices, _) = call(&mut s, "list_devices", json!({ "page": "#1" }));
     assert!(devices["devices"].is_array());
+    let (requirements, failed) = call(&mut s, "list_requirements", json!({}));
+    assert!(!failed);
+    assert_eq!(requirements, json!({ "requirements": [], "next": null }));
     let (c, _) = call(&mut s, "run_checks", json!({}));
     assert_eq!(c["errors"], 0);
     // Numbering (S0): policies and lists, and a renumbering preview that changes nothing.

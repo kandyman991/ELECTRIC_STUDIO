@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 pub mod lifecycle;
 pub mod products;
 mod records;
+mod requirements;
 mod structure;
 
 /// What an entry does, for authority (who may apply it) and for clients' hints.
@@ -127,6 +128,17 @@ const CORE: &[Def] = &[
         description: "One device: its products, drawings, properties and connection points with their wires.",
         class: Class::Query,
         args: &[text("tag", "The device's tag, like -K1")],
+        mcp: true,
+    },
+    Def {
+        name: "list_requirements",
+        title: "List equipment requirements",
+        description: "List draft equipment requirements, their typed parameters and linked device IDs. Filter by functional section or paginate by requirement ID.",
+        class: Class::Query,
+        args: &[
+            opt("section", "Functional section designation, e.g. =CONV.DRV"),
+            opt("after", "Return records after this requirement UUID"),
+        ],
         mcp: true,
     },
     Def {
@@ -397,7 +409,11 @@ const CORE: &[Def] = &[
 
 /// Every query and operation.
 pub fn defs() -> impl Iterator<Item = &'static Def> {
-    CORE.iter().chain(structure::DEFS).chain(products::DEFS).chain(lifecycle::DEFS)
+    CORE.iter().chain(structure::DEFS).chain(products::DEFS).chain(requirements::DEFS).chain(lifecycle::DEFS)
+}
+
+pub fn requirement_operation(name: &str) -> bool {
+    requirements::contains(name)
 }
 
 /// A machine structure entry (M8): the structure panel's and the inspector's operations.
@@ -504,6 +520,7 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
         "device_details" => queries::device_details(p, req(args, "tag")?),
+        "list_requirements" => list_requirements(p, s(args, "section"), s(args, "after")),
         "list_wires" => queries::list_wires(p, s(args, "device")),
         "run_checks" => Ok(queries::run_checks(p)),
         "release_check" => Ok(queries::release(p)),
@@ -567,6 +584,15 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
             return Err(format!("{}: nothing to change", def.title));
         }
         return Ok(Lowered { label: def.title.to_owned(), commands, result });
+    }
+    if requirements::contains(name) {
+        let (command, result) = requirements::command(ctx, p, name, args)?;
+        let mut scratch = p.clone();
+        scratch.apply(command.clone()).map_err(|e| e.to_string())?;
+        if scratch == *p {
+            return Err(format!("{}: nothing to change", def.title));
+        }
+        return Ok(Lowered { label: def.title.to_owned(), commands: vec![command], result });
     }
     if def.args.iter().any(|arg| matches!(arg.kind, Kind::Structured(_))) {
         let command = records::command(p, name, args)?;
@@ -750,6 +776,42 @@ fn run(e: &mut Editor, name: &str, args: &Value) -> Result<Value, String> {
         }
         other => Err(format!("unknown operation `{other}`")),
     }
+}
+
+fn list_requirements(p: &Project, section: Option<&str>, after: Option<&str>) -> Result<Value, String> {
+    use ecad_model::requirements::RequirementId;
+    use std::collections::BTreeMap;
+    use std::ops::Bound::{Excluded, Unbounded};
+
+    const PAGE_SIZE: usize = 50;
+    let section = section.map(|section| structure::find_section(p, section)).transpose()?;
+    let start = after
+        .map(|id| uuid::Uuid::parse_str(id).map(|id| Excluded(RequirementId(id))))
+        .transpose()
+        .map_err(|_| "after must be a requirement UUID")?
+        .unwrap_or(Unbounded);
+    let mut matching = p
+        .requirements
+        .items
+        .range((start, Unbounded))
+        .map(|(_, requirement)| requirement)
+        .filter(|requirement| section.is_none_or(|id| requirement.section == id));
+    let mut links = BTreeMap::<_, Vec<_>>::new();
+    for (&device, &requirement) in &p.requirements.device_links {
+        links.entry(requirement).or_default().push(device);
+    }
+    let page: Vec<_> = matching.by_ref().take(PAGE_SIZE).collect();
+    let next = matching.next().and_then(|_| page.last().map(|requirement| requirement.id));
+    let records: Vec<_> = page
+        .into_iter()
+        .map(|requirement| {
+            json!({
+                "requirement": requirement,
+                "devices": links.get(&requirement.id).map(Vec::as_slice).unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(json!({ "requirements": records, "next": next }))
 }
 
 mod queries {

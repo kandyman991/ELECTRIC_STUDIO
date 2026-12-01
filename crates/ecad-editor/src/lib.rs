@@ -1090,7 +1090,7 @@ impl Editor {
             ecad_rules::Target::Function(f) => Some(Selected::Function(f)),
             ecad_rules::Target::Connection(c) => Some(Selected::Connection(c)),
             // Layout items can't be selected yet (M5b): the page is shown.
-            ecad_rules::Target::PanelItem(_) => None,
+            ecad_rules::Target::PanelItem(_) | ecad_rules::Target::Requirement(_) => None,
         });
         Ok(())
     }

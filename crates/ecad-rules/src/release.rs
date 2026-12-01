@@ -46,7 +46,8 @@ pub type Rule = fn(&Project) -> Vec<Blocker>;
 fn check_errors(p: &Project) -> Vec<Blocker> {
     crate::check(p)
         .into_iter()
-        .filter(|c| c.severity == Severity::Error)
+        // A proposal can leave verification for the engineer after applying a draft.
+        .filter(|c| c.severity == Severity::Error || c.rule == "requirement-verification")
         .map(|c| Blocker { rule: c.rule, message: format!("{} ({})", c.message, c.location) })
         .collect()
 }

@@ -217,8 +217,9 @@ impl Session {
     /// A person's product operation (`take_product`, `replace_product`, `verify_product`, …).
     pub(super) fn product_operation(&mut self, op: &str, args: &serde_json::Value) {
         self.product_change = None;
-        let Some(def) = registry::find(op).filter(|d| d.class != Class::Query && registry::products::is_product_op(op))
-        else {
+        let Some(def) = registry::find(op).filter(|d| {
+            d.class != Class::Query && (registry::products::is_product_op(op) || registry::requirement_operation(op))
+        }) else {
             self.message = Some(format!("`{op}` is not a product operation"));
             return;
         };
@@ -296,6 +297,9 @@ impl Session {
         };
         let mut notes: Vec<String> =
             strings(&r["new_terminals"]).into_iter().map(|t| format!("New terminal {t}: not drawn yet")).collect();
+        notes.extend(impact.requirements.iter().map(|item| {
+            format!("Equipment requirement {} ({}): {} → {}", item.id, item.change, item.before, item.after)
+        }));
         notes.extend(
             strings(&r["unmatched"]).into_iter().map(|t| format!("{t} has no match: kept, flagged until reconciled")),
         );

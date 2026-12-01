@@ -60,6 +60,8 @@ usage:
       registry operations (add_section, assign_device, rename_section, ...); one that
       relabels installed devices is never applied by --apply: prepare it, have it approved
       in the app, then `ecad apply`.
+  ecad requirements <project-dir> [section=<designation>] [after=<uuid>] [--json]
+      List draft equipment requirements, their typed parameters and linked device IDs.
 
   Engineering interface (AI0). Command-line use falls into three classes (D42):
   - read-only: check, export, report, numbering, renumber previews, operations, proposals,
@@ -173,15 +175,7 @@ fn automate(dir: &str, op: &str, v: serde_json::Value, a: &Args, args: &[String]
     }
     let was = ecad_project::format_of(Path::new(dir)).ok();
     let done = ecad_editor::change::automate(Path::new(dir), op, &v, a.apply, ecad_editor::change::Actor::cli(args))?;
-    // The first save of M9 data upgraded the project to format 3 (D45): say so.
-    if let (Some(was), Ok(now)) = (was, ecad_project::format_of(Path::new(dir)))
-        && was < now
-    {
-        eprintln!(
-            "note: {dir}: saved in format {now} (component-library data): versions that read only format {was} refuse it; the format {was} files are kept in {}",
-            ecad_project::BACKUP
-        );
-    }
+    print_format_upgrade(dir, was);
     if a.json {
         println!(
             "{}",
@@ -219,6 +213,14 @@ fn automate(dir: &str, op: &str, v: serde_json::Value, a: &Args, args: &[String]
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_format_upgrade(dir: &str, previous: Option<u32>) {
+    if let (Some(previous), Ok(current)) = (previous, ecad_project::format_of(Path::new(dir)))
+        && let Some(note) = ecad_project::format_upgrade_note(previous, current)
+    {
+        eprintln!("{dir}: {note}");
+    }
 }
 
 /// `name=value` arguments for an operation, typed by its registry entry.
@@ -637,6 +639,18 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&["--json"])?;
             structure(dir, a.json)
         }
+        ["requirements", dir, kv @ ..] => {
+            flags(&["--json"])?;
+            let query = "list_requirements";
+            let project = load(Path::new(dir))?;
+            let result = ecad_editor::registry::query(&project, query, &op_args(query, kv)?)?;
+            if a.json {
+                println!("{result}");
+            } else {
+                println!("{result:#}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         ["prepare", dir, op, kv @ ..] => {
             flags(&["--title", "--rationale", "--json"])?;
             let v = op_args(op, kv)?;
@@ -708,7 +722,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 );
             } else {
                 println!("{} ({}), by {}", cs.title, cs.id, cs.actor.label());
-                for i in impact.devices.iter().chain(&impact.terminals).chain(&impact.wires) {
+                for i in impact.devices.iter().chain(&impact.terminals).chain(&impact.wires).chain(&impact.requirements)
+                {
                     println!("  {} {}: {} -> {}", i.change, i.id, i.before, i.after);
                 }
                 println!("impact: {}", impact.summary());
@@ -723,12 +738,14 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 .ok_or("`ecad apply` needs --expect <revision> (`ecad revision <dir>` prints it)")?
                 .parse()?;
             before_save(dir, a.accept_conversion)?;
+            let previous = ecad_project::format_of(Path::new(dir)).ok();
             let record = ecad_editor::change::apply_approved(
                 Path::new(dir),
                 id,
                 &expect,
                 ecad_editor::change::Actor::cli(args),
             )?;
+            print_format_upgrade(dir, previous);
             println!("applied {} ({}); change record {}", record.title, id, record.id);
             println!("revision {}", ecad_project::state::committed(Path::new(dir)).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)

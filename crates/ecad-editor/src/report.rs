@@ -72,6 +72,7 @@ impl ChangeReport {
             && self.impact.other.is_empty()
             && self.impact.terminals.is_empty()
             && self.impact.structure.is_empty()
+            && self.impact.requirements.is_empty()
     }
 
     /// The report as CSV: `section,change,id,what`, one row per line.
@@ -111,6 +112,9 @@ impl ChangeReport {
         for o in &self.impact.other {
             row("other", "changed", "", o);
         }
+        for item in &self.impact.requirements {
+            row("equipment requirements", &item.change, &item.id, &requirement_change(item));
+        }
         out
     }
 
@@ -128,6 +132,14 @@ impl ChangeReport {
         let show = |v: &[Line]| v.iter().map(|l| format!("{}: {}", l.change, l.what)).collect::<Vec<_>>();
         section("Equipment", show(&self.equipment));
         section("Products", show(&self.products));
+        section(
+            "Equipment requirements",
+            self.impact
+                .requirements
+                .iter()
+                .map(|item| format!("{} · {}", item.change, requirement_change(item)))
+                .collect(),
+        );
         section("Terminal reconciliation", show(&self.reconciliation));
         section("Connectivity", show(&self.connectivity));
         section("Drawings", self.drawings.clone());
@@ -142,6 +154,15 @@ impl ChangeReport {
             out.push_str("No engineering changes.\n");
         }
         out
+    }
+}
+
+fn requirement_change(item: &crate::change::Item) -> String {
+    match (item.before.as_str(), item.after.as_str()) {
+        (before, after) if before == after && before.is_empty() => item.id.clone(),
+        (before, after) if before == after || after.is_empty() => before.to_owned(),
+        ("", after) => after.to_owned(),
+        (before, after) => format!("{before} → {after}"),
     }
 }
 

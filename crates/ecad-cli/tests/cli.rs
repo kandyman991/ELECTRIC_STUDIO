@@ -50,6 +50,19 @@ fn check_exits_by_what_it_finds() {
 }
 
 #[test]
+fn requirements_reads_a_legacy_project_without_editing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let conveyor = sample(dir.path(), "conveyor");
+    let project = Path::new(&conveyor);
+    let before = ecad_project::state::committed(project).unwrap();
+    let output = ecad(&["requirements", &conveyor, "section==PWR", "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result, serde_json::json!({ "requirements": [], "next": null }));
+    assert_eq!(ecad_project::state::committed(project).unwrap(), before);
+}
+
+#[test]
 fn export_writes_what_only_asks_for() {
     let dir = tempfile::tempdir().unwrap();
     let plc = sample(dir.path(), "plc");

@@ -36,6 +36,7 @@ pub enum Target {
     Connection(ConnectionId),
     /// A rail, duct or device footprint on a layout page.
     PanelItem(ecad_model::PanelItemId),
+    Requirement(ecad_model::requirements::RequirementId),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +53,9 @@ pub struct Check {
 
 /// Every rule, with its severity and what it looks for.
 pub const RULES: &[(&str, Severity, &str)] = &[
+    ("requirement-input", Severity::Error, "Equipment requirement data is missing, invalid or unresolved"),
+    ("requirement-verification", Severity::Warning, "Equipment requirement data needs current person verification"),
+    ("requirement-selection", Severity::Error, "Equipment requirement has missing or incompatible product selections"),
     ("potential-clash", Severity::Error, "Differently named potentials (L+ and M) are connected"),
     (
         "wire-end-missing",
@@ -388,6 +392,67 @@ fn unresolved_ends(out: &mut Out) {
     }
 }
 
+fn requirements(out: &mut Out) {
+    use ecad_model::requirements::{ParameterRef, RequirementId};
+    let project = out.project;
+    let mut add = |id, rule, location: &str, message: String| {
+        out.checks.push(Check {
+            rule,
+            severity: severity(rule),
+            message,
+            target: Target::Requirement(id),
+            page: PageId::from_u128(0),
+            location: location.to_owned(),
+        });
+    };
+    if let Err(error) = project.requirements.validate(project) {
+        add(RequirementId::from_u128(0), "requirement-input", "Equipment requirements", error.to_string());
+        return;
+    }
+    let mut links = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let safety = project.safety_requirements();
+    for (&device, &requirement) in &project.requirements.device_links {
+        links.entry(requirement).or_default().push(device);
+    }
+    for requirement in project.requirements.items.values() {
+        let id = requirement.id;
+        let location = format!("{} · {}", project.section_designation(requirement.section), id.0);
+        for issue in project.requirement_input_issues(requirement) {
+            add(id, "requirement-input", &location, issue);
+        }
+        for (key, parameter) in &requirement.parameters {
+            let reference = ParameterRef { requirement: id, parameter: key.clone() };
+            if parameter.needs_verification(safety.contains(&id))
+                && !project.requirements.verification_matches(&reference).unwrap_or(false)
+            {
+                add(id, "requirement-verification", &location, format!("{key} needs current person verification"));
+            }
+        }
+        let devices = links.get(&id).map(Vec::as_slice).unwrap_or_default();
+        if devices.len() != requirement.quantity as usize {
+            add(
+                id,
+                "requirement-selection",
+                &location,
+                format!("{} equipment devices required, {} linked", requirement.quantity, devices.len()),
+            );
+        }
+        for device in devices {
+            let Ok(entry) = project.device(*device) else { continue };
+            let label = project.device_selector(*device);
+            let Some(selected) =
+                entry.selection.as_ref().filter(|s| entry.parts.iter().any(|r| r.product == s.product))
+            else {
+                add(id, "requirement-selection", &location, format!("{label} needs an explicit product selection"));
+                continue;
+            };
+            for issue in project.requirement_product_issues(*device, selected.product) {
+                add(id, "requirement-selection", &location, format!("{label}: {issue}"));
+            }
+        }
+    }
+}
+
 /// Run every check, errors first, then by page and column.
 pub fn check(project: &Project) -> Vec<Check> {
     let mut out = Out { project, checks: Vec::new() };
@@ -424,6 +489,7 @@ pub fn check(project: &Project) -> Vec<Check> {
     }
     structure(&mut out);
     products(&mut out);
+    requirements(&mut out);
     overlaps(&mut out);
     wire_layout(&mut out);
     contacts_on_parts(&mut out);
@@ -457,7 +523,7 @@ pub fn check(project: &Project) -> Vec<Check> {
         let f = match c.target {
             Target::Function(f) => Some(f),
             Target::Connection(id) => project.connection(id).ok().map(|c| c.from.function),
-            Target::PanelItem(_) => None,
+            Target::PanelItem(_) | Target::Requirement(_) => None,
         };
         let at = f.and_then(|f| project.function(f).ok()).map_or(Point::ZERO, |f| f.position);
         (project.sheet.column_of(at), project.sheet.row_of(at).unwrap_or(0))
@@ -798,6 +864,10 @@ mod tests {
                 "missing-object",
                 "unverified-data",
                 "incompatible-selection",
+                // M11: the conveyor requirements acceptance in ecad-acceptance.
+                "requirement-input",
+                "requirement-selection",
+                "requirement-verification",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));

@@ -139,3 +139,73 @@ hosted CI was triggered, consistent with the earlier milestone-level CI plan.
 The next development environment must compile and test this checkpoint before
 connecting it to the canonical model and safety-critical paths. No M12 work,
 no changes to main, no new owner decision and no acceptance of S2 or M11.
+
+## Local development checkpoint (1 December 2026)
+
+The existing branch built locally and all 114 model tests passed before integration.
+Requirements and their explicit device links now belong to `Project`. The internal
+`SetRequirements` command validates the complete dependency graph and returns an
+exact inverse. A device, section or location referenced by a requirement must be
+unlinked or reassigned before removal.
+
+Projects with requirements use format 5. Format 4 readers accept older project
+headers without interpreting `requirements.json`, so an additive file alone could
+silently lose requirements. Format 5 requires that file, even after the last
+requirement is removed. The first upgrade keeps the old engineering files in
+`.ecad/backup-before-format-5`. Existing projects without requirements keep their
+current format. The existing journal, manifest, draft baselines and archives carry
+the new file. Baseline merging treats requirement and device link IDs independently.
+
+Engineering comparisons report requirement edits and reach linked devices through
+parameter dependencies. A linked device inherits safety classification from safety
+equipment requirements and safety-related functional sections. The shared release
+check treats projects with requirements as drafts until authoritative compatibility
+and person-issued verification are implemented. The read-only registry query
+`list_requirements` is available through MCP and `ecad requirements <project-dir>`.
+
+Local Linux validation passed with 495 workspace tests and three ignored tests.
+Workspace Clippy completed without warnings and formatting checks passed.
+
+Open implementation work includes the R1–R10 parameter and catalogue contracts,
+user-facing authoring and approved selection, verification issuance, the definitive
+release checks, desktop editing and full M11 acceptance.
+
+## Authoring and selecting equipment
+
+Open **Requirements** in the desktop app. Filter by functional section or location,
+open a record or create a new one, and save it with its typed parameters. Link each
+device by designation. Product selection uses the same replacement review as the
+library panel. The review shows selection findings and terminal mappings before the
+engineer confirms. To select a compatible product already on the device, name it as
+both the current and candidate product.
+
+The CLI lists saved records with `ecad requirements <project-dir>`. The CLI and MCP
+can prepare and preview edits with `put_requirement`, `remove_requirement`,
+`link_requirement`, `reserve_requirement_io` and `replace_product`. Use
+`preview_replacement` in MCP to inspect a product without preparing a change.
+A person verifies values in the desktop panel. Verification binds to the resolved
+value and its dependency inputs.
+
+The requirements use canonical M9 catalogue keys. Enter quantities with units,
+counts as integers, and catalogue boolean values as `true` or `false`.
+
+| Requirement | Required parameters |
+| --- | --- |
+| R1 main switch | `role=main_switch`, `line_voltage`, `phase_voltage`, `frequency`, `phases`, `current_type`, `neutral`, `protective_earth`, `lockable`, `rated_current` |
+| R2 power supply | `input_voltage`, `input_current_type`, `output_voltage`, `output_current_type`, `output_current`, `input_protected`, `output_protected` |
+| R3 PLC | `supply_voltage`, `supply_current_type`, `digital_inputs`, `digital_outputs`, `reserved_inputs`, `reserved_outputs` |
+| R4 motor | `power`, `rated_voltage`, `current_type`, `phases`, `rated_current`, `poles`, `reversing`, `starting` |
+| R5 motor protector | `motor_current` referencing R4 `rated_current`, and `auxiliary_contact`. The catalogue supplies `trip_min` and `trip_max` |
+| R6 and R7 sensors | `sensing_method`, `output_type`, `contact`, `supply_voltage`, `supply_current_type`, `connector` |
+| R8 pushbuttons | `role=pushbutton`, `color`, `contact`. Enter one record per color and contact combination |
+| R9 lamps | `role=indicator`, `color`, `supply_voltage`, `supply_current_type` |
+| R10 safety equipment | `role=emergency_stop` with `nc_contacts`, and a separate `role=safety_relay` with `input_channels` and `contactor_outputs`. Both selected products need a safety classification |
+
+Use the same PLC contract for remote I/O. Valve, actuator and drive contracts cover
+their supply and operating data. A generic requirement compares its declared fields
+against explicitly typed catalogue specs with the same keys. PLC reservations retain
+capacity by channel kind. Existing numbering rules continue to manage concrete addresses.
+
+Format 5 makes the requirement records and selections available to release validation.
+Projects with incomplete inputs, insufficient linked equipment, incompatible selections,
+or stale required verification can still be saved and exported as drafts.

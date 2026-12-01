@@ -11,6 +11,7 @@
 //!   bridges.json          internal bridges between terminals of one device (R7)
 //!   cables.json           cables, sorted by tag
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
+//!   requirements.json     equipment requirements and their device links (format 5)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
 //!                         when there are some: devices refer to them in `devices.json`, boxes
@@ -53,10 +54,10 @@ use serde::{Deserialize, Serialize};
 pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
-/// The newest format this program writes: format 3 for projects with M9 component-library
-/// data, so builds that read only format 2 refuse them rather than silently drop that data
-/// (owner decision, 29 Nov 2026). It reads formats 1, 2 and 3.
-pub const FORMAT: u32 = 4;
+/// The newest supported format. Format 5 makes equipment requirements canonical.
+pub const FORMAT: u32 = 5;
+const FORMAT_REQUIREMENTS: u32 = 5;
+const FORMAT_SCOPED_TAGS: u32 = 4;
 const FORMAT_LIBRARY: u32 = 3;
 /// The format written for a project without M9 data, never upgraded needlessly.
 pub const FORMAT_BASE: u32 = 2;
@@ -88,11 +89,13 @@ pub fn uses_m9(project: &Project) -> bool {
         || project.panel_items.values().any(|i| i.product.is_some())
 }
 
-/// The format a save of `project` into `dir` writes: 3 with M9 data or once the folder is
-/// format 3 (never downgraded), else 2 (a format 2 project without M9 data is left as it is).
+/// The format a save writes: the lowest format that supports the content, never below
+/// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.tag_scope.is_project() || project.devices.values().any(|d| d.qualified_label) {
-        FORMAT
+    let minimum = if !project.requirements.is_empty() {
+        FORMAT_REQUIREMENTS
+    } else if !project.tag_scope.is_project() || project.devices.values().any(|d| d.qualified_label) {
+        FORMAT_SCOPED_TAGS
     } else if uses_m9(project) {
         FORMAT_LIBRARY
     } else {
@@ -453,6 +456,16 @@ fn symbol_file_name(id: &str) -> Result<String> {
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
+    let path = Path::new("requirements.json");
+    if format >= FORMAT_REQUIREMENTS {
+        project.requirements.validate(project).map_err(|e| model(path)(e.into()))?;
+        files.push(("requirements.json".into(), render_json(path, &project.requirements)?));
+    } else if !project.requirements.is_empty() {
+        return Err(ProjectError::Canonical {
+            path: path.into(),
+            reason: "equipment requirements need format 5".into(),
+        });
+    }
     let pages: Vec<Page> = project.pages_in_order().into_iter().cloned().collect();
     let head = ProjectFile {
         format,
@@ -693,7 +706,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
         return Ok(());
     };
     let Ok(old) = format_of(dir) else { return Ok(()) };
-    let name = if target == FORMAT { ".ecad/backup-before-format-4" } else { BACKUP };
+    let name = format_backup(target);
     let backup = dir.join(name);
     if target < FORMAT_LIBRARY || old >= target || backup.exists() {
         return Ok(());
@@ -717,6 +730,14 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
     std::fs::rename(&staging, &backup).map_err(io(&backup))?;
     store::sync_dir(&dir.join(".ecad"));
     Ok(())
+}
+
+fn format_backup(target: u32) -> &'static str {
+    match target {
+        FORMAT_REQUIREMENTS => ".ecad/backup-before-format-5",
+        FORMAT_SCOPED_TAGS => ".ecad/backup-before-format-4",
+        _ => BACKUP,
+    }
 }
 
 fn format_in(project_json: &[u8]) -> Option<u32> {
@@ -787,16 +808,22 @@ pub fn upgrade_note(dir: &Path) -> Option<String> {
     })
 }
 
-/// What to tell a person when saving `project` into `dir` upgrades it to format 3 (its first
-/// M9 data): older versions then refuse it, and the original is kept in [`BACKUP`].
+/// What to tell a person before saving a project in a format newer than the existing folder.
 pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
-    let found = format_of(dir).ok()?;
-    let target = written_format(project, dir);
-    let reason = if target == FORMAT { "section-scoped numbering" } else { "component-library data" };
-    let backup = if target == FORMAT { ".ecad/backup-before-format-4" } else { BACKUP };
+    format_upgrade_note(format_of(dir).ok()?, written_format(project, dir))
+}
+
+/// What a format upgrade changes and where it keeps the original files.
+pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
+    let reason = match target {
+        FORMAT_REQUIREMENTS => "equipment requirements",
+        FORMAT_SCOPED_TAGS => "section-scoped numbering",
+        _ => "component-library data",
+    };
+    let backup = format_backup(target);
     (target >= FORMAT_LIBRARY && found < target).then(|| {
         format!(
-            "this saves the project in format {target} ({reason}): versions of Electric Studio that read only format {found} refuse it; the format {found} files are kept in {backup}"
+            "format {target} ({reason}) requires a version of Electric Studio that supports it. The original format {found} files are kept in {backup}"
         )
     })
 }
@@ -917,7 +944,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         return Err(ProjectError::Format { path, found: head.format });
     }
     let mut project = Project::new(&head.name);
-    if !head.tag_scope.is_project() && head.format < FORMAT {
+    if !head.tag_scope.is_project() && head.format < FORMAT_SCOPED_TAGS {
         return Err(ProjectError::Canonical { path, reason: "section-scoped numbering requires format 4".into() });
     }
     project.tag_scope = head.tag_scope;
@@ -1009,7 +1036,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         }
     }
     let mut devices: Vec<Device> = records.into_iter().map(DeviceFile::into_device).collect();
-    if head.format < FORMAT && devices.iter().any(|d| d.qualified_label) {
+    if head.format < FORMAT_SCOPED_TAGS && devices.iter().any(|d| d.qualified_label) {
         return Err(ProjectError::Canonical { path, reason: "qualified drawing labels require format 4".into() });
     }
     if !project.tag_scope.is_project() {
@@ -1227,6 +1254,15 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         Some(s) => s,
         None => legacy_sheet(&project),
     };
+    let name = "requirements.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if head.format >= FORMAT_REQUIREMENTS {
+        let requirements = read_json(&path)?;
+        project.apply(Command::SetRequirements(requirements)).map_err(model(&path))?;
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "equipment requirements need format 5".into() });
+    }
     Ok((project, findings))
 }
 
@@ -1400,6 +1436,62 @@ pub(crate) fn load_closure(dir: &Path, project: &mut Project) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requirement_upgrade_preserves_existing_files_and_fails_closed() {
+        use ecad_model::requirements::{Requirement, RequirementId, RequirementKind, Requirements};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut project = ecad_model::conveyor::conveyor().unwrap();
+        save(&project, root).unwrap();
+        let (old_revision, old_files) = lifecycle::committed_engineering(root).unwrap();
+        let section = *project.structure.sections.keys().next().unwrap();
+        let id = RequirementId::new();
+        let requirement = Requirement {
+            id,
+            kind: RequirementKind::Motor,
+            section,
+            location: None,
+            description: "Conveyor motor".into(),
+            quantity: 1,
+            etim_class: None,
+            parameters: Default::default(),
+        };
+        let mut requirements = Requirements::default();
+        requirements.items.insert(id, requirement);
+        let undo = project.apply(Command::SetRequirements(requirements)).unwrap();
+        assert!(format_3_note(&project, root).unwrap().contains("equipment requirements"));
+        save(&project, root).unwrap();
+        assert_eq!(format_of(root).unwrap(), FORMAT_REQUIREMENTS);
+        assert_eq!(load(root).unwrap(), project);
+        let (revision, files) = lifecycle::committed_engineering(root).unwrap();
+        assert_ne!(revision.content, old_revision.content);
+        assert!(files.iter().any(|(name, _)| name == "requirements.json"));
+        for (name, bytes) in old_files {
+            assert_eq!(std::fs::read(root.join(format_backup(FORMAT_REQUIREMENTS)).join(&name)).unwrap(), bytes);
+            if name != "project.json" {
+                assert_eq!(std::fs::read(root.join(name)).unwrap(), bytes);
+            }
+        }
+
+        project.apply(undo).unwrap();
+        save(&project, root).unwrap();
+        assert_eq!(format_of(root).unwrap(), FORMAT_REQUIREMENTS);
+        assert_eq!(load(root).unwrap(), project);
+        let path = root.join("requirements.json");
+        std::fs::write(&path, br#"{"unknown": true}"#).unwrap();
+        assert!(matches!(load(root), Err(ProjectError::Json { path: error_path, .. }) if error_path == path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(load(root), Err(ProjectError::Io { path: error_path, .. }) if error_path == path));
+
+        let legacy = tempfile::tempdir().unwrap();
+        save(&project, legacy.path()).unwrap();
+        assert!(!legacy.path().join("requirements.json").exists());
+        let legacy_path = legacy.path().join("requirements.json");
+        std::fs::write(&legacy_path, b"{}").unwrap();
+        assert!(matches!(load(legacy.path()), Err(ProjectError::Canonical { path, .. }) if path == legacy_path));
+    }
 
     #[test]
     fn two_makers_products_with_one_number_save_and_load_by_id() {

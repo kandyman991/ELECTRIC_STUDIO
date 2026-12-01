@@ -26,6 +26,7 @@ pub struct Context {
     pub problems: Vec<String>,
     /// The actor as trusted code names it, for provenance and verification.
     pub actor: String,
+    pub(crate) person: bool,
     pub at: String,
     /// Listed libraries that could not be opened (or hold another library).
     pub unavailable: usize,
@@ -48,6 +49,7 @@ impl Context {
     pub fn load(project_dir: &Path, project: &Project, actor: &Actor) -> Context {
         let mut ctx = Context {
             actor: actor.label(),
+            person: matches!(actor, Actor::Person { .. }),
             at: crate::change::now(),
             dir: Some(project_dir.to_owned()),
             ..Context::default()
@@ -76,7 +78,13 @@ impl Context {
 
     /// A context with these libraries (tests, the app's open libraries).
     pub fn with(libraries: Vec<Library>, actor: &Actor) -> Context {
-        Context { libraries, actor: actor.label(), at: crate::change::now(), ..Context::default() }
+        Context {
+            libraries,
+            actor: actor.label(),
+            person: matches!(actor, Actor::Person { .. }),
+            at: crate::change::now(),
+            ..Context::default()
+        }
     }
 
     /// A library by id, name or position (`1` the preferred), or the preferred when `None`.
