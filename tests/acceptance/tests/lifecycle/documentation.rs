@@ -488,6 +488,17 @@ fn the_documentation_set_is_issued_reissued_and_preserved_through_the_retrofit()
             .any(|r| r.cells[2] == to_be_selected),
         "an unresolved selection prints as to be selected"
     );
+    // A missing or corrupt committed baseline record fails closed, including on the
+    // model-only legacy path where the change report cannot discover the corruption.
+    let record = root.join(lc::baseline_path(&release0.id));
+    let bytes = std::fs::read(&record).unwrap();
+    let mut legacy = q.clone();
+    legacy.documentation = Default::default();
+    std::fs::write(&record, b"corrupted").unwrap();
+    assert!(rules(&documents::release(&legacy, Some(root))).contains("issued-artifact"));
+    std::fs::remove_file(&record).unwrap();
+    assert!(rules(&documents::release(&legacy, Some(root))).contains("issued-artifact"));
+    std::fs::write(&record, bytes).unwrap();
     // A missing or damaged issued artifact is detected.
     let victim = b1.issued.iter().find(|d| d.name == "documentation/index.json").unwrap().sha256.clone();
     let path = root.join("objects").join(&victim);

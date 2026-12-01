@@ -353,3 +353,87 @@ fn the_cli_reports_status_and_previews_without_applying() {
     assert!(ecad_project::load(root).unwrap().documentation.is_empty());
     let _ = Path::new(".");
 }
+
+#[test]
+fn required_continuation_and_canonical_overrides_block_release() {
+    let mut p = conveyor();
+    let template = p.parts.values().next().unwrap().clone();
+    let device = *p.devices.keys().next().unwrap();
+    let mut parts = p.devices[&device].parts.clone();
+    for n in 0..120 {
+        let mut part = template.clone();
+        part.id = ecad_model::ProductId::new();
+        part.number = format!("EX-REQUIRED-{n:03}");
+        p.apply(Command::AddPart(part.clone())).unwrap();
+        let mut r = parts[0].clone();
+        r.product = part.id;
+        parts.push(r);
+    }
+    p.apply(Command::SetDeviceParts { id: device, parts }).unwrap();
+    let docs = generated(&p);
+    let mut missing = docs.clone();
+    let continuation =
+        docs.documentation.pages.iter().find(|(_, d)| d.key.kind == DocKind::Bom && d.key.sheet == 2).unwrap();
+    let cmds = ecad_model::documentation::delete_page(&missing, *continuation.0).unwrap();
+    missing.apply(Command::Batch(cmds)).unwrap();
+    missing = generated(&missing);
+    assert!(!documents::status(&missing, None, &Quiet).unwrap().consistent);
+    assert!(documents::release(&missing, None).blocking.iter().any(|b| b.rule == "documentation-missing"));
+
+    for (kind, column, value, rule) in [
+        (DocKind::Bom, "quantity", "999999", "bom-quantity"),
+        (DocKind::PlcIo, "address", "I999.0", "plc-io"),
+        (DocKind::Terminals, "inside", "wrong destination", "terminal-reference"),
+    ] {
+        let mut edited = docs.clone();
+        let (page, d) =
+            docs.documentation.pages.iter().find(|(_, d)| d.key.kind == kind && !d.generated.rows.is_empty()).unwrap();
+        let cell = ecad_model::documentation::cell_key(&d.generated.rows[0].key, column);
+        edited.apply(Command::SetDocumentCell { page: *page, cell, text: Some(value.into()) }).unwrap();
+        edited = generated(&edited);
+        assert!(documents::release(&edited, None).blocking.iter().any(|b| b.rule == rule), "{kind:?}");
+    }
+}
+
+#[test]
+fn issued_tag_csv_quotes_carriage_returns() {
+    let mut p = conveyor();
+    let terminal = p.terminals.values_mut().find(|t| t.channel.is_some()).unwrap();
+    terminal.channel.as_mut().unwrap().comment = "first\rsecond".into();
+    assert!(documents::tia_csv(&p).contains("\"first\rsecond\""));
+}
+
+#[test]
+fn documentation_integrity_handles_untrusted_counts_and_future_strips() {
+    let plain = ecad_model::sample::start_circuit().unwrap();
+    let docs = generated(&plain);
+    assert!(docs.documentation.settings.required.contains(&DocKind::Terminals));
+    assert!(!documents::findings(&docs).iter().any(|f| f.rule == "documentation-missing"));
+    let mut later = ecad_model::sample::with_terminals().unwrap();
+    later.documentation.settings = docs.documentation.settings.clone();
+    assert!(
+        documents::release(&later, None)
+            .blocking
+            .iter()
+            .any(|b| b.rule == "documentation-missing" && b.message.contains("terminal"))
+    );
+
+    let mut damaged = docs.clone();
+    let d = damaged.documentation.pages.values_mut().next().unwrap();
+    d.generated.sheets = u32::MAX;
+    assert!(documents::findings(&damaged).iter().any(|f| f.rule == "page-reference"));
+    let (page, d) = docs.documentation.pages.iter().next().unwrap();
+    let mut bad = d.clone();
+    bad.key.sheet = 2;
+    bad.generated.sheets = 2;
+    assert!(damaged.apply(Command::PutDocumentPage { page: *page, document: Some(Box::new(bad)) }).is_err());
+
+    let mut orphan = docs.clone();
+    let (page, d) = orphan.documentation.pages.iter_mut().find(|(_, d)| d.key.kind == DocKind::Contents).unwrap();
+    let cell = ecad_model::documentation::cell_key("removed-row", "description");
+    d.overrides.insert(cell.clone(), "Preserve my description".into());
+    let page = *page;
+    assert!(documents::findings(&orphan).iter().any(|f| f.rule == "documentation-orphaned"));
+    orphan.apply(Command::SetDocumentCell { page, cell, text: None }).unwrap();
+    assert!(!documents::findings(&orphan).iter().any(|f| f.rule == "documentation-orphaned"));
+}

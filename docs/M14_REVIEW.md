@@ -81,3 +81,18 @@ Recorded in the PR: `cargo fmt --all --check`, `cargo clippy --workspace --all-t
   interrupted releases use the existing object-write fault injection; not an OS process kill.
 - No general document editor: refinements are per cell and title.
 - Plate-full placement stays in M15; M15, M16 and the AI milestones are not started.
+
+
+## Independent review corrections (1 Dec 2026)
+
+- F01 (high): a required deleted continuation now blocks release, and missing continuation references are checked even when suppression is intentional. Document status also rejects orphaned sheets.
+- F02 (high): canonical non-prose cell overrides remain editable draft refinements but block release if they differ from generated engineering facts. Descriptions and PLC comments remain refinable.
+- F03 (high): baseline enumeration and committed-record failures fail closed in the common release gate, including records removed from disk.
+- F04 (medium): terminal diagram ownership is resolved by full designation only, not the ambiguous short tag.
+- F05 (low): TIA CSV quotes carriage returns.
+
+- F06 (high): continuation checks are bounded by actual stored pages rather than an untrusted sheet count; page ids must match the stable key, and cell keys and column widths are validated.
+- F07 (medium): orphaned cell refinements remain visible as persistent release findings; a page with an edited subtitle cannot be removed as untouched. Refinements moved by repagination require manual resolution, not silent loss.
+- F08 (high): all document kinds become required on first generation, but terminal diagrams apply only when a strip exists. Newly introduced strips must be documented even if the first set had none.
+
+The original implementation's six hosted jobs passed on `fe80ba8`. Corrections require a new exact-head checkpoint before acceptance. The independent reviewer recommends the stored-content amendment, front matter first, applicable required document policy (F08), latest-release change report and deterministic JSON/CSV. The architecture amendment remains an explicit owner decision.

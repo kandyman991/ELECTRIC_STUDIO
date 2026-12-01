@@ -216,8 +216,7 @@ fn terminals(project: &Project) -> Vec<Produced> {
     }
     let mut out = Vec::new();
     for (strip, rows) in strips {
-        let Some(device) = project.devices.values().find(|d| project.full_designation(d.id) == strip || d.tag == strip)
-        else {
+        let Some(device) = project.devices.values().find(|d| project.full_designation(d.id) == strip) else {
             continue;
         };
         let scope = device.id.0.to_string();
@@ -524,6 +523,16 @@ pub fn findings(project: &Project) -> Vec<Finding> {
     let documented = !project.documentation.pages.is_empty() || !project.documentation.settings.required.is_empty();
     // Required documents with no page.
     for kind in &project.documentation.settings.required {
+        // Terminal diagrams are required only when the engineering model has a strip.
+        if *kind == DocKind::Terminals
+            && !project
+                .connectivity()
+                .terminals
+                .values()
+                .any(|t| matches!(t.kind, ecad_model::connectivity::TerminalKind::Strip))
+        {
+            continue;
+        }
         if !project.documentation.pages.values().any(|d| d.key.kind == *kind) {
             let why = if project.documentation.suppressed.iter().any(|k| k.kind == *kind) {
                 " (deleted by a person)"
@@ -537,16 +546,25 @@ pub fn findings(project: &Project) -> Vec<Finding> {
             ));
         }
     }
-    // Sheets with a gap: sheet n of m missing.
+    // Check continuation groups in proportion to the stored pages, not an untrusted
+    // declared sheet count (which may be u32::MAX in a damaged project).
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for d in project.documentation.pages.values() {
-        for n in 1..=d.generated.sheets {
-            let key = DocKey { sheet: n, ..d.key.clone() };
-            if project.documentation.page_of(&key).is_none() && !project.documentation.suppressed.contains(&key) {
-                out.push(finding(true, "page-reference", format!("{} has no page", key.label())));
-            }
+        groups.entry((d.key.kind, &d.key.scope)).or_default().push(d);
+    }
+    for sheets in groups.values() {
+        let expected = sheets[0].generated.sheets;
+        let numbers: BTreeSet<_> = sheets.iter().map(|d| d.key.sheet).collect();
+        if numbers.len() as u64 != u64::from(expected)
+            || sheets.iter().any(|d| d.generated.sheets != expected || d.key.sheet == 0 || d.key.sheet > expected)
+        {
+            out.push(finding(
+                true,
+                "page-reference",
+                format!("{}: incomplete or inconsistent continuation group", sheets[0].key.label()),
+            ));
         }
     }
-    out.dedup();
     // Page references in generated cells.
     let names: BTreeSet<&str> = project.pages.values().map(|p| p.name.as_str()).collect();
     for (page, d) in &project.documentation.pages {
@@ -563,6 +581,35 @@ pub fn findings(project: &Project) -> Vec<Finding> {
                         ));
                     }
                 }
+            }
+        }
+    }
+    // Refinements may change prose, but must not contradict canonical engineering facts
+    // in an issued document. Preserve draft overrides for resolution rather than deleting them.
+    for d in project.documentation.pages.values() {
+        for (cell, value) in &d.overrides {
+            let Some((row, column)) = cell.split_once('\t') else { continue };
+            let prose = matches!(
+                (d.key.kind, column),
+                (DocKind::Bom | DocKind::Contents | DocKind::Legend, "description") | (DocKind::PlcIo, "comment")
+            );
+            let Some(base) = d.generated.cell(row, column) else {
+                out.push(finding(
+                    true,
+                    "documentation-orphaned",
+                    format!("{}: {row}/{column} refinement has no generated cell", d.key.label()),
+                ));
+                continue;
+            };
+            if !prose && base != value {
+                let rule = match d.key.kind {
+                    DocKind::Bom if column == "quantity" => "bom-quantity",
+                    DocKind::PlcIo => "plc-io",
+                    DocKind::Terminals => "terminal-reference",
+                    DocKind::Cables => "cable-reference",
+                    _ => "documentation-override",
+                };
+                out.push(finding(true, rule, format!("{}: {row}/{column} overrides canonical data", d.key.label())));
             }
         }
     }
@@ -748,13 +795,13 @@ pub fn produce(
 }
 
 /// The regeneration of the documents in `scope`: the plan a person reviews, one undo step.
-/// The first generation also records the generated kinds as required for release.
+/// The first generation records all applicable document kinds as required for release.
 pub fn plan(project: &Project, dir: Option<&Path>, scope: &Scope, progress: &dyn Progress) -> Result<Plan, String> {
     let produced = produce(project, dir, scope, progress)?;
     let mut plan = doc::plan(project, &produced, scope).map_err(|e| e.to_string())?;
     if project.documentation.settings.required.is_empty() && !plan.added.is_empty() {
         let mut settings = project.documentation.settings.clone();
-        settings.required = produced.iter().map(|p| p.key.kind).collect();
+        settings.required = DocKind::ALL.into_iter().collect();
         plan.commands.insert(0, ecad_model::Command::SetDocumentationSettings(Box::new(settings)));
     }
     Ok(plan)
@@ -816,7 +863,8 @@ pub fn status(project: &Project, dir: Option<&Path>, progress: &dyn Progress) ->
         || (sheets
             .iter()
             .filter(|s| project.documentation.settings.required.iter().any(|k| k.name() == s.kind))
-            .all(|s| matches!(s.state, "current" | "deleted"))
+            .all(|s| s.state == "current")
+            && !sheets.iter().any(|s| s.state == "orphaned")
             && !findings.iter().any(|f| f.blocking));
     Ok(Status { sheets, findings, notes: plan.notes, consistent })
 }
@@ -837,7 +885,7 @@ impl ecad_rules::release::Context for Rules<'_> {
                     for sheet in &s.sheets {
                         let rule: &'static str = match sheet.state {
                             "stale" => "documentation-stale",
-                            "missing" => "documentation-missing",
+                            "missing" | "deleted" => "documentation-missing",
                             "orphaned" => "documentation-orphaned",
                             _ => continue,
                         };
@@ -864,15 +912,38 @@ impl ecad_rules::release::Context for Rules<'_> {
             }
         }
         // Issued artifacts of every release: present and matching their hashes.
-        if let Some(dir) = self.dir
-            && let Ok(all) = lc::baselines(dir)
-        {
-            for (b, _) in all.iter().filter(|(b, _)| b.kind.is_release() || b.kind == lc::BaselineKind::AsBuilt) {
-                match lc::verify_baseline(dir, b, false) {
-                    Ok(i) if i.complete() => {}
-                    Ok(i) => out.push(Blocker { rule: "issued-artifact", message: i.summary() }),
-                    Err(e) => out.push(Blocker { rule: "issued-artifact", message: format!("{}: {e}", b.label()) }),
+        if let Some(dir) = self.dir {
+            // Enumeration alone cannot reveal an externally removed committed record.
+            match ecad_project::state::read_manifest(dir) {
+                Ok(Some(m)) => {
+                    let prefix = lc::baseline_path("");
+                    let prefix = prefix.strip_suffix(".json").unwrap_or(&prefix);
+                    for path in m.workflow.keys().filter(|p| p.starts_with(prefix)) {
+                        if let Err(e) = ecad_project::state::read_workflow(dir, path) {
+                            out.push(Blocker { rule: "issued-artifact", message: format!("{path}: {e}") });
+                        }
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => {
+                    out.push(Blocker { rule: "issued-artifact", message: format!("cannot verify manifest: {e}") })
+                }
+            }
+            match lc::baselines(dir) {
+                Ok(all) => {
+                    for (b, _) in all.iter().filter(|(b, _)| b.kind.is_release() || b.kind == lc::BaselineKind::AsBuilt)
+                    {
+                        match lc::verify_baseline(dir, b, false) {
+                            Ok(i) if i.complete() => {}
+                            Ok(i) => out.push(Blocker { rule: "issued-artifact", message: i.summary() }),
+                            Err(e) => {
+                                out.push(Blocker { rule: "issued-artifact", message: format!("{}: {e}", b.label()) })
+                            }
+                        }
+                    }
+                }
+                Err(e) => out
+                    .push(Blocker { rule: "issued-artifact", message: format!("cannot verify baseline records: {e}") }),
             }
         }
         out
@@ -889,8 +960,9 @@ pub fn release(project: &Project, dir: Option<&Path>) -> Release {
 /// exactly the canonical PLC channels' tags.
 pub fn tia_csv(project: &Project) -> String {
     let (tags, _) = ecad_exchange::tia::tags(project);
-    let esc =
-        |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_owned() };
+    let esc = |s: &str| {
+        if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_owned() }
+    };
     let mut out = String::from("name,address,data_type,comment\n");
     for t in tags {
         out.push_str(&format!("{},{},{},{}\n", esc(&t.name), esc(&t.address), esc(&t.data_type), esc(&t.comment)));

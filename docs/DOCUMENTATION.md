@@ -48,8 +48,9 @@ With unchanged inputs generation is an empty plan ("the documents are current; n
 change"). Regenerating rewrites only the documents whose content changed: every other page,
 schematic or documentation, keeps its bytes.
 
-The first generation records the generated kinds as **required**: from then on a release
-needs each of them present and current. A project that never generated documentation requires
+The first generation records all nine kinds as **required**: from then on a release
+needs each applicable document present and current. Terminal diagrams apply only to existing strips,
+including strips added after the first generation. A project that never generated documentation requires
 none and releases as before.
 
 ## Refinements and ownership
@@ -58,7 +59,10 @@ The generator owns each document's generated content; a person owns the refineme
 
 - **A cell refinement** (`set_document_cell`, or the window's *Refine cell*) replaces one cell's
   text. Regeneration keeps it; when the generated value under it changes too, the plan lists the
-  conflict ("kept") and the refinement stays.
+  conflict ("kept") and the refinement stays. Changes to canonical data (quantities, addresses,
+  connections and other non-prose fields) are retained in draft but block release until resolved.
+  A refinement whose row disappears (including after repagination) remains stored and blocks
+  release until explicitly resolved; it is not silently discarded.
 - **A page title** changed by hand is kept the same way.
 - **A deleted document page** (`remove_document_page`) is not recreated by regeneration until
   restored (`restore_document`). A required document that was deleted blocks release.

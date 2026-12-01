@@ -392,6 +392,7 @@ impl Project {
     }
 
     pub fn validate_documentation(&self) -> Result<(), ModelError> {
+        validate_settings(&self.documentation.settings)?;
         let mut keys = BTreeSet::new();
         for (page, d) in &self.documentation.pages {
             validate_page(self, *page, d)?;
@@ -494,6 +495,9 @@ fn validate_page(p: &Project, page: PageId, d: &DocPage) -> Result<(), ModelErro
     if !p.pages.contains_key(&page) {
         return Err(ModelError::NoPage(page));
     }
+    if page != d.key.page_id() {
+        return Err(invalid(format!("{}: page identity does not match document key", d.key.label())));
+    }
     if p.functions.values().any(|f| f.page == page)
         || p.panels.contains_key(&page)
         || p.boxes.values().any(|b| b.page == page)
@@ -507,6 +511,12 @@ fn validate_page(p: &Project, page: PageId, d: &DocPage) -> Result<(), ModelErro
     let width = d.generated.columns.len();
     if width > 32 || d.generated.rows.iter().any(|r| r.cells.len() != width) {
         return Err(invalid(format!("{}: every row has one cell per column", d.key.label())));
+    }
+    if d.generated.columns.iter().map(|c| &c.key).collect::<BTreeSet<_>>().len() != width
+        || d.generated.rows.iter().map(|r| &r.key).collect::<BTreeSet<_>>().len() != d.generated.rows.len()
+        || d.generated.columns.iter().any(|c| !c.width.is_finite() || c.width <= 0.0)
+    {
+        return Err(invalid(format!("{}: duplicate cell keys or invalid column widths", d.key.label())));
     }
     for cell in d.overrides.keys() {
         let Some((row, column)) = cell.split_once('\t') else {
@@ -886,7 +896,7 @@ pub fn plan(project: &Project, produced: &[Produced], scope: &Scope) -> Result<P
             continue;
         }
         let shown = &project.pages[page];
-        if d.overrides.is_empty() && shown.description == d.generated.title {
+        if d.overrides.is_empty() && shown.description == d.generated.title && shown.subtitle == d.generated.subtitle {
             push(&mut scratch, &mut plan, Command::PutDocumentPage { page: *page, document: None })?;
             push(&mut scratch, &mut plan, Command::RemovePage(*page))?;
             plan.removed.push(d.key.clone());
