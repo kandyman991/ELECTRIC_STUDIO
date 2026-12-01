@@ -255,6 +255,9 @@ pub struct Instance {
     pub template: Template,
     /// Contains the effective parameters, including defaults.
     pub configuration: Configuration,
+    /// Full last-generated values. Missing drawings with a stored value are deletion overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<crate::generation::GeneratedPage>,
 }
 
 pub type Instances = BTreeMap<Uuid, Instance>;
@@ -329,6 +332,9 @@ impl Instance {
         }
         self.template.check_bindings(&values, &self.configuration)?;
         self.template.check_expansions(&values)?;
+        if let Some(generation) = &self.generation {
+            generation.validate(self)?;
+        }
         Ok(())
     }
 }
@@ -690,7 +696,7 @@ pub fn instantiate(
             return Err(invalid(format!("port {name} must bind to an existing endpoint")));
         }
     }
-    let instance = Instance { id, digest: template.digest()?, template, configuration };
+    let instance = Instance { id, digest: template.digest()?, template, configuration, generation: None };
     let mut scratch = project.clone();
     let mut commands = Vec::new();
     let values = &instance.configuration.parameters;

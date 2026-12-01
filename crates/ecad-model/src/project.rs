@@ -374,6 +374,14 @@ impl Function {
         self.position.offset(self.rotation.apply(local))
     }
 
+    pub(crate) fn bounds(&self, symbol: &SymbolDef) -> Option<(Point, Point)> {
+        // Quarter turns and mirroring map opposite box corners to opposite corners.
+        let (lo, hi) = symbol.bounds()?;
+        let a = self.to_page(lo);
+        let b = self.to_page(hi);
+        Some((Point::new(a.x.min(b.x), a.y.min(b.y)), Point::new(a.x.max(b.x), a.y.max(b.y))))
+    }
+
     /// A symbol-local direction on the page.
     pub fn to_page_dir(&self, d: crate::Direction) -> crate::Direction {
         let d = match (self.mirrored, d) {
@@ -555,6 +563,14 @@ pub enum Command {
     SetTemplateInstances(crate::templates::Instances),
     AddTemplateInstance(Box<crate::templates::Instance>),
     RemoveTemplateInstance(uuid::Uuid),
+    SetInstanceGeneration {
+        id: uuid::Uuid,
+        generated: Option<Box<crate::generation::GeneratedPage>>,
+    },
+    SetDeviceGeneration {
+        id: DeviceId,
+        generated: Option<Box<crate::generation::GeneratedPage>>,
+    },
     PutRequirement(crate::requirements::Requirement),
     RemoveRequirement(crate::requirements::RequirementId),
     LinkRequirement {
@@ -605,6 +621,10 @@ pub enum Command {
     RemoveBridge(Bridge),
     /// Removes a function and every connection to it.
     Unplace(FunctionId),
+    /// Remove only the drawing, retaining its physical terminals, bridges and canonical wires.
+    UnplaceRepresentation(FunctionId),
+    /// Replace a drawing while retaining all existing wire identities and endpoints.
+    UpdateRepresentation(Function),
     Move {
         id: FunctionId,
         to: Point,
@@ -684,6 +704,8 @@ pub enum Command {
         from: ConnectionRef,
         to: ConnectionRef,
     },
+    /// Put a wire back into the undrawn collection, preserving its canonical ends and details.
+    UndrawWire(ConnectionId),
     /// A node (D1): a junction, potential or interruption, drawn or not yet.
     AddNode(NodeEntry),
     /// Remove a node no drawing shows.
@@ -1119,6 +1141,8 @@ pub struct Project {
     pub requirements: crate::requirements::Requirements,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub template_instances: crate::templates::Instances,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_schematics: crate::generation::DeviceSchematics,
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
@@ -1979,6 +2003,27 @@ impl Project {
                 })?;
                 Ok(Command::AddTemplateInstance(Box::new(instance)))
             }
+            Command::SetInstanceGeneration { id, generated } => {
+                let instance = self
+                    .template_instances
+                    .get_mut(&id)
+                    .ok_or_else(|| crate::templates::invalid(format!("unknown template instance {id}")))?;
+                if let Some(record) = &generated {
+                    record.validate(instance)?;
+                }
+                let previous = std::mem::replace(&mut instance.generation, generated.map(|record| *record));
+                Ok(Command::SetInstanceGeneration { id, generated: previous.map(Box::new) })
+            }
+            Command::SetDeviceGeneration { id, generated } => {
+                let previous = match generated {
+                    Some(generated) => {
+                        crate::generation::validate_device_schematic(id, &generated)?;
+                        self.device_schematics.insert(id, *generated)
+                    }
+                    None => self.device_schematics.remove(&id),
+                };
+                Ok(Command::SetDeviceGeneration { id, generated: previous.map(Box::new) })
+            }
             Command::SetRequirements(requirements) => {
                 requirements.validate(self)?;
                 Ok(Command::SetRequirements(std::mem::replace(&mut self.requirements, requirements)))
@@ -2202,6 +2247,47 @@ impl Project {
                 );
                 Ok(Command::Batch(undo))
             }
+            Command::UnplaceRepresentation(id) => {
+                self.function(id)?;
+                let mut commands: Vec<_> = self
+                    .connections
+                    .values()
+                    .filter(|wire| wire.from.function == id || wire.to.function == id)
+                    .map(|wire| Command::UndrawWire(wire.id))
+                    .collect();
+                commands.push(Command::RestoreDrawing {
+                    id,
+                    drawing: None,
+                    terminals: BTreeMap::new(),
+                    bridges: Default::default(),
+                });
+                self.apply_step(Command::Batch(commands))
+            }
+            Command::UpdateRepresentation(drawing) => {
+                self.function(drawing.id)?;
+                let symbol = self.symbol(&drawing.symbol)?;
+                if crate::connectivity::bears_terminals(symbol)
+                    && symbol.connection_points.iter().any(|point| {
+                        !drawing.terminals.get(&point.name).is_some_and(|id| self.terminals.contains_key(id))
+                    })
+                {
+                    return Err(ModelError::InvalidTerminalBindings(drawing.id));
+                }
+                let attached: Vec<_> = self
+                    .connections
+                    .values()
+                    .filter(|wire| wire.from.function == drawing.id || wire.to.function == drawing.id)
+                    .cloned()
+                    .collect();
+                let mut commands = vec![Command::UnplaceRepresentation(drawing.id), Command::Place(drawing)];
+                for wire in attached {
+                    commands.push(Command::DrawWire { id: wire.id, from: wire.from, to: wire.to });
+                    if wire.bend.is_some() {
+                        commands.push(Command::SetWireBend { id: wire.id, bend: wire.bend });
+                    }
+                }
+                self.apply_step(Command::Batch(commands))
+            }
             Command::Move { id, to } => {
                 finite(&to)?;
                 let f = self.functions.get_mut(&id).ok_or(ModelError::NoFunction(id))?;
@@ -2421,6 +2507,16 @@ impl Project {
                 }
                 self.connections.insert(id, drawn);
                 Ok(Command::Batch(vec![Command::Disconnect(id), Command::AddWire(w)]))
+            }
+            Command::UndrawWire(id) => {
+                let drawing = self.connection(id)?.clone();
+                let connectivity = self.connectivity();
+                let (Some(from), Some(to)) = (connectivity.endpoint(&drawing.from), connectivity.endpoint(&drawing.to))
+                else {
+                    return Err(ModelError::BadWireEnds);
+                };
+                let wire = Wire { id, from, to, wire_number: drawing.wire_number, spec: drawing.spec };
+                self.apply_step(Command::Batch(vec![Command::Disconnect(id), Command::AddWire(wire)]))
             }
             Command::AddNode(n) => {
                 if self.nodes.contains_key(&n.id) {
@@ -3217,14 +3313,7 @@ impl Project {
     /// rotated and placed.
     pub fn function_bounds(&self, id: FunctionId) -> Result<Option<(Point, Point)>> {
         let f = self.function(id)?;
-        let Some((lo, hi)) = self.symbol(&f.symbol)?.bounds() else { return Ok(None) };
-        let corners = [lo, hi, Point::new(lo.x, hi.y), Point::new(hi.x, lo.y)].map(|c| f.to_page(c));
-        let (mut min, mut max) = (corners[0], corners[0]);
-        for c in &corners[1..] {
-            min = Point::new(min.x.min(c.x), min.y.min(c.y));
-            max = Point::new(max.x.max(c.x), max.y.max(c.y));
-        }
-        Ok(Some((min, max)))
+        Ok(f.bounds(self.symbol(&f.symbol)?))
     }
 
     /// Bounding box (`min`, `max`) of the symbols and wires on a page, or `None` when empty.

@@ -294,6 +294,11 @@ pub enum UiEvent {
     /// Apply the structure edit being previewed, as one undo step.
     ConfirmStructureChange,
     CancelStructureChange,
+    /// Preview schematic generation or regeneration for a circuit or standalone device.
+    GenerateSchematic {
+        target: SchematicTarget,
+        regenerate: bool,
+    },
     /// Apply the renumbering being previewed, as one undo step.
     ConfirmRenumbering,
     CancelRenumbering,
@@ -702,6 +707,7 @@ pub struct Frame {
     pub structure: structure::StructureInfo,
     /// A structure edit previewed and waiting to be confirmed or cancelled.
     pub structure_change: Option<structure::StructureChangeInfo>,
+    pub circuit_schematics: Vec<CircuitSchematic>,
     /// The library panel (M9): the project's products and libraries, search hits.
     pub library: products::LibraryInfo,
     pub requirements: Vec<requirements::RequirementRow>,
@@ -725,6 +731,20 @@ pub struct Frame {
     pub lifecycle: lifecycle::LifecycleInfo,
     /// The window may close now.
     pub close: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct CircuitSchematic {
+    pub target: SchematicTarget,
+    pub label: String,
+    pub generated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchematicTarget {
+    Instance(uuid::Uuid),
+    Device(ecad_model::DeviceId),
 }
 
 /// What a global renumbering covers, as the UI names it.
@@ -1240,6 +1260,7 @@ impl Session {
                 self.structure_edit(&op, &args);
             }
             UiEvent::ConfirmStructureChange => self.confirm_structure_change(),
+            UiEvent::GenerateSchematic { target, regenerate } => self.generate_schematic(target, regenerate),
             UiEvent::LibrarySearch { query } => self.library_search(&query),
             UiEvent::Product { op, args } => {
                 let args = if args.is_null() { serde_json::json!({}) } else { args };
@@ -2011,6 +2032,29 @@ impl Session {
             release: self.release.clone(),
             structure: self.structure_info(),
             structure_change: self.structure_change_info(),
+            circuit_schematics: project
+                .template_instances
+                .values()
+                .map(|instance| {
+                    let context = instance
+                        .generation
+                        .as_ref()
+                        .and_then(|record| project.pages.get(&record.page.id))
+                        .map(|page| format!("Page {}", page.name))
+                        .or_else(|| instance.configuration.section.map(|id| project.section_designation(id)))
+                        .unwrap_or_else(|| instance.id.to_string());
+                    CircuitSchematic {
+                        target: SchematicTarget::Instance(instance.id),
+                        label: format!("{} · {context}", instance.template.title),
+                        generated: instance.generation.is_some(),
+                    }
+                })
+                .chain(ecad_model::generation::standalone_devices(project).map(|device| CircuitSchematic {
+                    target: SchematicTarget::Device(device.id),
+                    label: project.device_selector(device.id),
+                    generated: project.device_schematics.contains_key(&device.id),
+                }))
+                .collect(),
             library: self.library_info(),
             requirements: self.requirement_rows(),
             product_change: self.product_change_info(),

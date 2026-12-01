@@ -140,6 +140,8 @@ pub struct ChangeSet {
     pub base: Revision,
     pub operations: Vec<OpCall>,
     pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// What the operations lowered to.
     pub commands: Vec<Command>,
 }
@@ -154,6 +156,10 @@ impl ChangeSet {
     pub fn label(&self) -> String {
         format!("{} [change set {}]", self.title, self.id.get(..8).unwrap_or(&self.id))
     }
+}
+
+pub(crate) fn operation_notes(result: &Value) -> Vec<String> {
+    result["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// Lower `ops` against `project` into a change set. Operations run one after the other, each
@@ -184,6 +190,7 @@ pub fn prepare_with(
     }
     let mut scratch = project.clone();
     let mut commands = Vec::new();
+    let mut notes = Vec::new();
     let mut scope = Scope::default();
     for call in &ops {
         let def = registry::find(&call.op).ok_or_else(|| format!("unknown operation `{}`", call.op))?;
@@ -212,6 +219,15 @@ pub fn prepare_with(
         ctx.person = matches!(actor, Actor::Person { .. });
         let lowered =
             registry::lower_with(&ctx, &scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
+        if matches!(
+            call.op.as_str(),
+            "generate_circuit_schematic"
+                | "regenerate_circuit_schematic"
+                | "edit_schematic_override"
+                | "draw_undrawn_wires"
+        ) {
+            notes.extend(operation_notes(&lowered.result));
+        }
         if actor.is_assistant() {
             // Every step, nested ones included, so a weakening undone later is refused too.
             scratch = replay_guarded(&scratch, &lowered.commands).map_err(|why| {
@@ -225,6 +241,17 @@ pub fn prepare_with(
     }
     if actor.is_assistant() && weakens_safety(&commands) {
         return Err("an assistant can't remove or weaken a safety classification (D19)".into());
+    }
+    if commands.is_empty()
+        && ops.iter().all(|call| {
+            matches!(
+                call.op.as_str(),
+                "generate_circuit_schematic" | "regenerate_circuit_schematic" | "draw_undrawn_wires"
+            )
+        })
+    {
+        let detail = notes.join("\n");
+        return Err(if detail.is_empty() { "The schematic is up to date".into() } else { detail });
     }
     // A change with product consequences is a replacement, whatever its operations (F03): only
     // a person's reviewed approval applies it.
@@ -245,6 +272,7 @@ pub fn prepare_with(
         base,
         operations: ops,
         scope,
+        notes,
         commands,
     })
 }
@@ -724,6 +752,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("device numbering scope", before.tag_scope != after.tag_scope),
         ("nodes", before.nodes != after.nodes),
         ("circuit template instances", before.template_instances != after.template_instances),
+        ("generated device schematics", before.device_schematics != after.device_schematics),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),
         ("numbering (reserved, retired, policies)", before.numbering != after.numbering),

@@ -379,6 +379,19 @@ impl App {
                     }
                 }
             });
+            if !frame.circuit_schematics.is_empty() {
+                ui.menu_button("Schematics", |ui| {
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for item in &frame.circuit_schematics {
+                            let action = if item.generated { "Regenerate" } else { "Generate" };
+                            if ui.button(format!("{action} {}", item.label)).clicked() {
+                                ui.close();
+                                self.send(UiEvent::GenerateSchematic { target: item.target, regenerate: item.generated });
+                            }
+                        }
+                    });
+                });
+            }
             if ui.selectable_label(self.show_parts, "Parts").on_hover_text("The parts catalogue").clicked() {
                 self.show_parts = !self.show_parts;
             }
@@ -1741,7 +1754,6 @@ impl App {
         egui::Modal::new(egui::Id::unique("structure-change")).show(ctx, |ui| {
             ui.set_max_width(560.0);
             ui.heading(&c.title);
-            ui.label("Nothing changes until you confirm. Identities, wires and drawings stay as they are.");
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 if !c.relabelled.is_empty() {
                     ui.strong(format!("{} devices relabelled", c.relabelled.len()));

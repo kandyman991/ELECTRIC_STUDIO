@@ -13,6 +13,7 @@
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
+//!   device-schematics.json last-generated representations of standalone devices (optional)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
 //!                         when there are some: devices refer to them in `devices.json`, boxes
@@ -461,6 +462,12 @@ fn symbol_file_name(id: &str) -> Result<String> {
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
+    if !project.device_schematics.is_empty() {
+        let path = Path::new("device-schematics.json");
+        ecad_model::generation::validate_device_schematics(&project.device_schematics)
+            .map_err(|error| model(path)(error.into()))?;
+        files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
+    }
     let path = Path::new("circuit-templates.json");
     if format >= FORMAT_TEMPLATES {
         ecad_model::templates::validate_instances(&project.template_instances).map_err(|e| model(path)(e.into()))?;
@@ -1285,6 +1292,17 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         project.apply(Command::SetTemplateInstances(instances)).map_err(model(&path))?;
     } else if path.try_exists().map_err(io(&path))? {
         return Err(ProjectError::Canonical { path, reason: "circuit templates need format 6".into() });
+    }
+    let name = "device-schematics.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if path.try_exists().map_err(io(&path))? {
+        let records: ecad_model::generation::DeviceSchematics = read_json(&path)?;
+        for (id, generated) in records {
+            project
+                .apply(Command::SetDeviceGeneration { id, generated: Some(Box::new(generated)) })
+                .map_err(model(&path))?;
+        }
     }
     Ok((project, findings))
 }

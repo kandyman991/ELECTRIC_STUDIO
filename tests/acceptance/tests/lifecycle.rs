@@ -108,6 +108,151 @@ fn tags(p: &Project) -> BTreeSet<String> {
 }
 
 #[test]
+fn a_standalone_device_uses_its_class_mapping_and_keeps_engineering_data() {
+    use ecad_model::connectivity::GroupId;
+    use ecad_model::{
+        Command, ConnectionId, Device, DeviceId, Endpoint, NodeEntry, NodeId, NodeKind, Part, PartRef, TerminalEntry,
+        TerminalId, Wire,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut project = Project::new("Standalone lamp");
+    let page = ecad_model::Page::new("1", ecad_model::PAGE_STEP);
+    let part = Part { class: "pilot light".into(), ..Part::new("EX-INDICATOR") };
+    let id = DeviceId::from_u128(42);
+    let device = Device { parts: vec![PartRef::to(part.id, 1)], ..Device::new(id, "-H1", "Indicator") };
+    let endpoints = [TerminalId(DeviceId::from_u128(43).0), TerminalId(DeviceId::from_u128(44).0)];
+    let node = NodeId::new();
+    let wire = ConnectionId::new();
+    project
+        .apply(Command::Batch(vec![
+            Command::AddPage(page),
+            Command::AddPart(part),
+            Command::AddDevice(device),
+            Command::AddNode(NodeEntry::new(node, NodeKind::Potential, "L+")),
+        ]))
+        .unwrap();
+    for (endpoint, name) in endpoints.into_iter().zip(["X1", "X2"]) {
+        project
+            .apply(Command::AddTerminal(TerminalEntry {
+                id: endpoint,
+                device: id,
+                group: GroupId(endpoint.0),
+                designation: name.to_owned(),
+                point: name.to_owned(),
+                channel: None,
+                unreconciled: false,
+            }))
+            .unwrap();
+    }
+    project
+        .apply(Command::AddWire(Wire {
+            id: wire,
+            from: Endpoint::Node(node),
+            to: Endpoint::Terminal(endpoints[0]),
+            wire_number: Some("W1".to_owned()),
+            spec: Default::default(),
+        }))
+        .unwrap();
+    let original = project.clone();
+    let generate = registry::lower(&project, "generate_circuit_schematic", &json!({"device": "-H1"})).unwrap();
+    project.apply(Command::Batch(generate.commands)).unwrap();
+    assert_eq!(project.terminals, original.terminals);
+    assert_eq!(project.netlist(), original.netlist());
+    assert_eq!(project.connections[&wire].wire_number.as_deref(), Some("W1"));
+    let drawing = project.functions_of(id).next().unwrap();
+    assert_eq!(drawing.symbol.0, "iec.lamp");
+    assert_eq!(drawing.terminals["X1"], endpoints[0]);
+    assert!(project.is_generated_drawing(drawing.id));
+    ecad_project::save(&project, root).unwrap();
+    let reopened = ecad_project::load(root).unwrap();
+    assert_eq!(reopened, project);
+    assert!(ecad_model::generation::plan_device_regeneration(&reopened, id).unwrap().commands.is_empty());
+}
+
+#[test]
+fn a_generated_starter_is_an_incremental_undoable_retrofit() {
+    use ecad_editor::session::{KeyName, SchematicTarget, Session, UiEvent};
+    use ecad_model::{Command, Endpoint};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    releasable_conveyor(root);
+    let (_, as_built) = initial_as_built(root);
+    let original = ecad_project::load(root).unwrap();
+    let bytes = |page: ecad_model::PageId| std::fs::read(root.join(format!("pages/{}.json", page.0))).unwrap();
+    let baseline_pages: Vec<_> = original.pages.keys().map(|id| (*id, bytes(*id))).collect();
+    lifecycle::open_package(root, &person(), "Second drive", "Retrofit").unwrap();
+    edit(root, &[("add_section", json!({"designation": "=CONV2"}))]).unwrap();
+    let mut project = ecad_project::load(root).unwrap();
+    let id = "00000000-0000-0000-0000-000000000082".parse().unwrap();
+    let ports: std::collections::BTreeMap<_, _> =
+        [("L1", "L1"), ("L2", "L2"), ("L3", "L3"), ("PE", "PE"), ("M", "M"), ("forward_command", "L+")]
+            .into_iter()
+            .map(|(port, name)| {
+                let node = project.nodes.values().find(|node| node.name == name).unwrap();
+                (port.to_owned(), Endpoint::Node(node.id))
+            })
+            .collect();
+    let configuration = ecad_model::templates::Configuration {
+        ports,
+        section: project.section_by_designation("=CONV2"),
+        ..Default::default()
+    };
+    let template = ecad_model::templates::standard::get("iec.dol", 1).unwrap();
+    let (instantiate, instance) = ecad_model::templates::instantiate(&project, template, id, configuration).unwrap();
+    project.apply(instantiate).unwrap();
+    ecad_project::save(&project, root).unwrap();
+    let before = ecad_project::load(root).unwrap();
+
+    let mut session = Session::open(root).unwrap();
+    session.handle(UiEvent::GenerateSchematic { target: SchematicTarget::Instance(id), regenerate: false });
+    let frame = session.frame(None, [0; 3]);
+    assert!(frame.structure_change.is_some(), "{}", frame.status);
+    assert_eq!(session.editor().project(), &before);
+    session.handle(UiEvent::ConfirmStructureChange);
+    let generated = session.editor().project().clone();
+    let record = generated.template_instances[&id].generation.as_ref().unwrap();
+    assert_eq!(generated.pages.len(), before.pages.len() + 1);
+    assert_eq!(record.page.name, "5a");
+    assert_eq!(generated.pages_in_order().last().unwrap().name, "L1");
+    assert_eq!(record.wires.len(), 12);
+    assert_eq!(generated.netlist(), before.netlist());
+    assert_eq!(
+        ecad_rules::check(&generated).iter().filter(|check| check.severity == ecad_rules::Severity::Error).count(),
+        0
+    );
+    for (wire, value) in &original.connections {
+        assert_eq!(&generated.connections[wire], value);
+    }
+
+    session.handle(UiEvent::Key { key: KeyName::Undo });
+    assert_eq!(session.editor().project(), &before);
+    session.handle(UiEvent::Key { key: KeyName::Redo });
+    assert_eq!(session.editor().project(), &generated);
+    session.handle(UiEvent::Save);
+    let mut loaded = ecad_project::load(root).unwrap();
+    assert_eq!(loaded.content_hash().unwrap(), generated.content_hash().unwrap());
+    assert!(ecad_model::generation::plan_template_page(&loaded, id, None).unwrap().commands.is_empty());
+    for (page, baseline) in baseline_pages {
+        assert_eq!(bytes(page), baseline);
+    }
+    let report = lifecycle::change_report_since(root, &as_built.id, Target::Working, &Quiet).unwrap();
+    assert!(report.physical.iter().any(|entry| entry.change == "new wiring"));
+    assert!(!report.physical.iter().any(|entry| entry.change == "rewire" || entry.change == "relocate"));
+    assert_eq!(lifecycle::load_baseline(root, &as_built).unwrap().1, original);
+
+    let motor = loaded.functions_of(instance.device_id("motor")).next().unwrap().id;
+    loaded.apply(Command::UnplaceRepresentation(motor)).unwrap();
+    ecad_project::save(&loaded, root).unwrap();
+    let reopened = ecad_project::load(root).unwrap();
+    let plan = ecad_model::generation::plan_regeneration(&reopened, id).unwrap();
+    assert!(plan.notes.iter().any(|note| note.contains(&format!("Drawing {} has a deletion override", motor.0))));
+    assert!(!reopened.functions.contains_key(&motor));
+}
+
+#[test]
 fn the_cumulative_retrofit_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
