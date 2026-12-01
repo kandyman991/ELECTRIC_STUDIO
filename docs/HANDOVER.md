@@ -12,7 +12,8 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Latest accepted milestone:** S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below. **S2 is authorized and in development on PR #55.** Do not start M11 or M12 yet.
+- **Latest accepted milestone:** S2 — section-scoped numbering; see "S2 final acceptance" below. M11 corrective validation is in progress on PR #56; M12 is not yet authorized.
+  S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
   successful exact-head checks at `e6480c6`. F01–F06 and the focused resolver follow-up
@@ -20,7 +21,7 @@ merged PR.
   See "M8 plan and state" and "M8 review corrections".
 - **D44 (approved 28 Nov 2026):** device tags stay unique project-wide by default;
   section-scoped numbering is an optional project policy in its own milestone, **S2**, before
-  M11/M12 (ROADMAP). Not implemented in M8.
+  M11/M12 (ROADMAP). Implemented and accepted in S2; not part of M8.
   AI0 formally accepted on 28 Nov 2026 after the independent corrective PR #50 merged.
   - M10 format 2 canonical connectivity (M10a #37, M10b #38, M10c #40, M10b′ and M10d #41)
     formally accepted on 28 Nov 2026; corrective PR #42 merged at `6e223ec`.
@@ -1099,4 +1100,22 @@ PR #54 merged with expected-head guard at `0005f0ca58df4b3b52321f5f39dfef7edbc02
 - `structure_review` covers direct desktop placement, repeated section allocation, device and page deletion, section reassignment and confirmation, render stability, DXF and CSV, diagnostics, retirement, persistence, the registry and MCP. The CLI integration suite checks ambiguity through the executable. The lifecycle suite exercises the migration backup, package gate, approval invalidation, retained as-built baseline and archive restore.
 - Drawing-label lookup uses the device record and, for full labels, its section and location paths. It no longer scans the device collection. Use `ecad-bench run scoped render --size full` and `ecad-bench run scoped check --size full` for repeated conveyor tags across functional sections. The established CI benchmark fixtures remain the default.
 
-S2 remains in review on PR #55.
+S2 was subsequently merged and formally accepted; see the record below.
+
+### S2 final acceptance — 1 December 2026
+
+Exact reviewed head `d430159192b2f68c0b518af7845570ed29267ff4`, identical
+source tree at merged main base `bcdd5c50482900a3a294aadce1bd7f86ff63689e`.
+All six hosted jobs passed. Ubuntu and Windows logs confirm the scoped allocation,
+stable drawing labels, retirement validation, direct desktop placement and deletion,
+migration, ambiguity refusal, lifecycle and archive tests. F01–F06 closed.
+[Formal acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/55#issuecomment-7302773057).
+
+The Legion release benchmark at the exact S2 head completed both scoped full workloads
+(10 iterations each, 800 devices, 240 pages, 3,640 drawings, 4,680 terminals, 3,880 wires).
+Matching content hash `sha256:bdba41dba68831c02e15ef6edc272a98d4338d7537445b465d964dc279e04187`.
+Render median 9.472 s, 260,105 primitives, peak 52,808 KiB; check median 5.211 s,
+zero errors, 860 findings, peak 50,948 KiB. These are scoped observations, not qualified
+hardware performance acceptance; other development work was active. #39 and #51 remain
+mandatory pre-release follow-ups. No manual interactive Windows acceptance or actual M12
+template engine validation is claimed. S2 formally accepted; M11 authorized.

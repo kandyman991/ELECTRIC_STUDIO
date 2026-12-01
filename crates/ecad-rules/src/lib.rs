@@ -422,7 +422,7 @@ fn requirements(out: &mut Out) {
         }
         for (key, parameter) in &requirement.parameters {
             let reference = ParameterRef { requirement: id, parameter: key.clone() };
-            if parameter.needs_verification(safety.contains(&id))
+            if parameter.needs_verification(&project.verification, safety.contains(&id))
                 && !project.requirements.verification_matches(&reference).unwrap_or(false)
             {
                 add(id, "requirement-verification", &location, format!("{key} needs current person verification"));

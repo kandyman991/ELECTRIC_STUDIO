@@ -1005,7 +1005,7 @@ impl VerificationPolicy {
     pub fn is_default(&self) -> bool {
         *self == VerificationPolicy::default()
     }
-    fn requires(&self, origin: Option<Origin>) -> bool {
+    pub(crate) fn requires(&self, origin: Option<Origin>) -> bool {
         match origin {
             Some(Origin::Imported) => self.imported,
             Some(Origin::Suggested) => self.suggested,

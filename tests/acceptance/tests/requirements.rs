@@ -139,7 +139,7 @@ fn spec(name: &str, value: &ParameterValue) -> ecad_model::product::Spec {
 
 #[test]
 fn conveyor_equipment_selects_rechecks_and_reselects_without_rewiring() {
-    use ecad_model::product::{FunctionKind, ProductFunction, Relation, RelationKind};
+    use ecad_model::product::{FunctionKind, ProductFunction};
     let dir = tempfile::tempdir().unwrap();
     let mut project = ecad_model::conveyor::conveyor().unwrap();
     let person = Actor::Person { user: "engineer".into() };
@@ -405,12 +405,133 @@ fn conveyor_equipment_selects_rechecks_and_reselects_without_rewiring() {
     next_channel.channel.as_mut().unwrap().symbol.clear();
     assert!(project.apply(Command::AddTerminal(next_channel)).unwrap_err().to_string().contains("no unreserved DI"));
 
+    // Independent synthetic library: values are authored here, not copied from the requirements.
+    // Reuse only the existing terminal pattern as this is a compatible mechanical replacement.
+    let library_dir = tempfile::tempdir().unwrap();
+    let library = ecad_project::library::create(library_dir.path(), "M11 synthetic catalogue", "fixture").unwrap();
+    let candidate = |tag: &str, number: &str, specs: Vec<ecad_model::product::Spec>| {
+        let device = project.device_by_tag(tag).unwrap();
+        let mut part = project.parts[&device.parts[0].product].clone();
+        let predecessor = part.id;
+        part.id = ecad_model::ProductId::new();
+        part.relations.push(ecad_model::product::Relation {
+            kind: ecad_model::product::RelationKind::Replaces,
+            product: predecessor,
+        });
+        part.number = number.into();
+        part.description = format!("Independent synthetic fixture {number}");
+        part.specs = specs;
+        part.pin = None;
+        part.verified.clear();
+        part.provenance.clear();
+        part.stamp(&ecad_model::catalogue::entered("fixture engineer", "2026-12-01"));
+        part
+    };
+    let q = |key, value, unit: &str| spec(key, &ParameterValue::Quantity { value, unit: unit.into() });
+    let n = |key, value| spec(key, &ParameterValue::Count { value });
+    let t = |key, value: &str| spec(key, &ParameterValue::Text { text: value.into() });
+    let f = |key, value| spec(key, &ParameterValue::Boolean { value });
+    let motor_candidate = candidate(
+        "-M1",
+        "FIX-MOTOR-1100",
+        vec![
+            q("power", 1100.0, "W"),
+            q("rated_voltage", 400.0, "V"),
+            t("current_type", "AC"),
+            n("phases", 3),
+            q("rated_current", 2.6, "A"),
+            n("poles", 4),
+            f("reversing", true),
+            t("starting", "direct_on_line"),
+        ],
+    );
+    let good = candidate(
+        "-Q1",
+        "FIX-PROTECTOR-3A",
+        vec![q("trip_min", 2.0, "A"), q("trip_max", 3.0, "A"), f("auxiliary_contact", true)],
+    );
+    let bad = candidate(
+        "-Q1",
+        "FIX-PROTECTOR-2A",
+        vec![q("trip_min", 1.0, "A"), q("trip_max", 2.0, "A"), f("auxiliary_contact", true)],
+    );
+    ecad_editor::library::commit_products(
+        library_dir.path(),
+        &library,
+        vec![motor_candidate, good, bad],
+        vec![],
+        "edit",
+        "Independent M11 fixtures",
+        &person,
+    )
+    .unwrap();
+    project
+        .apply(Command::SetLibraries(vec![ecad_model::product::LibraryRef {
+            id: library.id(),
+            name: library.manifest.name.clone(),
+            path: library_dir.path().to_str().unwrap().into(),
+        }]))
+        .unwrap();
+    ecad_project::save(&project, dir.path()).unwrap();
     let before = project.clone();
+    let (_, original) = ecad_project::lifecycle::committed_engineering(dir.path()).unwrap();
+    let root = dir.path();
+    let reviewed = || lifecycle::review_token(root).unwrap();
+    let (_, baseline) = lifecycle::release(root, &person, &reviewed(), &Default::default()).unwrap();
+    let installed =
+        lifecycle::confirm_installation(root, &person, &baseline, None, &reviewed(), "Original motor").unwrap();
+
     let mut motor = project.requirements.items[&r4].clone();
     motor.parameters.get_mut("power").unwrap().value = Some(ParameterValue::Quantity { value: 1.1, unit: "kW".into() });
     motor.parameters.get_mut("rated_current").unwrap().value =
         Some(ParameterValue::Quantity { value: 2.6, unit: "A".into() });
-    project.apply(Command::PutRequirement(motor)).unwrap();
+    let args = json!({"record": editable_record(&motor)});
+    let mut session = ecad_editor::session::Session::open(root).unwrap();
+    session.handle(ecad_editor::session::UiEvent::Product { op: "put_requirement".into(), args: args.clone() });
+    session.handle(ecad_editor::session::UiEvent::ConfirmProductChange { confirm_safety: true });
+    let status_before_save = session.frame(None, [0; 3]).status;
+    session.save();
+    assert_eq!(
+        ecad_project::load(root).unwrap(),
+        before,
+        "edit: {status_before_save}; save: {}",
+        session.frame(None, [0; 3]).status
+    );
+    let mut attempted = before.clone();
+    attempted.apply(Command::PutRequirement(motor.clone())).unwrap();
+    assert!(matches!(ecad_project::save(&attempted, root), Err(ecad_project::ProjectError::PackageRequired(_))));
+    lifecycle::open_package(root, &person, "Motor upgrade", "Fixture retrofit").unwrap();
+
+    // A genuine CLI proposal receives desktop approval, then becomes stale after the motor edit.
+    let mut stale_record = before.requirements.items[&r4].clone();
+    stale_record.description = "Pending stale description".into();
+    let cli = Actor::cli(&[]);
+    let stale = change::prepare(
+        &before,
+        ecad_project::state::committed(root).unwrap(),
+        cli.clone(),
+        "stale requirement edit",
+        "",
+        vec![change::OpCall { op: "put_requirement".into(), args: json!({"record":editable_record(&stale_record)}) }],
+    )
+    .unwrap();
+    change::save_proposal(root, &stale).unwrap();
+    let mut session = ecad_editor::session::Session::open(root).unwrap();
+    session.handle(ecad_editor::session::UiEvent::ReviewProposal { id: stale.id.clone() });
+    session.handle(ecad_editor::session::UiEvent::ApproveForCli { confirm_safety: true, confirm_global: false });
+    assert!(
+        session.frame(None, [0; 3]).status.contains("Approved for the CLI"),
+        "{}",
+        session.frame(None, [0; 3]).status
+    );
+    session.handle(ecad_editor::session::UiEvent::Product { op: "put_requirement".into(), args });
+    session.handle(ecad_editor::session::UiEvent::ConfirmProductChange { confirm_safety: true });
+    session.save();
+    assert!(session.frame(None, [0; 3]).status.starts_with("Saved"), "{}", session.frame(None, [0; 3]).status);
+    project = ecad_project::load(root).unwrap();
+    assert_ne!(before.requirements, project.requirements);
+    assert!(change::apply_approved(root, &stale.id, &stale.base, cli).is_err());
+    assert_eq!(ecad_project::load(root).unwrap(), project);
     let old =
         registry::query(&project, "preview_replacement", &json!({"device": "-Q1", "product": "EX-MPCB-1.6"})).unwrap();
     assert_eq!(old["compatible"], false);
@@ -428,42 +549,64 @@ fn conveyor_equipment_selects_rechecks_and_reselects_without_rewiring() {
             .iter()
             .any(|blocker| blocker.rule == "requirement-verification" && blocker.message.contains("motor_current"))
     );
+    let (_, report) = lifecycle::package_report(root, &Quiet).unwrap();
+    lifecycle::approve_package(root, &person, &reviewed(), &report.impact.digest).unwrap();
+    let blocked = lifecycle::release(root, &person, &reviewed(), &Default::default()).unwrap_err();
+    assert!(blocked.contains("requirement-selection") && blocked.contains("requirement-verification"), "{blocked}");
 
-    let mut candidates = Vec::new();
-    for tag in ["-M1", "-Q1"] {
-        let device = project.device_by_tag(tag).unwrap();
-        let mut part = project.parts[&device.parts[0].product].clone();
-        let previous = part.id;
-        part.id = ecad_model::ProductId::new();
-        part.number = format!("{}-RESELECTED", part.number);
-        part.relations.push(Relation { kind: RelationKind::Replaces, product: previous });
-        for entry in &mut part.specs {
-            let new = match entry.name.as_str() {
-                "power" => Some((1.1, "kW")),
-                "rated_current" => Some((2.6, "A")),
-                "trip_min" => Some((2.0, "A")),
-                "trip_max" => Some((3.0, "A")),
-                _ => None,
-            };
-            if let Some((value, unit)) = new {
-                *entry = spec(&entry.name, &ParameterValue::Quantity { value, unit: unit.into() });
-            }
-        }
-        candidates.push((tag, part.number.clone()));
-        project.apply(Command::AddPart(part)).unwrap();
+    // Real MCP proposal preparation cannot apply or verify. A bad library candidate is
+    // incompatible; good candidates are taken from the library and confirmed in the app.
+    let mut server = mcp_open(root);
+    let bad = mcp_call(&mut server, "preview_replacement", json!({"device":"-Q1","product":"FIX-PROTECTOR-2A"}));
+    assert_eq!(bad["result"]["structuredContent"]["compatible"], false, "{bad}");
+    let refused = mcp_call(
+        &mut server,
+        "prepare_change",
+        json!({"operations":[{"op":"verify_requirement","args":{"requirement":r5,"parameter":"motor_current"}}]}),
+    );
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let refused =
+        mcp_call(&mut server, "prepare_replace_product", json!({"device":"-Q1","product":"FIX-PROTECTOR-2A"}));
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    for (tag, number) in [("-M1", "FIX-MOTOR-1100"), ("-Q1", "FIX-PROTECTOR-3A")] {
+        let mut server = mcp_open(root);
+        let preview = mcp_call(&mut server, "preview_replacement", json!({"device":tag,"product":number}));
+        assert_eq!(preview["result"]["structuredContent"]["compatible"], true, "{preview}");
+        let snapshot = ecad_project::load(root).unwrap();
+        let proposal = mcp_call(&mut server, "prepare_replace_product", json!({"device":tag,"product":number}));
+        assert_eq!(proposal["result"]["isError"], false, "{proposal}");
+        let id = proposal["result"]["structuredContent"]["proposal"].as_str().unwrap();
+        assert_eq!(ecad_project::load(root).unwrap(), snapshot);
+        let mut session = ecad_editor::session::Session::open(root).unwrap();
+        session.handle(ecad_editor::session::UiEvent::ReviewProposal { id: id.into() });
+        session.handle(ecad_editor::session::UiEvent::ApproveProposal { confirm_safety: true, confirm_global: false });
+        assert!(session.frame(None, [0; 3]).review.is_none(), "{}", session.frame(None, [0; 3]).status);
+        let selected = ecad_project::load(root).unwrap();
+        assert_ne!(selected, snapshot);
+        // Keep the original one-step undo evidence on the actual editor path.
+        session.handle(ecad_editor::session::UiEvent::Key { key: ecad_editor::KeyName::Undo });
+        session.save();
+        assert_eq!(ecad_project::load(root).unwrap(), snapshot);
+        session.handle(ecad_editor::session::UiEvent::Key { key: ecad_editor::KeyName::Redo });
+        session.save();
+        assert_eq!(ecad_project::load(root).unwrap(), selected);
     }
-    for (tag, number) in candidates {
-        let preview =
-            registry::query(&project, "preview_replacement", &json!({"device": tag, "product": number})).unwrap();
-        assert_eq!(preview["compatible"], true, "{preview}");
-        let snapshot = project.clone();
-        let undo = apply_operation(&mut project, &ctx, "replace_product", json!({"device": tag, "product": number}));
-        let selected = project.clone();
-        project.apply(undo).unwrap();
-        assert_eq!(project, snapshot);
-        project = selected;
-    }
-    apply_operation(&mut project, &ctx, "verify_requirement", json!({"requirement": r5, "parameter": "motor_current"}));
+    let mut session = ecad_editor::session::Session::open(root).unwrap();
+    session.handle(ecad_editor::session::UiEvent::Product {
+        op: "verify_requirement".into(),
+        args: json!({"requirement":r5,"parameter":"motor_current"}),
+    });
+    session.handle(ecad_editor::session::UiEvent::ConfirmProductChange { confirm_safety: true });
+    session.save();
+    project = ecad_project::load(root).unwrap();
+    assert_eq!(lifecycle::load_baseline(root, &installed.reference).unwrap().1, before);
+    assert_eq!(
+        ecad_project::lifecycle::open_package(root).unwrap().unwrap().status,
+        ecad_project::lifecycle::PackageStatus::Proposed
+    );
+    let (_, report) = lifecycle::package_report(root, &Quiet).unwrap();
+    lifecycle::approve_package(root, &person, &reviewed(), &report.impact.digest).unwrap();
+    lifecycle::release(root, &person, &reviewed(), &Default::default()).unwrap();
     let released = ecad_rules::release::validate(&project);
     assert!(released.releasable(), "{}", released.summary());
     assert_eq!(project.functions, before.functions);
@@ -475,8 +618,6 @@ fn conveyor_equipment_selects_rechecks_and_reselects_without_rewiring() {
         assert_eq!(device.tag, after.tag);
         assert_eq!(before.full_designation(*id), project.full_designation(*id));
     }
-    let (_, original) = ecad_project::lifecycle::committed_engineering(dir.path()).unwrap();
-    ecad_project::save(&project, dir.path()).unwrap();
     let (_, updated) = ecad_project::lifecycle::committed_engineering(dir.path()).unwrap();
     let files = updated.into_iter().collect::<std::collections::BTreeMap<_, _>>();
     for (name, contents) in original {
@@ -484,4 +625,227 @@ fn conveyor_equipment_selects_rechecks_and_reselects_without_rewiring() {
             assert_eq!(files[&name], contents, "unrelated engineering file {name} changed");
         }
     }
+}
+
+#[test]
+fn f01_requirements_use_the_effective_verification_policy() {
+    use ecad_model::product::{Origin, Provenance, VerificationPolicy};
+    let root = tempfile::tempdir().unwrap();
+    let mut p = Project::new("Verification policy");
+    let section = SectionId::new();
+    p.apply(Command::AddSection(ecad_model::structure::Section::new(section, "CTRL", None))).unwrap();
+    let id = RequirementId::from_u128(111);
+    let mut record = requirement(111, section, RequirementKind::Generic, "Equipment");
+    record
+        .parameters
+        .insert("voltage".into(), parameter(Some(ParameterValue::Quantity { value: 24.0, unit: "V".into() }), None));
+    p.apply(Command::PutRequirement(record)).unwrap();
+    let reference = ParameterRef { requirement: id, parameter: "voltage".into() };
+    let required =
+        |p: &Project| ecad_rules::release::validate(p).blocking.iter().any(|b| b.rule == "requirement-verification");
+    for origin in [None, Some(Origin::Entered), Some(Origin::Suggested), Some(Origin::Imported), Some(Origin::Derived)]
+    {
+        let mut r = p.requirements.items[&id].clone();
+        r.parameters.get_mut("voltage").unwrap().provenance =
+            origin.map(|o| Provenance::new(o, "fixture", "", "today"));
+        p.apply(Command::PutRequirement(r)).unwrap();
+        for policy in [
+            VerificationPolicy { entered: false, suggested: false, imported: false },
+            VerificationPolicy { entered: true, suggested: false, imported: false },
+            VerificationPolicy::default(),
+            VerificationPolicy { entered: true, suggested: true, imported: true },
+        ] {
+            p.verification = policy;
+            let expected = match origin {
+                Some(Origin::Suggested) => policy.suggested,
+                Some(Origin::Imported) => policy.imported,
+                Some(Origin::Derived) => true,
+                _ => policy.entered,
+            };
+            assert_eq!(required(&p), expected, "{origin:?}, {policy:?}");
+        }
+    }
+    let ctx = ecad_editor::library::Context::load(root.path(), &p, &Actor::person());
+    apply_operation(&mut p, &ctx, "verify_requirement", json!({"requirement":id,"parameter":"voltage"}));
+    assert!(p.requirements.verification_matches(&reference).unwrap());
+    assert!(!required(&p));
+    let mut r = p.requirements.items[&id].clone();
+    r.parameters.get_mut("voltage").unwrap().value = Some(ParameterValue::Quantity { value: 48.0, unit: "V".into() });
+    p.apply(Command::PutRequirement(r)).unwrap();
+    assert!(required(&p));
+    assert!(!p.requirements.verification_matches(&reference).unwrap());
+    p.verification = VerificationPolicy { entered: false, suggested: false, imported: false };
+    let mut r = p.requirements.items[&id].clone();
+    r.parameters.get_mut("voltage").unwrap().provenance = None;
+    r.kind = RequirementKind::SafetyEquipment;
+    p.apply(Command::PutRequirement(r)).unwrap();
+    assert!(required(&p), "safety verification is not optional");
+}
+
+#[test]
+fn f02_isolated_upstream_device_links_and_product_edits_need_safety_review() {
+    use ecad_model::{Device, DeviceId, Part, PartRef};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = ecad_model::sample::start_circuit().unwrap();
+    let section = SectionId::new();
+    p.apply(Command::AddSection(ecad_model::structure::Section::new(section, "CTRL", None))).unwrap();
+    let upstream = RequirementId::from_u128(121);
+    let mut a = requirement(121, section, RequirementKind::Generic, "Upstream");
+    a.parameters
+        .insert("voltage".into(), parameter(Some(ParameterValue::Quantity { value: 24.0, unit: "V".into() }), None));
+    let mut b = requirement(122, section, RequirementKind::SafetyEquipment, "Safety relay");
+    b.parameters.insert(
+        "supply_voltage".into(),
+        parameter(None, Some(ParameterRef { requirement: upstream, parameter: "voltage".into() })),
+    );
+    p.apply(Command::PutRequirement(a)).unwrap();
+    p.apply(Command::PutRequirement(b)).unwrap();
+    let device = DeviceId::new();
+    let unrelated = DeviceId::new();
+    p.apply(Command::AddDevice(Device::new(device, "-T1", "Upstream supply"))).unwrap();
+    p.apply(Command::AddDevice(Device::new(unrelated, "-T2", "Unrelated"))).unwrap();
+    p.automation.allowed.insert(ecad_model::policy::AutomationClass::Edit);
+    ecad_project::save(&p, dir.path()).unwrap();
+    let assistant = Actor::Assistant { client: "test".into(), client_version: "1".into(), session: "f02".into() };
+    let cli = Actor::cli(&[]);
+    let check = |p: &Project, args: serde_json::Value| {
+        let cs = change::prepare(
+            p,
+            ecad_project::state::committed(dir.path()).unwrap(),
+            assistant.clone(),
+            "",
+            "",
+            vec![change::OpCall { op: "link_requirement".into(), args }],
+        )
+        .unwrap();
+        let impact = change::preview(p, &cs, &Quiet).unwrap();
+        assert!(
+            impact.safety_indirect.iter().any(|line| line.contains("linked to a safety requirement input")),
+            "{impact:?}"
+        );
+        assert!(change::check_confirmations(&cs, &impact, Default::default()).is_err());
+    };
+    check(&p, json!({"device":"-T1","requirement":upstream}));
+    let mut server = mcp_open(dir.path());
+    let proposal = mcp_call(&mut server, "prepare_link_requirement", json!({"device":"-T1","requirement":upstream}));
+    assert_eq!(proposal["result"]["isError"], false, "{proposal}");
+    assert!(
+        proposal["result"]["structuredContent"]["impact"]["safety_indirect"]
+            .to_string()
+            .contains("linked to a safety requirement input"),
+        "{proposal}"
+    );
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+
+    assert!(
+        change::automate(
+            dir.path(),
+            "link_requirement",
+            &json!({"device":"-T1","requirement":upstream}),
+            true,
+            cli.clone()
+        )
+        .unwrap_err()
+        .contains("safety")
+    );
+    assert_eq!(ecad_project::load(dir.path()).unwrap(), p);
+    let mut session = ecad_editor::session::Session::open(dir.path()).unwrap();
+    session.handle(ecad_editor::session::UiEvent::Product {
+        op: "link_requirement".into(),
+        args: json!({"device":"-T1","requirement":upstream}),
+    });
+    assert!(session.frame(None, [0; 3]).product_change.is_some());
+    session.handle(ecad_editor::session::UiEvent::ConfirmProductChange { confirm_safety: false });
+    assert!(session.frame(None, [0; 3]).product_change.is_some());
+    assert!(!session.frame(None, [0; 3]).dirty);
+    session.handle(ecad_editor::session::UiEvent::ConfirmProductChange { confirm_safety: true });
+    session.save();
+    p = ecad_project::load(dir.path()).unwrap();
+    assert_eq!(p.requirements.device_links.get(&device), Some(&upstream));
+    assert!(!p.is_safety_related(device), "indirect impact is not a direct classification");
+    check(&p, json!({"device":"-T1"}));
+    assert!(
+        change::automate(dir.path(), "link_requirement", &json!({"device":"-T1"}), true, cli)
+            .unwrap_err()
+            .contains("safety")
+    );
+    let mut part = Part::new("UPSTREAM");
+    p.apply(Command::AddPart(part.clone())).unwrap();
+    p.apply(Command::SetDeviceParts { id: device, parts: vec![PartRef::to(part.id, 1)] }).unwrap();
+    let mut after = p.clone();
+    part.description = "Revised supply".into();
+    after.apply(Command::UpdatePart(part)).unwrap();
+    assert!(
+        change::compare(&p, &after, &Quiet)
+            .unwrap()
+            .safety_indirect
+            .iter()
+            .any(|s| s.contains("linked to a safety requirement input"))
+    );
+    let mut after = p.clone();
+    apply_operation(
+        &mut after,
+        &ecad_editor::library::Context::load(dir.path(), &p, &Actor::person()),
+        "edit_device",
+        json!({"tag": unrelated.0.to_string(), "description":"Unrelated change"}),
+    );
+    assert!(!change::compare(&p, &after, &Quiet).unwrap().safety());
+}
+
+#[test]
+fn f03_invalid_motor_counts_and_configuration_cannot_match_catalogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = ecad_model::conveyor::conveyor().unwrap();
+    let device = p.device_by_tag("-M1").unwrap().clone();
+    let id = RequirementId::from_u128(131);
+    let ctx = ecad_editor::library::Context::load(dir.path(), &p, &Actor::person());
+    let record = json!({"id":id,"kind":"motor","section":device.section.unwrap(),"quantity":1,"parameters":{
+        "power":quantity(0.55,"kW"),"rated_voltage":quantity(400.0,"V"),"current_type":text("AC"),
+        "phases":count(3),"rated_current":quantity(1.5,"A"),"poles":count(4),"reversing":flag(true),"starting":text("direct_on_line")
+    }});
+    apply_operation(&mut p, &ctx, "put_requirement", json!({"record":record}));
+    apply_operation(&mut p, &ctx, "link_requirement", json!({"device":"-M1","requirement":id}));
+    let valid = p.requirements.items[&id].clone();
+    let product = device.parts[0].product;
+    for (key, value, expected) in [
+        ("phases", ParameterValue::Count { value: 0 }, "phases"),
+        ("poles", ParameterValue::Count { value: 0 }, "poles"),
+        ("poles", ParameterValue::Count { value: 3 }, "poles"),
+        ("current_type", ParameterValue::Text { text: "DC".into() }, "DC motor"),
+    ] {
+        let mut r = valid.clone();
+        r.parameters.get_mut(key).unwrap().value = Some(value);
+        p.apply(Command::PutRequirement(r.clone())).unwrap();
+        let mut part = p.parts[&product].clone();
+        part.specs = r.parameters.iter().map(|(key, p)| spec(key, p.value.as_ref().unwrap())).collect();
+        p.apply(Command::UpdatePart(part)).unwrap();
+        assert!(p.requirement_product_issues(device.id, product).iter().any(|s| s.contains(expected)));
+    }
+    p.apply(Command::PutRequirement(valid.clone())).unwrap();
+    assert!(p.requirement_input_issues(&valid).is_empty());
+}
+
+fn editable_record(requirement: &Requirement) -> serde_json::Value {
+    let mut record = requirement.clone();
+    for parameter in record.parameters.values_mut() {
+        parameter.provenance = None;
+        parameter.verification = None;
+    }
+    json!(record)
+}
+
+fn mcp_open(root: &std::path::Path) -> ecad_mcp::Server {
+    let mut server = ecad_mcp::Server::open(root).unwrap();
+    let init = server
+        .handle(&json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}))
+        .unwrap();
+    assert!(init["result"].is_object(), "{init}");
+    assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+    server
+}
+
+fn mcp_call(server: &mut ecad_mcp::Server, name: &str, args: serde_json::Value) -> serde_json::Value {
+    server
+        .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+        .unwrap()
 }

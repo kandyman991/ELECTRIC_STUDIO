@@ -13,10 +13,9 @@ passed ([CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/4651877
 Ubuntu and Windows logs contain passing scoped allocation, stable drawing labels, direct
 desktop placement/deletion, retirement validation, and early format-4 tests. The final
 handover describes the F01–F06 corrections. The stable drawing-label lookup no longer
-scans all devices. The scoped render/check measurements requested in F05 have not been
-independently verified; default benchmark CI is not evidence of those measurements.
-S2 remains formally unaccepted in ROADMAP/HANDOVER; reconcile after the remaining
-focused verification, not by silently changing the acceptance state. No waiver of #39
+scans all devices. The scoped render/check measurements requested in F05 have now been independently
+executed on the Legion at the exact S2 revision. S2 was formally accepted on 1 December
+2026; see [acceptance evidence](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/55#issuecomment-7302773057) and HANDOVER.md. No waiver of #39
 (qualified Legion benchmark) or #51 (save scalability) is implied.
 
 ## Initial source checkpoint (M11a)
@@ -209,3 +208,32 @@ capacity by channel kind. Existing numbering rules continue to manage concrete a
 Format 5 makes the requirement records and selections available to release validation.
 Projects with incomplete inputs, insufficient linked equipment, incompatible selections,
 or stale required verification can still be saved and exported as drafts.
+
+
+## Independent review corrections — 1 December 2026
+
+[Review F01–F04](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#pullrequestreview-6126012357)
+is addressed on the existing branch:
+
+- F01: requirements share the project verification policy with product data. Safety
+  and derived-input obligations remain mandatory. Test policy combinations, unknown
+  origin, current and stale verification.
+- F02: safety impact includes devices linked to upstream requirements in the
+  before/after dependency closure, including link removal and connected nets. Test
+  isolated upstream devices, desktop confirmation, MCP preview, CLI automation
+  refusal and unrelated edits.
+- F03: reject unsupported phase counts, invalid motor pole counts, contradictory
+  start configurations, zero safety contact/channel counts and AC PNP/NPN supply
+  configurations. Conventional 1/3-phase AC motor contracts are supported. DC motors
+  remain draft findings until a dedicated contract exists; this is a conservative
+  engineering scope decision, not a new electrical standard. Zero reserved I/O
+  remains valid.
+- F04: independently authored synthetic library candidates, including an incompatible
+  protector, exercise real MCP proposals, desktop approval, undo/redo, stale CLI
+  approval refusal, the as-built package gate and blocked/successful package release.
+  The executable CLI tests cover draft versus blocked release exports and refusal to
+  issue verification. Existing identity, terminal, wire and drawing checks retained.
+
+S2 has been reconciled. #39/#51 remain open. No manual GUI or real manufacturer
+validation is claimed. Final local and exact-head hosted validation are required
+before merging PR #56 and authorizing M12.

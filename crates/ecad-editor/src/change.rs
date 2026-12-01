@@ -763,6 +763,20 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     cancelled()?;
     let (safe_before, safe_after) = (before.safety_devices(), after.safety_devices());
     let marked: BTreeSet<ecad_model::DeviceId> = safe_before.union(&safe_after).copied().collect();
+    // The equipment dependency graph is independent of drawn electrical connectivity.
+    // A changed device linked to an upstream safety input needs the same separate review,
+    // including when the edit itself adds or removes that link.
+    let dependency_devices: BTreeSet<_> = [before, after]
+        .into_iter()
+        .flat_map(|p| {
+            let safety = p.safety_requirements();
+            p.requirements
+                .device_links
+                .iter()
+                .filter(move |(_, requirement)| safety.contains(requirement))
+                .map(|(device, _)| *device)
+        })
+        .collect();
     // Devices sharing a net with a safety-related device's terminal, before or after.
     let mut reached: BTreeSet<ecad_model::DeviceId> = BTreeSet::new();
     let mut safety_wires = BTreeSet::new();
@@ -775,7 +789,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         };
         for net in p.netlist().nets {
             let on: BTreeSet<_> = net.endpoints.iter().filter_map(device_of).collect();
-            if on.iter().any(|d| marked.contains(d)) {
+            if on.iter().any(|d| marked.contains(d) || dependency_devices.contains(d)) {
                 safety_wires.extend(net.wires.iter().copied());
                 safety_endpoints.extend(net.endpoints.iter().copied());
                 safety_nets[index].insert((net.endpoints.clone(), net.names.clone(), net.wires.clone()));
@@ -816,8 +830,13 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     for d in &changed_devices {
         if marked.contains(d) {
             i.safety_direct.push(label(d));
-        } else if reached.contains(d) {
-            i.safety_indirect.push(format!("{} (shares a potential with a safety-related device)", label(d)));
+        } else {
+            if reached.contains(d) {
+                i.safety_indirect.push(format!("{} (shares a potential with a safety-related device)", label(d)));
+            }
+            if dependency_devices.contains(d) {
+                i.safety_indirect.push(format!("{} (linked to a safety requirement input)", label(d)));
+            }
         }
     }
     if safe_before != safe_after {
@@ -917,7 +936,7 @@ fn requirement_impact(
     if changed.is_empty() {
         return;
     }
-    use ecad_model::requirements::{RequirementId, RequirementKind};
+    use ecad_model::requirements::RequirementId;
     let mut dependents: BTreeMap<RequirementId, BTreeSet<RequirementId>> = BTreeMap::new();
     for requirement in project.requirements.items.values() {
         for input in requirement.parameters.values().filter_map(|p| p.derived_from.as_ref()) {
@@ -938,16 +957,23 @@ fn requirement_impact(
             changed_devices.insert(*device);
         }
     }
+    let safety = project.safety_requirements();
     for id in affected {
         if let Some(requirement) = project.requirements.items.get(&id)
-            && (requirement.kind == RequirementKind::SafetyEquipment
-                || project.section_safety_related(requirement.section))
+            && safety.contains(&id)
         {
             let label = format!("equipment requirement {} ({})", id.0, requirement.description);
-            if changed.contains(&id) {
+            let direct = requirement.kind == ecad_model::requirements::RequirementKind::SafetyEquipment
+                || project.section_safety_related(requirement.section)
+                || project
+                    .requirements
+                    .device_links
+                    .iter()
+                    .any(|(device, linked)| *linked == id && project.is_safety_related(*device));
+            if changed.contains(&id) && direct {
                 impact.safety_direct.push(label);
             } else {
-                impact.safety_indirect.push(format!("{label} (depends on a changed requirement)"));
+                impact.safety_indirect.push(format!("{label} (safety requirement dependency affected)"));
             }
         }
     }

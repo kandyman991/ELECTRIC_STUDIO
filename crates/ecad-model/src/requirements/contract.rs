@@ -1,7 +1,7 @@
 //! Required engineering inputs and catalogue comparisons for equipment selection.
 
 use super::{ParameterRef, ParameterValue, ProductConstraint, Requirement, RequirementKind};
-use crate::product::{Origin, SpecValue};
+use crate::product::{SpecValue, VerificationPolicy};
 use crate::{DeviceId, Part, ProductId, Project, TerminalEntry};
 use std::collections::BTreeSet;
 
@@ -182,6 +182,42 @@ impl Project {
                 Some(_) => issues.push(format!("{key} needs {}", input.label())),
                 None => issues.push(format!("{key} is missing or unresolved")),
             }
+        }
+        // The current contracts model conventional AC motors and mains equipment.
+        // Unsupported electrical configurations are draft findings, not matches,
+        // even if an equally invalid catalogue record declares the same values.
+        let count = |key| match self.requirement_value(requirement, key) {
+            Some(ParameterValue::Count { value }) => Some(value),
+            _ => None,
+        };
+        let text = |key| match self.requirement_value(requirement, key) {
+            Some(ParameterValue::Text { text }) => Some(text),
+            _ => None,
+        };
+        if fields.iter().any(|field| field.0 == "phases") && count("phases").is_some_and(|n| !matches!(n, 1 | 3)) {
+            issues.push("phases must be 1 or 3 for the supported AC configuration".into());
+        }
+        if requirement.kind == RequirementKind::Motor {
+            if text("current_type").as_deref() == Some("DC") {
+                issues.push("DC motor configuration is not supported by this AC motor contract".into());
+            }
+            if count("poles").is_some_and(|n| n < 2 || n % 2 != 0) {
+                issues.push("motor poles must be a positive even count".into());
+            }
+            if text("starting").as_deref() == Some("star_delta") && count("phases").is_some_and(|n| n != 3) {
+                issues.push("star_delta starting requires three phases".into());
+            }
+        }
+        for key in ["nc_contacts", "input_channels", "contactor_outputs"] {
+            if fields.iter().any(|field| field.0 == key) && count(key) == Some(0) {
+                issues.push(format!("{key} must be greater than zero"));
+            }
+        }
+        if requirement.kind == RequirementKind::Sensor
+            && matches!(text("output_type").as_deref(), Some("PNP" | "NPN"))
+            && text("supply_current_type").as_deref() == Some("AC")
+        {
+            issues.push("PNP/NPN sensor outputs require a supported DC supply".into());
         }
         if requirement.kind == RequirementKind::ProtectionDevice
             && fields.iter().any(|field| field.0 == "motor_current")
@@ -377,9 +413,7 @@ impl Project {
 }
 
 impl super::Parameter {
-    pub fn needs_verification(&self, safety_related: bool) -> bool {
-        safety_related
-            || self.derived_from.is_some()
-            || matches!(self.provenance.as_ref().map(|p| p.origin), Some(Origin::Suggested | Origin::Imported))
+    pub fn needs_verification(&self, policy: &VerificationPolicy, safety_related: bool) -> bool {
+        safety_related || self.derived_from.is_some() || policy.requires(self.provenance.as_ref().map(|p| p.origin))
     }
 }
