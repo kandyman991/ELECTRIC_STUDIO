@@ -82,7 +82,9 @@ cross-reference text is derived from the pages that draw that node.
 Regenerate a circuit by instance, generated page or functional section. Regenerate a
 standalone device by its designation. Regeneration compares the current
 representations with the saved generated values. It retains hand-edited placement and wire
-numbers. Deleting a generated representation keeps its electrical data and persists the
+numbers. Generated equipment drawings show the selected product and, for motors, the linked
+power requirement. If both a person and regeneration change the same label, the preview lists
+the conflict and affected wires. Deleting a generated representation keeps its electrical data and persists the
 deletion across reopening. Use `edit_schematic_override` in a reviewed proposal with the
 `instance` or `device`, `item`, `kind=drawing|wire` and `action=detach|restore` arguments to detach a
 live representation or restore a deleted one.

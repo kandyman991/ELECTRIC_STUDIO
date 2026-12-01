@@ -1832,6 +1832,49 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_generation_commits_its_drawings_wires_and_generation_record_together() {
+        use ecad_model::templates::{Configuration, instantiate, standard};
+        use ecad_model::{DeviceId, Endpoint, NodeId, NodeKind};
+        let mut before = ecad_model::sample::start_circuit().unwrap();
+        let template = standard::get("iec.lamp", 1).unwrap();
+        let mut config = Configuration::default();
+        for port in template.ports.keys() {
+            let id = NodeId::new();
+            before.apply(Command::AddNode(NodeEntry::new(id, NodeKind::Potential, port))).unwrap();
+            config.ports.insert(port.clone(), Endpoint::Node(id));
+        }
+        let id = DeviceId::from_u128(130).0;
+        let (cmd, _) = instantiate(&before, template, id, config).unwrap();
+        before.apply(cmd).unwrap();
+        let plan = ecad_model::generation::plan_template_page(&before, id, Some(ecad_model::sample::PAGE_1)).unwrap();
+        assert!(plan.undrawn_wires.is_empty());
+        let mut after = before.clone();
+        after.apply(Command::Batch(plan.commands)).unwrap();
+        let hashes = [before.content_hash().unwrap(), after.content_hash().unwrap()];
+        let mut observed = [false; 2];
+        for step in 0..200 {
+            let folder = tempfile::tempdir().unwrap();
+            save(&before, folder.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(step)));
+            let result = save(&after, folder.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            let loaded = load(folder.path()).unwrap_or_else(|error| panic!("step {step}: {error}"));
+            let hash = loaded.content_hash().unwrap();
+            let version = hashes
+                .iter()
+                .position(|known| *known == hash)
+                .unwrap_or_else(|| panic!("step {step}: mixed generation {hash}"));
+            assert!(state::verify(folder.path(), &state::Quiet).unwrap().clean(), "step {step}");
+            if result.is_ok() {
+                assert_eq!(version, 1);
+                break;
+            }
+            observed[version] = true;
+        }
+        assert_eq!(observed, [true, true]);
+    }
+
+    #[test]
     fn an_interrupted_removal_of_structure_json_is_one_generation_or_the_other() {
         // M8 review: a save that drops `structure.json` (the structure undone) is transactional
         // with the manifest and the retained objects: at every injected failure the folder

@@ -212,7 +212,20 @@ fn merge_generation(
         content!(page);
         content!(designations);
         content!(terminals);
-        content!(properties);
+        let keys: BTreeSet<_> = before.properties.keys().chain(current.properties.keys()).collect();
+        let mut properties = Vec::new();
+        for key in keys {
+            let mut value = merged.properties.get(key).cloned();
+            if merge_content(&mut value, &before.properties.get(key).cloned(), &current.properties.get(key).cloned()) {
+                properties.push(key.as_str());
+            }
+            if let Some(value) = value {
+                merged.properties.insert(key.clone(), value);
+            } else {
+                merged.properties.remove(key);
+            }
+        }
+        fields.extend(properties);
         if !fields.is_empty() {
             plan.notes.push(format!("Drawing {} has a content conflict in {}", id.0, fields.join(", ")));
             conflicts.insert(*id);

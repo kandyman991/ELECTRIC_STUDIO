@@ -24,7 +24,7 @@
 //!   regenerated content differs now (D28).
 
 use crate::change::{Impact, compare};
-use ecad_model::{DeviceId, Endpoint, Project};
+use ecad_model::{DeviceId, Endpoint, Identifier, Project};
 use ecad_project::state::Progress;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -424,6 +424,39 @@ pub fn change_report(
     }
 
     // Connectivity.
+    let before_groups: BTreeSet<_> = before.terminals.values().map(|t| (t.device, t.group)).collect();
+    let mut added_groups = BTreeSet::new();
+    for terminal in after.terminals.values() {
+        let group = (terminal.device, terminal.group);
+        if before_groups.contains(&group) || !added_groups.insert(group) {
+            continue;
+        }
+        let designation = format!("{}:{}", after.device_selector(terminal.device), terminal.designation);
+        if let Some(channel) = &terminal.channel {
+            let address =
+                ecad_model::plc_address::canonical(&channel.address).unwrap_or_else(|| channel.address.clone());
+            let key = Identifier::Address { address: address.clone() };
+            let used_reservation =
+                before.numbering.reserved.contains_key(&key) && !after.numbering.reserved.contains_key(&key);
+            r.connectivity.push(line(
+                terminal.id.0,
+                "PLC channel added",
+                format!("{designation} {address}").trim_end(),
+            ));
+            if used_reservation {
+                r.connectivity.push(line(
+                    terminal.id.0,
+                    "reserved PLC address used",
+                    format!("{address} on {designation}"),
+                ));
+            }
+        } else {
+            r.connectivity.push(line(terminal.group.0, "terminal added", designation));
+        }
+    }
+    for cable in after.cables.values().filter(|cable| !before.cables.contains_key(&cable.id)) {
+        r.connectivity.push(line(cable.id.0, "cable added", format!("{} ({} cores)", cable.tag, cable.cores)));
+    }
     let before_ends = wire_ends(before);
     let wids: BTreeSet<_> = before_ends.keys().chain(after_ends.keys()).copied().collect();
     for w in wids {

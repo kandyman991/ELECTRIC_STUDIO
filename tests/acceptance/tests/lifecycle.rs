@@ -171,85 +171,299 @@ fn a_standalone_device_uses_its_class_mapping_and_keeps_engineering_data() {
     assert!(ecad_model::generation::plan_device_regeneration(&reopened, id).unwrap().commands.is_empty());
 }
 
+#[path = "lifecycle/retrofit.rs"]
+mod retrofit;
+
 #[test]
-fn a_generated_starter_is_an_incremental_undoable_retrofit() {
-    use ecad_editor::session::{KeyName, SchematicTarget, Session, UiEvent};
-    use ecad_model::{Command, Endpoint};
+fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements() {
+    use ecad_editor::session::{KeyName, Session, UiEvent};
+    use ecad_model::generation::{device_labels, plan_regeneration};
+    use ecad_model::product::{ProductKind, Spec, SpecValue};
+    use ecad_model::requirements::{
+        Parameter, ParameterRef, ParameterValue, Requirement, RequirementId, RequirementKind,
+    };
+    use ecad_model::{Command, Point, ProductId};
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     releasable_conveyor(root);
-    let (_, as_built) = initial_as_built(root);
+    let mut reserved = ecad_project::load(root).unwrap();
+    reserved.apply(Command::Reserve(retrofit::reservations())).unwrap();
+    ecad_project::save(&reserved, root).unwrap();
+    let (release, as_built) = initial_as_built(root);
     let original = ecad_project::load(root).unwrap();
+    let (baseline, _) = lc::read_baseline(root, &as_built.id).unwrap();
+    assert!(lc::verify_baseline(root, &baseline, false).unwrap().complete());
     let bytes = |page: ecad_model::PageId| std::fs::read(root.join(format!("pages/{}.json", page.0))).unwrap();
     let baseline_pages: Vec<_> = original.pages.keys().map(|id| (*id, bytes(*id))).collect();
-    lifecycle::open_package(root, &person(), "Second drive", "Retrofit").unwrap();
+    lifecycle::open_package(root, &person(), "Second drive and sensors", "Retrofit").unwrap();
     edit(root, &[("add_section", json!({"designation": "=CONV2"}))]).unwrap();
     let mut project = ecad_project::load(root).unwrap();
-    let id = "00000000-0000-0000-0000-000000000082".parse().unwrap();
-    let ports: std::collections::BTreeMap<_, _> =
-        [("L1", "L1"), ("L2", "L2"), ("L3", "L3"), ("PE", "PE"), ("M", "M"), ("forward_command", "L+")]
-            .into_iter()
-            .map(|(port, name)| {
-                let node = project.nodes.values().find(|node| node.name == name).unwrap();
-                (port.to_owned(), Endpoint::Node(node.id))
+    let section = project.section_by_designation("=CONV2").unwrap();
+    let [drive, first_sensor, second_sensor] = retrofit::equip(&mut project, section);
+    let motor = drive.device_id("motor");
+    let protector = drive.device_id("protector");
+    let motor_requirement = project.requirements.device_links[&motor];
+    let protection_requirement = RequirementId::from_u128(112);
+    project
+        .apply(Command::Batch(vec![
+            Command::PutRequirement(Requirement {
+                id: protection_requirement,
+                kind: RequirementKind::ProtectionDevice,
+                section,
+                location: None,
+                description: "Second conveyor motor protection".into(),
+                quantity: 1,
+                etim_class: None,
+                parameters: [
+                    (
+                        "motor_current".into(),
+                        Parameter {
+                            value: None,
+                            derived_from: Some(ParameterRef {
+                                requirement: motor_requirement,
+                                parameter: "rated_current".into(),
+                            }),
+                            etim_feature: None,
+                            provenance: None,
+                            verification: None,
+                        },
+                    ),
+                    (
+                        "auxiliary_contact".into(),
+                        Parameter {
+                            value: Some(ParameterValue::Boolean { value: true }),
+                            derived_from: None,
+                            etim_feature: None,
+                            provenance: None,
+                            verification: None,
+                        },
+                    ),
+                ]
+                .into(),
+            }),
+            Command::LinkRequirement { device: protector, requirement: Some(protection_requirement) },
+        ]))
+        .unwrap();
+    let select = |project: &mut Project, device, number: &str, specs: &[(&str, f64, &str)]| {
+        let old = project.devices[&device].parts[0].product;
+        let mut part = project.parts[&old].clone();
+        part.id = ProductId::new();
+        part.kind = ProductKind::Commercial;
+        part.realises = project.devices[&device].selection.as_ref().and_then(|selection| selection.definition);
+        part.manufacturer = "Example".into();
+        part.number = number.into();
+        part.specs = specs
+            .iter()
+            .map(|&(name, value, unit)| Spec {
+                name: name.into(),
+                raw: String::new(),
+                unknown: false,
+                value: Some(SpecValue::Quantity { value, unit: unit.into() }),
             })
             .collect();
-    let configuration = ecad_model::templates::Configuration {
-        ports,
-        section: project.section_by_designation("=CONV2"),
-        ..Default::default()
+        if let Some(requirement) = project.requirements.device_links.get(&device) {
+            for (name, parameter) in &project.requirements.items[requirement].parameters {
+                if part.spec(name).is_some() {
+                    continue;
+                }
+                let Some(value) = parameter.value.as_ref() else { continue };
+                let value = match value {
+                    ParameterValue::Quantity { value, unit } => {
+                        SpecValue::Quantity { value: *value, unit: unit.clone() }
+                    }
+                    ParameterValue::Count { value } => {
+                        SpecValue::Quantity { value: f64::from(*value), unit: "1".into() }
+                    }
+                    ParameterValue::Boolean { value } => SpecValue::Text { text: value.to_string() },
+                    ParameterValue::Text { text } => SpecValue::Text { text: text.clone() },
+                };
+                part.specs.push(Spec { name: name.clone(), raw: String::new(), unknown: false, value: Some(value) });
+            }
+        }
+        let new = part.id;
+        project.apply(Command::AddPart(part)).unwrap();
+        let plan = project.plan_replacement(device, Some(old), new, &Default::default()).unwrap();
+        let commands = project.replacement_commands(&plan, false).unwrap();
+        project.apply(Command::Batch(commands)).unwrap();
     };
-    let template = ecad_model::templates::standard::get("iec.dol", 1).unwrap();
-    let (instantiate, instance) = ecad_model::templates::instantiate(&project, template, id, configuration).unwrap();
-    project.apply(instantiate).unwrap();
+    select(&mut project, motor, "EX-MOTOR-055", &[("power", 0.55, "kW")]);
+    select(&mut project, protector, "EX-PROTECTOR-16", &[("trip_min", 1.1, "A"), ("trip_max", 1.6, "A")]);
+    select(&mut project, drive.device_id("forward"), "EX-CONTACTOR-R", &[]);
+    let sensor_part = "EX-PHOTOELECTRIC-R";
+    select(&mut project, first_sensor.device_id("sensor"), sensor_part, &[]);
+    select(&mut project, second_sensor.device_id("sensor"), "EX-PHOTOELECTRIC-R2", &[]);
     ecad_project::save(&project, root).unwrap();
     let before = ecad_project::load(root).unwrap();
-
+    let generation = OpCall { op: "generate_circuit_schematic".into(), args: json!({"section": "=CONV2"}) };
+    let proposal =
+        ecad_editor::change::prepare(&before, rev(root), person(), "Generate conveyor extension", "", vec![generation])
+            .unwrap();
+    assert!(proposal.notes.is_empty(), "{:?}", proposal.notes);
+    ecad_editor::change::save_proposal(root, &proposal).unwrap();
     let mut session = Session::open(root).unwrap();
-    session.handle(UiEvent::GenerateSchematic { target: SchematicTarget::Instance(id), regenerate: false });
+    session.handle(UiEvent::ReviewProposal { id: proposal.id });
     let frame = session.frame(None, [0; 3]);
-    assert!(frame.structure_change.is_some(), "{}", frame.status);
+    assert!(frame.review.is_some(), "{}", frame.status);
     assert_eq!(session.editor().project(), &before);
-    session.handle(UiEvent::ConfirmStructureChange);
+    session.handle(UiEvent::ApproveProposal { confirm_safety: true, confirm_global: true });
     let generated = session.editor().project().clone();
-    let record = generated.template_instances[&id].generation.as_ref().unwrap();
-    assert_eq!(generated.pages.len(), before.pages.len() + 1);
-    assert_eq!(record.page.name, "5a");
-    assert_eq!(generated.pages_in_order().last().unwrap().name, "L1");
-    assert_eq!(record.wires.len(), 12);
-    assert_eq!(generated.netlist(), before.netlist());
     assert_eq!(
-        ecad_rules::check(&generated).iter().filter(|check| check.severity == ecad_rules::Severity::Error).count(),
-        0
+        generated.pages_in_order().iter().map(|page| page.name.as_str()).collect::<Vec<_>>(),
+        ["1", "2", "3", "4", "5", "5a", "5b", "5c", "L1"]
     );
+    for (instance, count) in [(&drive, 13), (&first_sensor, 4), (&second_sensor, 4)] {
+        let record = generated.template_instances[&instance.id].generation.as_ref().unwrap();
+        assert_eq!(record.wires.len(), count);
+    }
+    assert_eq!(generated.netlist(), before.netlist());
+    assert_eq!(generated.cables.len(), original.cables.len() + 3);
+    for address in retrofit::ADDRESSES {
+        assert!(original.numbering.reserved.contains_key(&ecad_model::Identifier::Address { address: address.into() }));
+        assert!(
+            !generated.numbering.reserved.contains_key(&ecad_model::Identifier::Address { address: address.into() })
+        );
+        assert_eq!(
+            generated
+                .terminals
+                .values()
+                .filter(|terminal| { terminal.channel.as_ref().is_some_and(|channel| channel.address == address) })
+                .count(),
+            1
+        );
+    }
+    assert_eq!(generated.panel_items, original.panel_items);
+    for (terminal, value) in &original.terminals {
+        assert_eq!(&generated.terminals[terminal], value);
+    }
+    for (device, value) in &original.devices {
+        assert_eq!(&generated.devices[device], value);
+    }
     for (wire, value) in &original.connections {
         assert_eq!(&generated.connections[wire], value);
     }
+    let assert_no_errors = |project: &Project| {
+        let errors: Vec<_> = ecad_rules::check(project)
+            .into_iter()
+            .filter(|check| check.severity == ecad_rules::Severity::Error)
+            .map(|check| check.message)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    };
+    assert_no_errors(&generated);
 
+    let applied = rev(root);
+    let history = ecad_editor::change::records(root).unwrap();
     session.handle(UiEvent::Key { key: KeyName::Undo });
     assert_eq!(session.editor().project(), &before);
+    session.handle(UiEvent::Save);
+    let undone = rev(root);
+    assert!(undone.generation > applied.generation);
+    assert_eq!(ecad_project::load(root).unwrap(), before);
+    let after_undo = ecad_editor::change::records(root).unwrap();
+    assert!(after_undo.len() > history.len() && history.iter().all(|record| after_undo.contains(record)));
     session.handle(UiEvent::Key { key: KeyName::Redo });
     assert_eq!(session.editor().project(), &generated);
     session.handle(UiEvent::Save);
+    assert!(rev(root).generation > undone.generation);
     let mut loaded = ecad_project::load(root).unwrap();
     assert_eq!(loaded.content_hash().unwrap(), generated.content_hash().unwrap());
-    assert!(ecad_model::generation::plan_template_page(&loaded, id, None).unwrap().commands.is_empty());
+    assert!(
+        registry::lower(&loaded, "generate_circuit_schematic", &json!({"section": "=CONV2"}))
+            .unwrap()
+            .commands
+            .is_empty()
+    );
     for (page, baseline) in baseline_pages {
         assert_eq!(bytes(page), baseline);
     }
     let report = lifecycle::change_report_since(root, &as_built.id, Target::Working, &Quiet).unwrap();
     assert!(report.physical.iter().any(|entry| entry.change == "new wiring"));
     assert!(!report.physical.iter().any(|entry| entry.change == "rewire" || entry.change == "relocate"));
+    let reservations: BTreeSet<_> = report
+        .connectivity
+        .iter()
+        .filter(|entry| entry.change == "reserved PLC address used")
+        .map(|entry| entry.what.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(reservations, retrofit::ADDRESSES.into());
+    assert_eq!(report.connectivity.iter().filter(|entry| entry.change == "cable added").count(), 3);
+    for (strip, count) in [("-X2:", 1), ("-X3:", 2)] {
+        assert_eq!(
+            report
+                .connectivity
+                .iter()
+                .filter(|entry| { entry.change == "terminal added" && entry.what.contains(strip) })
+                .count(),
+            count
+        );
+    }
+    let issued = lifecycle::change_report_since(root, &release.id, Target::Working, &Quiet).unwrap();
+    for name in ["bom.csv", "plc-io-list.csv", "terminal-diagram.csv"] {
+        assert!(report.reports.iter().any(|file| file == name), "{name}");
+        assert!(issued.reissue.iter().any(|file| file.contains(name)), "{}\n{}", name, issued.text());
+    }
     assert_eq!(lifecycle::load_baseline(root, &as_built).unwrap().1, original);
 
-    let motor = loaded.functions_of(instance.device_id("motor")).next().unwrap().id;
-    loaded.apply(Command::UnplaceRepresentation(motor)).unwrap();
+    let motor_drawing = loaded.functions_of(motor).next().unwrap().id;
+    let protector_drawing = loaded.functions_of(protector).next().unwrap();
+    let protector_id = protector_drawing.id;
+    let mut manual_labels = protector_drawing.properties.clone();
+    let product_key = manual_labels.iter().find(|(_, value)| value.contains("EX-PROTECTOR-16")).unwrap().0.clone();
+    manual_labels.insert(product_key, "Manual protector label".into());
+    let coil = loaded.main_function(drive.device_id("forward")).unwrap();
+    let pinned = coil.position.offset(Point::new(4.0, 0.0));
+    let coil_id = coil.id;
+    let wire = drive.wire_id("w005");
+    loaded
+        .apply(Command::Batch(vec![
+            Command::Move { id: coil_id, to: pinned },
+            Command::SetWireNumber { id: wire, number: Some("W900".into()) },
+            Command::SetProperties { id: protector_id, properties: manual_labels },
+        ]))
+        .unwrap();
+    let mut requirement = loaded.requirements.items[&loaded.requirements.device_links[&motor]].clone();
+    requirement.parameters.get_mut("power").unwrap().value =
+        Some(ParameterValue::Quantity { value: 0.75, unit: "kW".into() });
+    requirement.parameters.get_mut("rated_current").unwrap().value =
+        Some(ParameterValue::Quantity { value: 1.8, unit: "A".into() });
+    loaded.apply(Command::PutRequirement(requirement)).unwrap();
+    assert!(
+        ecad_rules::check(&loaded)
+            .iter()
+            .any(|check| { check.rule == "requirement-selection" && check.message.contains("motor_current") })
+    );
+    select(&mut loaded, motor, "EX-MOTOR-075", &[("power", 0.75, "kW")]);
+    select(&mut loaded, protector, "EX-PROTECTOR-24", &[("trip_min", 1.6, "A"), ("trip_max", 2.4, "A")]);
+
+    let regeneration = plan_regeneration(&loaded, drive.id).unwrap();
+    let conflict = format!("Drawing {} has a content conflict in generated-product", protector_id.0);
+    let mut expected = vec![conflict];
+    expected.extend(
+        loaded
+            .connections
+            .values()
+            .filter(|wire| wire.from.function == protector_id || wire.to.function == protector_id)
+            .map(|wire| format!("Wire {} follows a retained drawing with a conflict", wire.id.0)),
+    );
+    assert_eq!(regeneration.notes, expected);
+    loaded.apply(Command::Batch(regeneration.commands)).unwrap();
+    assert_eq!(loaded.functions[&coil_id].position, pinned);
+    assert_eq!(loaded.connections[&wire].wire_number.as_deref(), Some("W900"));
+    let motor_drawing = loaded.functions[&motor_drawing].clone();
+    assert_eq!(device_labels(&motor_drawing).collect::<Vec<_>>(), ["Example EX-MOTOR-075", "0.75 kW"]);
+    assert_eq!(device_labels(&loaded.functions[&protector_id]).collect::<Vec<_>>(), ["Manual protector label"]);
+    assert!(ecad_view::page_dxf(&loaded, motor_drawing.page).unwrap().contains("0.75 kW"));
+    assert_no_errors(&loaded);
+
+    loaded.apply(Command::UnplaceRepresentation(motor_drawing.id)).unwrap();
     ecad_project::save(&loaded, root).unwrap();
     let reopened = ecad_project::load(root).unwrap();
-    let plan = ecad_model::generation::plan_regeneration(&reopened, id).unwrap();
-    assert!(plan.notes.iter().any(|note| note.contains(&format!("Drawing {} has a deletion override", motor.0))));
-    assert!(!reopened.functions.contains_key(&motor));
+    let plan = plan_regeneration(&reopened, drive.id).unwrap();
+    assert!(
+        plan.notes.iter().any(|note| note.contains(&format!("Drawing {} has a deletion override", motor_drawing.id.0)))
+    );
+    assert!(!reopened.functions.contains_key(&motor_drawing.id));
 }
 
 #[test]

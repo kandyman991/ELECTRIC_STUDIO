@@ -21,10 +21,41 @@ pub use regenerate::{
 const GRID: f64 = 4.0;
 const CLEARANCE: f64 = 12.0;
 const CONTINUATION: &str = "generated-continuation";
+const PRODUCT_LABEL: &str = "generated-product";
+const MOTOR_POWER: &str = "generated-motor-power";
 
 /// Whether this point represents a generated continuation of an existing node.
 pub fn is_continuation(function: &Function) -> bool {
     function.node.is_some() && function.properties.contains_key(CONTINUATION)
+}
+
+/// Engineering data carried by a generated equipment drawing.
+pub fn device_labels(drawing: &Function) -> impl Iterator<Item = &str> {
+    [PRODUCT_LABEL, MOTOR_POWER].into_iter().filter_map(|key| drawing.properties.get(key).map(String::as_str))
+}
+
+fn device_properties(project: &Project, device: crate::DeviceId, role: crate::Role) -> BTreeMap<String, String> {
+    use crate::requirements::{ParameterRef, ParameterValue, RequirementKind};
+    let mut properties = BTreeMap::new();
+    if !matches!(role, crate::Role::Main | crate::Role::Single) {
+        return properties;
+    }
+    let Some(owner) = project.devices.get(&device) else { return properties };
+    let product = owner.selection.as_ref().map(|selection| selection.product).or(match owner.parts.as_slice() {
+        [one] => Some(one.product),
+        _ => None,
+    });
+    if let Some(part) = product.and_then(|id| project.parts.get(&id)).filter(|part| !part.is_placeholder()) {
+        properties.insert(PRODUCT_LABEL.into(), part.label());
+    }
+    if let Some(&requirement) = project.requirements.device_links.get(&device)
+        && project.requirements.items.get(&requirement).is_some_and(|item| item.kind == RequirementKind::Motor)
+        && let Ok(resolved) = project.requirements.resolve(&ParameterRef { requirement, parameter: "power".into() })
+        && let Some(ParameterValue::Quantity { value, unit }) = resolved.value
+    {
+        properties.insert(MOTOR_POWER.into(), format!("{value} {unit}"));
+    }
+    properties
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -295,6 +326,7 @@ fn build_template_page(
             }
             points.entry(endpoint).or_default().push(ConnectionRef::new(function.id, point));
         }
+        function.properties = device_properties(project, function.device, symbol.role);
         if let Some((lo, _)) = function.bounds(symbol) {
             lower = Point::new(lower.x.min(lo.x), lower.y.min(lo.y));
         }

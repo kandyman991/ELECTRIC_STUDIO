@@ -192,7 +192,7 @@ pub(super) fn build_device_page(
             mirrored: false,
             designations: BTreeMap::new(),
             terminals,
-            properties: BTreeMap::new(),
+            properties: super::device_properties(project, id, symbol.role),
         };
         if !fits(drawing.to_page(hi)) {
             return Err(invalid(format!("the mapped drawings of {title} do not fit on the schematic sheet")));

@@ -379,7 +379,9 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
             }
         }
         let side = tag_side(&leaving);
-        let lines = if sym.role == Role::Main { Vec::new() } else { cross_reference_lines(project, f.id, sym.role)? };
+        let mut lines =
+            if sym.role == Role::Main { Vec::new() } else { cross_reference_lines(project, f.id, sym.role)? };
+        lines.extend(ecad_model::generation::device_labels(f).map(str::to_owned));
         tagged.push(Tagged {
             id: f.id,
             symbol: block_name(&f.symbol, f.mirrored),
