@@ -56,3 +56,18 @@ the revised generated retrofit and standalone regression. The corrective
 branch requires exact-head hosted CI and focused re-verification. M13 remains
 unaccepted until F01 is fully closed; do not merge on green CI alone.
 Existing production release gates #39/#51 are unchanged.
+
+## Hosted CI follow-up
+
+At 85eb33f, five of six hosted checks passed. Ubuntu failed the existing
+M9 concurrent worker-leak test at the warm-up thread snapshot (four tasks
+instead of three); the log is Actions job 142763642417. The observed
+extra task is consistent with the Linux kernel finishing removal of a
+joined pthread after join returns. The test now polls for the exact expected
+task identities within the existing bounded cleanup interval, including
+the single named reaper; disappearing proc entries are handled explicitly.
+Both leak tests still require zero detached pipe threads and zero remaining
+children, and warm-up now also asserts zero detached threads. No production
+isolation code or cleanup bound changed. Both leak tests passed locally;
+the concurrent test passed five additional consecutive runs and targeted
+CLI clippy and formatting passed. Hosted confirmation remains required.

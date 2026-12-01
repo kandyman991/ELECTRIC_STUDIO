@@ -14,22 +14,8 @@ fn bounds(kind: &str, deadline: Duration) -> Bounds {
 }
 
 #[cfg(target_os = "linux")]
-fn thread_names() -> Vec<String> {
-    std::fs::read_dir("/proc/self/task")
-        .unwrap()
-        .flatten()
-        .map(|entry| {
-            std::fs::read_to_string(entry.path().join("comm"))
-                .map(|s| s.trim_end_matches('\n').to_owned())
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn reaper_count(names: &[String]) -> usize {
-    names.iter().filter(|name| name.as_str() == ecad_isolation::linux::REAPER_THREAD_NAME).count()
-}
+#[path = "support/worker_threads.rs"]
+mod worker_threads;
 
 #[cfg(target_os = "linux")]
 fn children() -> Vec<String> {
@@ -46,23 +32,19 @@ fn children() -> Vec<String> {
 fn concurrent_failures_leak_nothing() {
     let program: std::path::PathBuf = env!("CARGO_BIN_EXE_ecad").into();
     #[cfg(target_os = "linux")]
-    let before_warmup = thread_names();
+    let before_warmup = worker_threads::threads();
     #[cfg(target_os = "linux")]
-    assert_eq!(reaper_count(&before_warmup), 0, "reaper must not exist before first worker spawn: {before_warmup:?}");
+    assert_eq!(
+        worker_threads::reaper_count(&before_warmup),
+        0,
+        "reaper must not exist before first worker spawn: {before_warmup:?}"
+    );
 
     assert!(worker::run(&program, b"x", &bounds("reply-fail", Duration::from_secs(5))).is_err());
 
+    assert_eq!(worker::detached_threads(), 0, "warm-up pipe threads finished and were joined");
     #[cfg(target_os = "linux")]
-    let baseline = thread_names();
-    #[cfg(target_os = "linux")]
-    {
-        assert_eq!(reaper_count(&baseline), 1, "expected exactly one named reaper thread: {baseline:?}");
-        assert_eq!(
-            baseline.len(),
-            before_warmup.len() + 1,
-            "warm-up must add only the single reaper thread (before: {before_warmup:?}, baseline: {baseline:?})"
-        );
-    }
+    let baseline = worker_threads::after_warmup(&before_warmup);
 
     let kinds = ["hang", "noread", "reply-hang", "flood", "cancel", "reply-fail"];
     for wave in 0..2 {
@@ -105,13 +87,7 @@ fn concurrent_failures_leak_nothing() {
     assert_eq!(worker::detached_threads(), 0, "every pipe thread finished and was joined");
     #[cfg(target_os = "linux")]
     {
-        let after = thread_names();
-        assert_eq!(reaper_count(&after), 1, "reaper thread count changed: {after:?}");
-        assert_eq!(
-            after.len(),
-            baseline.len(),
-            "no extra thread left running (baseline: {baseline:?}, after: {after:?})"
-        );
+        worker_threads::after_cleanup(&baseline);
         assert!(children().is_empty(), "no worker left, not even a zombie: {:?}", children());
     }
 }
