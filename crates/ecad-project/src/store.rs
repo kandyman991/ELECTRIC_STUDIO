@@ -158,7 +158,7 @@ pub const RETIRED: [&str; 1] = ["parts.json"];
 
 /// Project files written only when there is something in them: a save without it deletes the
 /// file (`structure.json` once the last section and location are gone, M8).
-pub const OPTIONAL: [&str; 2] = ["structure.json", "libraries.json"];
+pub const OPTIONAL: [&str; 3] = ["structure.json", "libraries.json", "requirements.json"];
 
 pub fn project_files(dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();

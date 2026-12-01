@@ -542,6 +542,12 @@ impl Project {
     /// safety-related (section 11.5).
     pub fn is_safety_related(&self, device: DeviceId) -> bool {
         self.safety_related.contains(&device)
+            || self.requirements.device_links.get(&device).and_then(|id| self.requirements.items.get(id)).is_some_and(
+                |r| {
+                    r.kind == crate::requirements::RequirementKind::SafetyEquipment
+                        || self.section_safety_related(r.section)
+                },
+            )
             || self.devices.get(&device).and_then(|d| d.section).is_some_and(|s| self.section_safety_related(s))
             || self.devices.get(&device).is_some_and(|d| {
                 d.parts.iter().any(|r| self.parts.get(&r.product).is_some_and(crate::Part::is_safety_component))
@@ -738,6 +744,9 @@ impl Project {
                 if let Some(d) = self.devices.values().find(|d| d.section == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
                 }
+                if self.requirements.items.values().any(|r| r.section == id) {
+                    return Err(ModelError::StructureInUse(designation, "an equipment requirement is in it".into()));
+                }
                 if self.numbering.reserved.keys().chain(self.numbering.retired.keys()).any(
                     |key| matches!(key, crate::Identifier::SectionTag { section: Some(section), .. } if *section == id),
                 ) {
@@ -786,6 +795,9 @@ impl Project {
                 }
                 if let Some(d) = self.devices.values().find(|d| d.location == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, format!("{} is in it", d.tag)));
+                }
+                if self.requirements.items.values().any(|r| r.location == Some(id)) {
+                    return Err(ModelError::StructureInUse(designation, "an equipment requirement is in it".into()));
                 }
                 if self.boxes.values().any(|b| b.location == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, "a location box shows it".into()));

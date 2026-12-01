@@ -15,6 +15,8 @@ use ecad_editor::{
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
+mod requirements;
+
 const BG: [u8; 3] = [30, 33, 39];
 const ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
 const TARGET: Color32 = Color32::from_rgb(255, 170, 40);
@@ -70,6 +72,8 @@ struct App {
     /// The structure window (M8) and its edit buffers.
     show_structure: bool,
     structure_fields: StructureFields,
+    show_requirements: bool,
+    requirement_fields: requirements::Fields,
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
@@ -411,6 +415,9 @@ impl App {
                 }
             }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
+            if ui.selectable_label(self.show_requirements, "Requirements").clicked() {
+                self.show_requirements = !self.show_requirements;
+            }
             let label = if pending > 0 { format!("Proposals ({pending})") } else { "Proposals".to_owned() };
             if ui
                 .selectable_label(self.show_proposals, label)
@@ -2713,6 +2720,9 @@ impl eframe::App for App {
             if self.show_structure {
                 self.structure_window(&ctx, &frame);
             }
+            if self.show_requirements {
+                self.requirements_window(&ctx, &frame);
+            }
             if self.show_proposals {
                 self.proposals_window(&ctx, &frame);
             }
@@ -2790,6 +2800,8 @@ fn main() -> eframe::Result {
                 acknowledge_incomplete: false,
                 show_structure: false,
                 structure_fields: StructureFields::default(),
+                show_requirements: false,
+                requirement_fields: Default::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),
                 show_states: false,

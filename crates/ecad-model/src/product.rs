@@ -199,6 +199,45 @@ pub const SPECS: &[SpecDef] = &[
         unit: "",
         titles: &["ip", "ip rating", "protection degree", "grado di protezione", "schutzart", "indice de protection"],
     },
+    SpecDef { key: "role", unit: "", titles: &["role"] },
+    SpecDef { key: "line_voltage", unit: "V", titles: &["line voltage"] },
+    SpecDef { key: "phase_voltage", unit: "V", titles: &["phase voltage"] },
+    SpecDef { key: "frequency", unit: "Hz", titles: &["frequency"] },
+    SpecDef { key: "phases", unit: "1", titles: &["phases"] },
+    SpecDef { key: "current_type", unit: "", titles: &["current type"] },
+    SpecDef { key: "neutral", unit: "", titles: &["neutral"] },
+    SpecDef { key: "protective_earth", unit: "", titles: &["protective earth"] },
+    SpecDef { key: "lockable", unit: "", titles: &["lockable"] },
+    SpecDef { key: "input_voltage", unit: "V", titles: &["input voltage"] },
+    SpecDef { key: "input_current_type", unit: "", titles: &["input current type"] },
+    SpecDef { key: "output_voltage", unit: "V", titles: &["output voltage"] },
+    SpecDef { key: "output_current_type", unit: "", titles: &["output current type"] },
+    SpecDef { key: "output_current", unit: "A", titles: &["output current"] },
+    SpecDef { key: "input_protected", unit: "", titles: &["input protected"] },
+    SpecDef { key: "output_protected", unit: "", titles: &["output protected"] },
+    SpecDef { key: "supply_voltage", unit: "V", titles: &["supply voltage"] },
+    SpecDef { key: "supply_current_type", unit: "", titles: &["supply current type"] },
+    SpecDef { key: "digital_inputs", unit: "1", titles: &["digital inputs"] },
+    SpecDef { key: "digital_outputs", unit: "1", titles: &["digital outputs"] },
+    SpecDef { key: "poles", unit: "1", titles: &["poles"] },
+    SpecDef { key: "reversing", unit: "", titles: &["reversing"] },
+    SpecDef { key: "starting", unit: "", titles: &["starting"] },
+    SpecDef { key: "trip_min", unit: "A", titles: &["trip min"] },
+    SpecDef { key: "trip_max", unit: "A", titles: &["trip max"] },
+    SpecDef { key: "auxiliary_contact", unit: "", titles: &["auxiliary contact"] },
+    SpecDef { key: "sensing_method", unit: "", titles: &["sensing method"] },
+    SpecDef { key: "output_type", unit: "", titles: &["output type"] },
+    SpecDef { key: "contact", unit: "", titles: &["contact"] },
+    SpecDef { key: "connector", unit: "", titles: &["connector"] },
+    SpecDef { key: "color", unit: "", titles: &["color"] },
+    SpecDef { key: "nc_contacts", unit: "1", titles: &["nc contacts"] },
+    SpecDef { key: "input_channels", unit: "1", titles: &["input channels"] },
+    SpecDef { key: "contactor_outputs", unit: "1", titles: &["contactor outputs"] },
+    SpecDef { key: "coil_current_type", unit: "", titles: &["coil current type"] },
+    SpecDef { key: "configuration", unit: "", titles: &["configuration"] },
+    SpecDef { key: "actuation", unit: "", titles: &["actuation"] },
+    SpecDef { key: "motor_power", unit: "kW", titles: &["motor power"] },
+    SpecDef { key: "motor_current", unit: "A", titles: &["motor current"] },
 ];
 
 pub fn spec_def(key: &str) -> Option<&'static SpecDef> {
@@ -207,6 +246,7 @@ pub fn spec_def(key: &str) -> Option<&'static SpecDef> {
 
 /// Units and their factor to a base unit, by dimension.
 const UNITS: &[(&str, &str, f64)] = &[
+    ("1", "1", 1.0),
     ("A", "A", 1.0),
     ("mA", "A", 1e-3),
     ("kA", "A", 1e3),
@@ -228,6 +268,12 @@ const UNITS: &[(&str, &str, f64)] = &[
     ("°C", "°C", 1.0),
     ("Nm", "Nm", 1.0),
 ];
+
+/// Strict SI spelling for typed engineering data. Do not silently interpret
+/// an unknown prefix (for example, MA as mA) using a case-insensitive match.
+pub(crate) fn exact_unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
+    UNITS.iter().find(|(u, _, _)| *u == name).copied()
+}
 
 fn unit(name: &str) -> Option<(&'static str, &'static str, f64)> {
     let n = name.trim();
@@ -959,7 +1005,7 @@ impl VerificationPolicy {
     pub fn is_default(&self) -> bool {
         *self == VerificationPolicy::default()
     }
-    fn requires(&self, origin: Option<Origin>) -> bool {
+    pub(crate) fn requires(&self, origin: Option<Origin>) -> bool {
         match origin {
             Some(Origin::Imported) => self.imported,
             Some(Origin::Suggested) => self.suggested,

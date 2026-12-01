@@ -925,7 +925,15 @@ pub fn merge3(base: &Project, ours: &Project, theirs: &Project) -> Result<(Proje
 }
 
 fn to_value(p: &Project) -> Result<Value, String> {
-    serde_json::to_value(p).map_err(|e| e.to_string())
+    let mut value = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    // Keep the merge roots present even when a snapshot predates M11 or has no requirements.
+    // Independent additions can then merge by id instead of conflicting on a missing object.
+    value["requirements"] = serde_json::json!({
+        "items": p.requirements.items,
+        "device_links": p.requirements.device_links,
+        "plc_reservations": p.requirements.plc_reservations,
+    });
+    Ok(value)
 }
 
 fn merge_value(b: &Value, o: &Value, t: &Value, path: &str, conflicts: &mut Vec<String>) -> Value {

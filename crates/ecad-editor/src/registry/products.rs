@@ -442,6 +442,8 @@ fn libraries(ctx: &Context) -> Vec<Value> {
 
 fn plan_json(p: &Project, plan: &ecad_model::replace::ReplacementPlan) -> Value {
     let label = |id: ProductId| p.parts.get(&id).map(Part::label).unwrap_or_default();
+    let requirement_issues = p.requirement_product_issues(plan.device, plan.to);
+    let issues: Vec<_> = plan.issues.iter().chain(&requirement_issues).collect();
     json!({
         "device": plan.designation, "device_id": plan.device.0,
         "from": plan.from.map(label).unwrap_or_default(), "to": label(plan.to),
@@ -451,9 +453,11 @@ fn plan_json(p: &Project, plan: &ecad_model::replace::ReplacementPlan) -> Value 
         })).collect::<Vec<_>>(),
         "unmatched": plan.unmatched().iter().map(|m| m.designation.clone()).collect::<Vec<_>>(),
         "new_terminals": plan.new_terminals,
-        "issues": plan.issues,
-        "compatible": plan.compatible(),
-        "alternatives": plan.alternatives.iter().map(|a| label(*a)).collect::<Vec<_>>(),
+        "issues": issues,
+        "compatible": plan.compatible() && requirement_issues.is_empty(),
+        "alternatives": plan.alternatives.iter().copied()
+            .filter(|id| p.requirement_product_issues(plan.device, *id).is_empty())
+            .map(label).collect::<Vec<_>>(),
         "weakens_safety": plan.weakens_safety,
     })
 }
@@ -859,13 +863,26 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
         }
         "replace_product" => {
             let (mut cmds, scratch, plan) = replacement(ctx, p, args)?;
-            if !plan.compatible() && s(args, "accept_incompatible") != Some("yes") {
+            let result = plan_json(&scratch, &plan);
+            if result["compatible"] == false && s(args, "accept_incompatible") != Some("yes") {
+                let issues = result["issues"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 return Err(format!(
                     "not compatible: {}; accept explicitly (accept_incompatible) or choose another",
-                    plan.issues.join("; ")
+                    issues
                 ));
             }
-            if plan.from == Some(plan.to) {
+            if plan.from == Some(plan.to)
+                && (!scratch.requirements.device_links.contains_key(&plan.device)
+                    || scratch.device(plan.device).is_ok_and(|device| {
+                        device.selection.as_ref().is_some_and(|selection| selection.product == plan.to)
+                    }))
+            {
                 return Err("the device already uses that product".into());
             }
             cmds.extend(
@@ -873,7 +890,7 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                     .replacement_commands(&plan, s(args, "accept_incompatible") == Some("yes"))
                     .map_err(|e| e.to_string())?,
             );
-            Ok((cmds, plan_json(&scratch, &plan)))
+            Ok((cmds, result))
         }
         "reconcile_terminal" => {
             let device = find_device(p, req(args, "device")?)?;

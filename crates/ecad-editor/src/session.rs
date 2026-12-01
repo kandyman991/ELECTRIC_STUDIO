@@ -704,6 +704,7 @@ pub struct Frame {
     pub structure_change: Option<structure::StructureChangeInfo>,
     /// The library panel (M9): the project's products and libraries, search hits.
     pub library: products::LibraryInfo,
+    pub requirements: Vec<requirements::RequirementRow>,
     /// A product change or import previewed and waiting to be confirmed or cancelled.
     pub product_change: Option<products::ProductChangeInfo>,
     /// Proposals in the folder (AI0).
@@ -799,10 +800,12 @@ pub struct Session {
 mod library;
 mod lifecycle;
 mod products;
+mod requirements;
 mod review;
 mod structure;
 pub use lifecycle::{LifecycleInfo, LifecycleReview};
 pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
+pub use requirements::RequirementRow;
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
@@ -2009,6 +2012,7 @@ impl Session {
             structure: self.structure_info(),
             structure_change: self.structure_change_info(),
             library: self.library_info(),
+            requirements: self.requirement_rows(),
             product_change: self.product_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),

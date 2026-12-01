@@ -112,6 +112,9 @@ fn affected(i: &Impact) -> Vec<(String, String, String)> {
             ));
         }
     }
+    out.extend(i.requirements.iter().map(|item| {
+        (format!("Equipment requirement {} ({})", item.id, item.change), item.before.clone(), item.after.clone())
+    }));
     out
 }
 

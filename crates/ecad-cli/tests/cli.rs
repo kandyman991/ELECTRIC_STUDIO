@@ -50,6 +50,19 @@ fn check_exits_by_what_it_finds() {
 }
 
 #[test]
+fn requirements_reads_a_legacy_project_without_editing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let conveyor = sample(dir.path(), "conveyor");
+    let project = Path::new(&conveyor);
+    let before = ecad_project::state::committed(project).unwrap();
+    let output = ecad(&["requirements", &conveyor, "section==PWR", "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result, serde_json::json!({ "requirements": [], "next": null }));
+    assert_eq!(ecad_project::state::committed(project).unwrap(), before);
+}
+
+#[test]
 fn export_writes_what_only_asks_for() {
     let dir = tempfile::tempdir().unwrap();
     let plc = sample(dir.path(), "plc");
@@ -465,4 +478,60 @@ fn scoped_device_edits_require_an_unambiguous_reference() {
     let o = ecad(&["run", dir, "edit_device", "tag==B-K1", "description=Revised", "--json"]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("=B-K1"), "{}", text(&o));
+}
+
+#[test]
+fn requirements_cli_cannot_verify_or_release_an_unresolved_draft() {
+    use ecad_model::requirements::RequirementId;
+    use ecad_model::{Command as Edit, SectionId};
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = sample(tmp.path(), "start");
+    let dir = Path::new(&root);
+    let mut p = ecad_project::load(dir).unwrap();
+    let section = SectionId::new();
+    p.apply(Edit::AddSection(ecad_model::structure::Section::new(section, "REQ", None))).unwrap();
+    ecad_project::save(&p, dir).unwrap();
+    allow(&root, &[ecad_model::policy::AutomationClass::Edit]);
+    let id = RequirementId::new();
+    let record = json!({"id":id,"kind":"generic","section":section,"quantity":1,"parameters":{"rated_voltage":{"value":{"type":"quantity","value":24.0,"unit":"V"}}}});
+    let arg = format!("record={record}");
+    let before = ecad_project::state::committed(dir).unwrap();
+    let prepared = ecad(&["prepare", &root, "put_requirement", &arg, "--json"]);
+    assert!(prepared.status.success(), "{}", text(&prepared));
+    assert_eq!(ecad_project::state::committed(dir).unwrap(), before);
+    let proposal: serde_json::Value = serde_json::from_slice(&prepared.stdout).unwrap();
+    let proposal = proposal["proposal"].as_str().unwrap();
+    let mut session = ecad_editor::session::Session::open(dir).unwrap();
+    session.handle(ecad_editor::session::UiEvent::ReviewProposal { id: proposal.into() });
+    session.handle(ecad_editor::session::UiEvent::ApproveForCli { confirm_safety: false, confirm_global: false });
+    assert!(
+        session.frame(None, [0; 3]).status.contains("Approved for the CLI"),
+        "{}",
+        session.frame(None, [0; 3]).status
+    );
+    let applied = ecad(&["apply", &root, proposal, "--expect", &before.to_string()]);
+    assert!(applied.status.success(), "{}", text(&applied));
+    let revision = ecad_project::state::committed(dir).unwrap();
+    let reference = format!("requirement={}", id.0);
+    for (command, flag) in [("prepare", "--json"), ("run", "--apply")] {
+        let output = ecad(&[command, &root, "verify_requirement", &reference, "parameter=rated_voltage", flag]);
+        assert!(!output.status.success() && text(&output).contains("only a person"), "{}", text(&output));
+        assert_eq!(ecad_project::state::committed(dir).unwrap(), revision);
+    }
+    let release_check = ecad(&["check", &root, "--release"]);
+    assert!(
+        !release_check.status.success() && text(&release_check).contains("requirement-selection"),
+        "{}",
+        text(&release_check)
+    );
+    let draft = tmp.path().join("draft");
+    let release = tmp.path().join("release");
+    let output = ecad(&["export", &root, draft.to_str().unwrap(), "--only", "reports"]);
+    assert!(output.status.success() && text(&output).contains("draft export (unreleased)"), "{}", text(&output));
+    assert!(draft.join("bom.csv").is_file());
+    let output = ecad(&["export", &root, release.to_str().unwrap(), "--only", "reports", "--release"]);
+    assert!(!output.status.success() && text(&output).contains("requirement-selection"), "{}", text(&output));
+    assert!(!release.exists());
+    assert_eq!(ecad_project::state::committed(dir).unwrap(), revision);
 }

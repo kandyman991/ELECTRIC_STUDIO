@@ -546,6 +546,27 @@ pub struct ContactRef {
 /// One undoable change. [`Project::apply`] returns the command that reverses it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
+    /// Replace the requirement records and their device links as one validated edit.
+    /// Only typed, authorized entry points may submit this command.
+    #[serde(skip)]
+    SetRequirements(crate::requirements::Requirements),
+    PutRequirement(crate::requirements::Requirement),
+    RemoveRequirement(crate::requirements::RequirementId),
+    LinkRequirement {
+        device: DeviceId,
+        requirement: Option<crate::requirements::RequirementId>,
+    },
+    ReserveRequirementIo {
+        device: DeviceId,
+        slots: Option<crate::requirements::PlcReservations>,
+    },
+    #[serde(skip)]
+    VerifyRequirementParameter {
+        reference: crate::requirements::ParameterRef,
+        by: String,
+        on: String,
+        note: String,
+    },
     AddDevice(Device),
     /// Only a device with no functions can be removed.
     RemoveDevice(DeviceId),
@@ -672,6 +693,8 @@ pub enum Command {
     },
     /// A terminal, drawn or not yet (format 2 files list them before the drawings).
     AddTerminal(TerminalEntry),
+    #[serde(skip)]
+    RestoreTerminal(TerminalEntry),
     /// Remove a terminal no drawing shows.
     RemoveTerminal(TerminalId),
     /// Draw a location box (at least 4 mm each way).
@@ -808,6 +831,8 @@ pub enum Command {
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ModelError {
+    #[error(transparent)]
+    Requirements(#[from] crate::requirements::RequirementError),
     #[error("{0} is reserved: unreserve it first")]
     IdentifierReserved(String),
     #[error("{0} is retired: reclaim it first")]
@@ -1082,6 +1107,9 @@ pub struct Project {
     /// Sections, locations and the designation convention (M8, `structure.json`).
     #[serde(default, skip_serializing_if = "crate::structure::Structure::is_empty")]
     pub structure: crate::structure::Structure,
+    /// Equipment requirements and their explicit links to devices (M11).
+    #[serde(default, skip_serializing_if = "crate::requirements::Requirements::is_empty")]
+    pub requirements: crate::requirements::Requirements,
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
@@ -1922,6 +1950,66 @@ impl Project {
 
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
+            Command::SetRequirements(requirements) => {
+                requirements.validate(self)?;
+                Ok(Command::SetRequirements(std::mem::replace(&mut self.requirements, requirements)))
+            }
+            Command::PutRequirement(mut requirement) => {
+                let mut next = self.requirements.clone();
+                let old = next.items.get(&requirement.id);
+                for (key, parameter) in &mut requirement.parameters {
+                    parameter.verification =
+                        old.and_then(|r| r.parameters.get(key)).and_then(|p| p.verification.clone());
+                }
+                next.items.insert(requirement.id, requirement);
+                self.apply_step(Command::SetRequirements(next))
+            }
+            Command::RemoveRequirement(id) => {
+                let mut next = self.requirements.clone();
+                next.items.remove(&id).ok_or(crate::requirements::RequirementError::UnknownRequirement(id))?;
+                self.apply_step(Command::SetRequirements(next))
+            }
+            Command::LinkRequirement { device, requirement } => {
+                self.device(device)?;
+                let mut next = self.requirements.clone();
+                match requirement {
+                    Some(id) => {
+                        next.device_links.insert(device, id);
+                    }
+                    None => {
+                        next.device_links.remove(&device);
+                    }
+                }
+                self.apply_step(Command::SetRequirements(next))
+            }
+            Command::ReserveRequirementIo { device, slots } => {
+                self.device(device)?;
+                let mut next = self.requirements.clone();
+                match slots {
+                    Some(slots) => {
+                        next.plc_reservations.insert(device, slots);
+                    }
+                    None => {
+                        next.plc_reservations.remove(&device);
+                    }
+                }
+                self.apply_step(Command::SetRequirements(next))
+            }
+            Command::VerifyRequirementParameter { reference, by, on, note } => {
+                let resolved = self.requirements.resolve(&reference)?;
+                if resolved.value.is_none() {
+                    return Err(crate::requirements::RequirementError::UnresolvedVerification(reference).into());
+                }
+                let mut next = self.requirements.clone();
+                let parameter = next
+                    .items
+                    .get_mut(&reference.requirement)
+                    .and_then(|r| r.parameters.get_mut(&reference.parameter))
+                    .ok_or(crate::requirements::RequirementError::MissingParameter(reference))?;
+                parameter.verification =
+                    Some(crate::product::Verification { by, on, note, value: resolved.fingerprint });
+                self.apply_step(Command::SetRequirements(next))
+            }
             Command::AddDevice(mut d) => {
                 if self.devices.contains_key(&d.id) {
                     return Err(ModelError::DuplicateId(d.id.0));
@@ -1936,6 +2024,9 @@ impl Project {
             }
             Command::RemoveDevice(id) => {
                 let tag = self.device(id)?.tag.clone();
+                if self.requirements.device_links.contains_key(&id) {
+                    return Err(crate::requirements::RequirementError::LinkedDevice(tag).into());
+                }
                 if self.functions.values().any(|f| f.device == id) || self.terminals.values().any(|t| t.device == id) {
                     return Err(ModelError::DeviceInUse(tag));
                 }
@@ -1983,7 +2074,15 @@ impl Project {
                 self.check_owner(&f)?;
                 let id = f.id;
                 let created = self.attach_terminals(f)?;
-                if let Err(e) = self.check_terminal(id).and_then(|()| self.check_plc(id)) {
+                let validate = || {
+                    self.check_terminal(id)?;
+                    self.check_plc(id)?;
+                    for terminal in created.iter().filter_map(|id| self.terminals.get(id)) {
+                        self.check_requirement_channel_reservation(terminal)?;
+                    }
+                    Ok(())
+                };
+                if let Err(e) = validate() {
                     self.functions.remove(&id);
                     for t in &created {
                         self.terminals.remove(t);
@@ -2326,6 +2425,10 @@ impl Project {
                 Ok(Command::Rebind { id, node: old })
             }
             Command::AddTerminal(t) => {
+                self.check_requirement_channel_reservation(&t)?;
+                self.apply_step(Command::RestoreTerminal(t))
+            }
+            Command::RestoreTerminal(t) => {
                 if self.terminals.contains_key(&t.id) {
                     return Err(ModelError::DuplicateId(t.id.0));
                 }
@@ -2345,7 +2448,7 @@ impl Project {
                     return Err(ModelError::TerminalInUse(id.0));
                 }
                 let t = self.terminals.remove(&id).ok_or(ModelError::NoTerminal(id.0))?;
-                Ok(Command::AddTerminal(t))
+                Ok(Command::RestoreTerminal(t))
             }
             Command::SetUnderlay { page, underlay } => {
                 self.page(page)?;

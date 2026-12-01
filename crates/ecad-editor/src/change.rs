@@ -190,6 +190,9 @@ pub fn prepare_with(
         if def.class == Class::Query {
             return Err(format!("`{}` is a query, not an operation", call.op));
         }
+        if call.op == "verify_requirement" {
+            return Err("only a person in the desktop app can verify a requirement".into());
+        }
         if actor.is_assistant() && !def.mcp {
             return Err(format!("`{}` is not offered to assistants", call.op));
         }
@@ -206,6 +209,7 @@ pub fn prepare_with(
         }
         let mut ctx = ctx.clone();
         ctx.actor = actor.label();
+        ctx.person = matches!(actor, Actor::Person { .. });
         let lowered =
             registry::lower_with(&ctx, &scratch, &call.op, &call.args).map_err(|e| format!("{}: {e}", call.op))?;
         if actor.is_assistant() {
@@ -261,6 +265,9 @@ pub fn replay_guarded(project: &Project, commands: &[Command]) -> Result<Project
     leaves(commands, &mut steps);
     let mut p = project.clone();
     for step in steps {
+        if matches!(step, Command::SetRequirements(_) | Command::VerifyRequirementParameter { .. }) {
+            return Err("only a person in the desktop app can verify or restore requirement records".into());
+        }
         let relevant = matches!(
             step,
             Command::SetSafetyRelated { .. }
@@ -276,6 +283,10 @@ pub fn replay_guarded(project: &Project, commands: &[Command]) -> Result<Project
                 | Command::RemovePart(_)
                 | Command::SetDeviceParts { .. }
                 | Command::ReplaceDevice { .. }
+                | Command::PutRequirement(_)
+                | Command::RemoveRequirement(_)
+                | Command::LinkRequirement { .. }
+                | Command::ReserveRequirementIo { .. }
         );
         if matches!(step, Command::SetSafetyRelated { related: false, .. }) {
             return Err("unmarking a device is a person's act".into());
@@ -326,6 +337,11 @@ pub fn weakened(before: &Project, after: &Project) -> Option<String> {
         .collect();
     if !sections.is_empty() {
         return Some(format!("section {} would no longer be safety-related", sections.join(", ")));
+    }
+    let safety = after.safety_requirements();
+    let before_safety = before.safety_requirements();
+    if let Some(id) = before_safety.difference(&safety).next() {
+        return Some(format!("equipment requirement {} would no longer be a safety input", id.0));
     }
     None
 }
@@ -380,6 +396,9 @@ pub struct Impact {
     /// missed because the device records are the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub products: Vec<Item>,
+    /// Requirement records added, changed or removed, and requirement links that changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<Item>,
     /// What the change does to product selections that only a person may settle (M9, F03,
     /// [`Project::product_consequences`]): it makes the change a replacement, outside any
     /// automation scope, previewed in the app.
@@ -406,7 +425,7 @@ impl Impact {
         !self.relabelled.is_empty()
     }
     pub fn summary(&self) -> String {
-        format!(
+        let mut summary = format!(
             "{} devices, {} terminals, {} wires changed; {} relabelled; pages {}; checks {}→{} errors, {}→{} warnings; safety: {} direct, {} indirect",
             self.devices.len(),
             self.terminals.len(),
@@ -419,7 +438,11 @@ impl Impact {
             self.checks.warnings_after,
             self.safety_direct.len(),
             self.safety_indirect.len()
-        )
+        );
+        if !self.requirements.is_empty() {
+            summary.push_str(&format!(", {} equipment requirement changes", self.requirements.len()));
+        }
+        summary
     }
 }
 
@@ -518,6 +541,72 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             changed_devices
                 .extend(p.devices.values().filter(|d| d.parts.iter().any(|r| r.product == id)).map(|d| d.id));
         }
+    }
+    let requirement_ids: BTreeSet<_> =
+        before.requirements.items.keys().chain(after.requirements.items.keys()).copied().collect();
+    let mut changed_requirements = BTreeSet::new();
+    for id in requirement_ids {
+        let (a, b) = (before.requirements.items.get(&id), after.requirements.items.get(&id));
+        if a == b {
+            continue;
+        }
+        changed_requirements.insert(id);
+        i.requirements.push(Item {
+            id: id.0.to_string(),
+            change: match (a, b) {
+                (None, _) => "added",
+                (_, None) => "removed",
+                _ => "changed",
+            }
+            .into(),
+            before: a.map(|r| requirement_summary(before, r)).unwrap_or_default(),
+            after: b.map(|r| requirement_summary(after, r)).unwrap_or_default(),
+        });
+    }
+    let linked_devices: BTreeSet<_> =
+        before.requirements.device_links.keys().chain(after.requirements.device_links.keys()).copied().collect();
+    for device in linked_devices {
+        let (a, b) = (before.requirements.device_links.get(&device), after.requirements.device_links.get(&device));
+        if a != b {
+            changed_devices.insert(device);
+            i.requirements.push(Item {
+                id: device.0.to_string(),
+                change: format!(
+                    "device link: {}",
+                    after.device(device).map_or_else(|_| before.device_label(device), |_| after.device_label(device),)
+                ),
+                before: a.map(|id| id.0.to_string()).unwrap_or_default(),
+                after: b.map(|id| id.0.to_string()).unwrap_or_default(),
+            });
+        }
+    }
+    for device in before
+        .requirements
+        .plc_reservations
+        .keys()
+        .chain(after.requirements.plc_reservations.keys())
+        .copied()
+        .collect::<BTreeSet<_>>()
+    {
+        let (a, b) =
+            (before.requirements.plc_reservations.get(&device), after.requirements.plc_reservations.get(&device));
+        if a != b {
+            let label = |slots: Option<&ecad_model::requirements::PlcReservations>| {
+                slots
+                    .map(|slots| format!("{} DI, {} DO", slots.digital_inputs, slots.digital_outputs))
+                    .unwrap_or_default()
+            };
+            changed_devices.insert(device);
+            i.requirements.push(Item {
+                id: device.0.to_string(),
+                change: format!("PLC reservations for {}", after.device_label(device)),
+                before: label(a),
+                after: label(b),
+            });
+        }
+    }
+    for p in [before, after] {
+        requirement_impact(p, &changed_requirements, &mut changed_devices, &mut i);
     }
     let number = |p: &Project, w: ecad_model::ConnectionId| -> Option<String> {
         p.connections.get(&w).map(|c| c.wire_number.clone().unwrap_or_default())
@@ -674,6 +763,20 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     cancelled()?;
     let (safe_before, safe_after) = (before.safety_devices(), after.safety_devices());
     let marked: BTreeSet<ecad_model::DeviceId> = safe_before.union(&safe_after).copied().collect();
+    // The equipment dependency graph is independent of drawn electrical connectivity.
+    // A changed device linked to an upstream safety input needs the same separate review,
+    // including when the edit itself adds or removes that link.
+    let dependency_devices: BTreeSet<_> = [before, after]
+        .into_iter()
+        .flat_map(|p| {
+            let safety = p.safety_requirements();
+            p.requirements
+                .device_links
+                .iter()
+                .filter(move |(_, requirement)| safety.contains(requirement))
+                .map(|(device, _)| *device)
+        })
+        .collect();
     // Devices sharing a net with a safety-related device's terminal, before or after.
     let mut reached: BTreeSet<ecad_model::DeviceId> = BTreeSet::new();
     let mut safety_wires = BTreeSet::new();
@@ -686,7 +789,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         };
         for net in p.netlist().nets {
             let on: BTreeSet<_> = net.endpoints.iter().filter_map(device_of).collect();
-            if on.iter().any(|d| marked.contains(d)) {
+            if on.iter().any(|d| marked.contains(d) || dependency_devices.contains(d)) {
                 safety_wires.extend(net.wires.iter().copied());
                 safety_endpoints.extend(net.endpoints.iter().copied());
                 safety_nets[index].insert((net.endpoints.clone(), net.names.clone(), net.wires.clone()));
@@ -727,8 +830,13 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     for d in &changed_devices {
         if marked.contains(d) {
             i.safety_direct.push(label(d));
-        } else if reached.contains(d) {
-            i.safety_indirect.push(format!("{} (shares a potential with a safety-related device)", label(d)));
+        } else {
+            if reached.contains(d) {
+                i.safety_indirect.push(format!("{} (shares a potential with a safety-related device)", label(d)));
+            }
+            if dependency_devices.contains(d) {
+                i.safety_indirect.push(format!("{} (linked to a safety requirement input)", label(d)));
+            }
         }
     }
     if safe_before != safe_after {
@@ -787,6 +895,88 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     i.digest = format!("sha256:{}", state::sha256(&serde_json::to_vec(&i).unwrap_or_default()));
     progress.step(4, 4, "done");
     Ok(i)
+}
+
+fn requirement_summary(project: &Project, requirement: &ecad_model::requirements::Requirement) -> String {
+    let values = requirement
+        .parameters
+        .iter()
+        .map(|(key, parameter)| {
+            let value = match (&parameter.value, &parameter.derived_from) {
+                (Some(value), _) => serde_json::to_string(value).unwrap_or_default(),
+                (_, Some(input)) => format!("{}.{}", input.requirement.0, input.parameter),
+                _ => "unresolved".into(),
+            };
+            let verification = parameter
+                .verification
+                .as_ref()
+                .map(|record| format!(" (checked by {} on {})", record.by, record.on))
+                .unwrap_or_default();
+            format!("{key} = {value}{verification}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} {:?} ×{} {} {} [{}]",
+        requirement.description,
+        requirement.kind,
+        requirement.quantity,
+        project.section_designation(requirement.section),
+        requirement.location.map(|id| project.location_designation(id)).unwrap_or_default(),
+        values,
+    )
+}
+
+fn requirement_impact(
+    project: &Project,
+    changed: &BTreeSet<ecad_model::requirements::RequirementId>,
+    changed_devices: &mut BTreeSet<ecad_model::DeviceId>,
+    impact: &mut Impact,
+) {
+    if changed.is_empty() {
+        return;
+    }
+    use ecad_model::requirements::RequirementId;
+    let mut dependents: BTreeMap<RequirementId, BTreeSet<RequirementId>> = BTreeMap::new();
+    for requirement in project.requirements.items.values() {
+        for input in requirement.parameters.values().filter_map(|p| p.derived_from.as_ref()) {
+            dependents.entry(input.requirement).or_default().insert(requirement.id);
+        }
+    }
+    let mut affected = changed.clone();
+    let mut pending: Vec<_> = changed.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        for &dependent in dependents.get(&id).into_iter().flatten() {
+            if affected.insert(dependent) {
+                pending.push(dependent);
+            }
+        }
+    }
+    for (device, requirement) in &project.requirements.device_links {
+        if affected.contains(requirement) {
+            changed_devices.insert(*device);
+        }
+    }
+    let safety = project.safety_requirements();
+    for id in affected {
+        if let Some(requirement) = project.requirements.items.get(&id)
+            && safety.contains(&id)
+        {
+            let label = format!("equipment requirement {} ({})", id.0, requirement.description);
+            let direct = requirement.kind == ecad_model::requirements::RequirementKind::SafetyEquipment
+                || project.section_safety_related(requirement.section)
+                || project
+                    .requirements
+                    .device_links
+                    .iter()
+                    .any(|(device, linked)| *linked == id && project.is_safety_related(*device));
+            if changed.contains(&id) && direct {
+                impact.safety_direct.push(label);
+            } else {
+                impact.safety_indirect.push(format!("{label} (safety requirement dependency affected)"));
+            }
+        }
+    }
 }
 
 /// Sections and locations that differ, and devices whose printed designation changes.

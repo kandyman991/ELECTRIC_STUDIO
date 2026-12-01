@@ -68,6 +68,7 @@ Queries:
 |---|---|
 | `project_overview` | Name, pages, counts, errors and warnings |
 | `list_devices` | Every device with description, products and drawings; optionally one page |
+| `list_requirements` | Draft equipment requirements with typed parameters and linked device IDs, optionally filtered by section. Pass the returned `next` UUID as `after` to read another page |
 | `device_details` | One device's drawings, properties, and each point's wire |
 | `list_wires` | The wire list, optionally for one device |
 | `run_checks` | Errors and warnings with their locations |
@@ -79,7 +80,7 @@ Queries:
 | `list_products`, `product_details` | The project's products: kind, complete or placeholder, pinned library revision, every field with provenance and verification (M9) |
 | `unresolved_selections` | Devices to be selected, unreconciled terminals, missing objects, unverified data: what blocks release (M9) |
 | `library_search`, `library_product` | The project's own components libraries, in order of preference; never a folder the client names (M9) |
-| `preview_refresh`, `preview_replacement` | A three-way library-to-project refresh; a replacement's terminal mapping, unmatched terminals, compatibility findings and alternatives (M9) |
+| `preview_refresh`, `preview_replacement` | Preview a three-way library refresh or a replacement's terminal mapping, unmatched terminals, product and equipment requirement findings, and alternatives |
 | `lifecycle_status` | Baselines, modification packages, the open package, the latest as-built, releases awaiting installation, whether changes need a package (S1) |
 | `baseline_details` | One baseline: provenance, files, objects, issued documents, installed-from release and deviations, integrity (S1) |
 | `change_report` | A baseline against the working project or another baseline: equipment added, removed, replaced and modified; reconciliation; connectivity; drawings; reports; physical work; safety; pending installation; documents to reissue (S1) |
@@ -102,6 +103,10 @@ takes an optional `title` and `rationale`. The operations are:
 - `place_symbol`, `connect`, `add_wire`, `delete_wire`, `delete_device`, `edit_device`,
   `set_plc_channel` and `add_page`;
 - `reserve`, `unreserve`, `retire` and `reclaim`;
+- equipment requirements (M11): `put_requirement`, `remove_requirement`,
+  `link_requirement` and `reserve_requirement_io`. Equipment selection uses
+  `replace_product` with the requirement's compatibility rules. A person verifies
+  requirement inputs in the desktop app.
 - `mark_safety_related`. An assistant can mark a device safety-related, but only a person can
   unmark one;
 - products and libraries (M9): `take_product`, `refresh_product`, `create_product`,
