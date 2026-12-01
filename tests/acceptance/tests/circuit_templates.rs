@@ -190,7 +190,8 @@ fn safety_template_uses_mcp_proposal_and_explicit_desktop_confirmation() {
 
 #[test]
 fn library_revisions_and_saved_snapshots_are_independent() {
-    let t = standard::get("iec.lamp", 1).unwrap();
+    let mut t = standard::get("iec.lamp", 1).unwrap();
+    t.name = "example.lamp".into();
     let dir = tempfile::tempdir().unwrap();
     let library = dir.path().join("library");
     let file = ecad_project::circuit_library::publish(&library, &t).unwrap();
@@ -211,7 +212,7 @@ fn library_revisions_and_saved_snapshots_are_independent() {
     let message = ecad_model::templates::instantiate(&project, conflicting, DeviceId::from_u128(204).0, config)
         .unwrap_err()
         .to_string();
-    assert!(message.contains("conflicting definitions for iec.lamp@1"), "{message}");
+    assert!(message.contains("conflicting definitions for example.lamp@1"), "{message}");
     std::fs::remove_file(file).unwrap();
     let root = dir.path().join("project");
     ecad_project::save(&project, &root).unwrap();

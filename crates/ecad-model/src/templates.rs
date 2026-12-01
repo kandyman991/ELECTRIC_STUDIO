@@ -318,6 +318,7 @@ impl Instance {
             return Err(invalid("template instance is missing effective parameters"));
         }
         self.template.check_bindings(&values, &self.configuration)?;
+        self.template.check_expansions(&values)?;
         Ok(())
     }
 }
@@ -342,19 +343,23 @@ fn enabled(option: &Option<String>, values: &Map<Value>) -> bool {
 }
 
 fn substitute(text: &str, values: &Map<Value>) -> Result<String> {
+    fn append(result: &mut String, text: &str) -> Result<()> {
+        if text.len() > 4096 - result.len() {
+            return Err(invalid("expanded template text exceeds 4096 bytes"));
+        }
+        result.push_str(text);
+        Ok(())
+    }
     let mut result = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once("${") {
         let (name, remainder) = after.split_once('}').ok_or_else(|| invalid("unclosed template substitution"))?;
         let value = values.get(name).ok_or_else(|| invalid(format!("unknown template parameter {name}")))?;
-        result.push_str(before);
-        result.push_str(&value.text());
+        append(&mut result, before)?;
+        append(&mut result, &value.text())?;
         rest = remainder;
     }
-    result.push_str(rest);
-    if result.len() > 4096 {
-        return Err(invalid("expanded template text exceeds 4096 bytes"));
-    }
+    append(&mut result, rest)?;
     Ok(result)
 }
 
@@ -394,6 +399,17 @@ impl Template {
     pub fn validate(&self) -> Result<()> {
         if !revision_name(&self.name) || self.revision == 0 || self.title.trim().is_empty() {
             return Err(invalid("template requires a namespaced name, positive revision and title"));
+        }
+        if self.name.starts_with("iec.") {
+            let bytes = standard::definition(&self.name, self.revision)
+                .ok_or_else(|| invalid("the iec namespace is reserved for built-in template revisions"))?;
+            let canonical: Template = serde_json::from_str(bytes).map_err(|error| invalid(error.to_string()))?;
+            if self.digest()? != canonical.digest()? {
+                return Err(invalid(format!(
+                    "conflicting definitions for {}@{} (built-in revision)",
+                    self.name, self.revision
+                )));
+            }
         }
         let keys = self
             .parameters
@@ -522,6 +538,10 @@ impl Template {
             if symbol.connection_points.len() > 256 || symbol.graphics.len() > 4096 {
                 return Err(invalid("template symbol exceeds size limits"));
             }
+            let mut names = BTreeSet::new();
+            if symbol.connection_points.iter().any(|point| point.name.trim().is_empty() || !names.insert(&point.name)) {
+                return Err(invalid("template symbol has empty or duplicate connection-point names"));
+            }
         }
         for drawing in self.drawings.values() {
             let symbol = self
@@ -544,14 +564,52 @@ impl Template {
             if drawing.points.is_empty() {
                 return Err(invalid("a template symbol requires connection point mappings"));
             }
+            let node_kind = crate::connectivity::node_kind(symbol);
+            let mut local_nodes = BTreeSet::new();
+            let mut local_devices = BTreeSet::new();
+            let mut local_terminals = BTreeSet::new();
             for end in drawing.points.values() {
                 check_end(end, &drawing.option)?;
+                match end {
+                    End::Terminal { device, terminal } if node_kind.is_none() => {
+                        local_devices.insert(device);
+                        if !local_terminals.insert((device, terminal)) {
+                            return Err(invalid("drawing maps multiple points to one terminal"));
+                        }
+                    }
+                    End::Node { key } if node_kind == Some(self.nodes[key].kind) => {
+                        local_nodes.insert(key);
+                    }
+                    End::Port { key }
+                        if match self.ports[key].kind {
+                            PortKind::Either => true,
+                            PortKind::Terminal => node_kind.is_none(),
+                            PortKind::Node => node_kind.is_some(),
+                        } => {}
+                    _ => return Err(invalid("drawing endpoint is incompatible with its symbol role")),
+                }
+            }
+            if local_devices.len() > 1 || local_nodes.len() > 1 {
+                return Err(invalid("drawing must show exactly one device or node"));
             }
         }
         if self.routes.keys().any(|name| !self.wires.contains_key(name)) {
             return Err(invalid("template route does not name a wire"));
         }
         crate::finite::check(self).map_err(|e| invalid(format!("invalid template geometry or quantity at {}", e.0)))
+    }
+
+    fn check_expansions(&self, values: &Map<Value>) -> Result<()> {
+        for device in self.devices.values().filter(|d| enabled(&d.option, values)) {
+            substitute(&device.description, values)?;
+        }
+        for node in self.nodes.values().filter(|n| enabled(&n.option, values)) {
+            let name = substitute(&node.name, values)?;
+            if node.kind != NodeKind::Junction && name.trim().is_empty() {
+                return Err(invalid("a potential or interruption requires a name"));
+            }
+        }
+        Ok(())
     }
 
     fn check_bindings(&self, values: &Map<Value>, configuration: &Configuration) -> Result<()> {
@@ -594,6 +652,7 @@ pub fn instantiate(
     template.validate()?;
     configuration.parameters = template.values(&configuration.parameters)?;
     template.check_bindings(&configuration.parameters, &configuration)?;
+    template.check_expansions(&configuration.parameters)?;
     if configuration.section.is_some_and(|id| !project.structure.sections.contains_key(&id))
         || configuration.location.is_some_and(|id| !project.structure.locations.contains_key(&id))
     {
@@ -789,6 +848,70 @@ pub fn instantiate(
             apply(&mut scratch, &mut commands, Command::AddWire(wire))?;
         }
     }
+    // Resolve external ports before admitting drawing contracts. M13 must be able to
+    // represent these bindings with the canonical single-owner Function model.
+    let mut junctions = BTreeSet::new();
+    for drawing in instance.template.drawings.values().filter(|d| enabled(&d.option, values)) {
+        let symbol = &instance.template.symbols[&drawing.symbol.0];
+        let resolved = drawing
+            .points
+            .iter()
+            .map(|(point, end)| Ok((point.clone(), endpoint(end)?)))
+            .collect::<Result<Map<Endpoint>>>()?;
+        if let Some(kind) = crate::connectivity::node_kind(symbol) {
+            let mut nodes = BTreeSet::new();
+            for end in resolved.values() {
+                match end {
+                    Endpoint::Node(id) if scratch.nodes.get(id).is_some_and(|node| node.kind == kind) => {
+                        nodes.insert(*id);
+                    }
+                    _ => return Err(invalid("drawing endpoint is incompatible with its node symbol")),
+                }
+            }
+            if nodes.len() != 1 {
+                return Err(invalid("drawing must show exactly one node"));
+            }
+            if kind == NodeKind::Junction && nodes.iter().any(|id| !junctions.insert(*id)) {
+                return Err(invalid("junction cannot be drawn twice"));
+            }
+        } else {
+            let mut terminals = BTreeMap::new();
+            let mut ids = BTreeSet::new();
+            let mut devices = BTreeSet::new();
+            let mut channels = Vec::new();
+            for (point, end) in resolved {
+                let Endpoint::Terminal(id) = end else {
+                    return Err(invalid("device drawing requires terminal bindings"));
+                };
+                let terminal = scratch.terminals.get(&id).ok_or_else(|| invalid("drawing terminal does not exist"))?;
+                if !ids.insert(id) {
+                    return Err(invalid("drawing maps multiple points to one terminal"));
+                }
+                devices.insert(terminal.device);
+                if let Some(channel) = &terminal.channel {
+                    channels.push(channel.kind);
+                }
+                terminals.insert(point, id);
+            }
+            if devices.len() != 1 {
+                return Err(invalid("drawing must show exactly one device"));
+            }
+            match symbol.role {
+                crate::symbol::Role::PlcChannel { kind } if channels.as_slice() == [kind] => (),
+                crate::symbol::Role::PlcChannel { .. } => {
+                    return Err(invalid("drawing has an incompatible PLC channel"));
+                }
+                _ if !channels.is_empty() => return Err(invalid("PLC channel requires a PLC channel symbol")),
+                _ => (),
+            }
+            if crate::connectivity::symbol_bridges(symbol, &terminals)
+                .iter()
+                .any(|bridge| !scratch.bridges.contains(bridge))
+            {
+                return Err(invalid("drawing depicts a bridge absent from the model"));
+            }
+        }
+    }
     if commands.is_empty() {
         return Err(invalid("all template blocks are disabled"));
     }
@@ -908,8 +1031,98 @@ mod tests {
     }
 
     #[test]
+    fn builtin_identity_cannot_be_shadowed_in_a_fresh_project() {
+        let mut template = standard::get("iec.safety_relay", 1).unwrap();
+        let (project, config) = destination(&template);
+        template.devices.get_mut("relay").unwrap().safety_related = false;
+        assert!(template.validate().unwrap_err().to_string().contains("built-in revision"));
+        assert!(instantiate(&project, template.clone(), Uuid::new_v4(), config).is_err());
+        template.revision = 2;
+        assert!(template.validate().unwrap_err().to_string().contains("reserved"));
+        template.name = "custom.safety_relay".into();
+        assert!(template.validate().is_ok());
+    }
+
+    #[test]
+    fn duplicate_symbol_point_names_are_refused() {
+        let mut template = standard::get("iec.lamp", 1).unwrap();
+        template.name = "test.lamp".into();
+        let symbol = template.symbols.values_mut().next().unwrap();
+        symbol.connection_points.push(symbol.connection_points[0].clone());
+        assert!(template.validate().unwrap_err().to_string().contains("duplicate connection-point"));
+    }
+
+    #[test]
+    fn drawing_cannot_mix_device_owners_or_resolved_port_types() {
+        let mut template = standard::get("iec.lamp", 1).unwrap();
+        template.name = "test.lamp".into();
+        let other = template.devices["lamp"].clone();
+        template.devices.insert("other".into(), other);
+        let drawing = template.drawings.values_mut().next().unwrap();
+        let point = drawing.points.values_mut().next().unwrap();
+        let End::Terminal { device, .. } = point else { panic!("expected terminal") };
+        *device = "other".into();
+        assert!(template.validate().unwrap_err().to_string().contains("one device"));
+        let point = template.drawings.values_mut().next().unwrap().points.values_mut().next().unwrap();
+        *point = End::Port { key: "M".into() };
+        let (project, config) = destination(&template);
+        assert!(template.validate().is_ok());
+        assert!(
+            instantiate(&project, template, Uuid::new_v4(), config)
+                .unwrap_err()
+                .to_string()
+                .contains("terminal bindings")
+        );
+    }
+
+    #[test]
+    fn drawing_cannot_invent_bridges_or_misrepresent_plc_channels() {
+        let mut lamp = standard::get("iec.lamp", 1).unwrap();
+        lamp.name = "test.lamp".into();
+        let symbol = lamp.symbols.values_mut().next().unwrap();
+        symbol.bridges = vec![symbol.connection_points.iter().map(|point| point.name.clone()).collect()];
+        let (project, config) = destination(&lamp);
+        assert!(instantiate(&project, lamp, Uuid::new_v4(), config).unwrap_err().to_string().contains("bridge absent"));
+
+        let mut plc = standard::get("iec.plc_di", 1).unwrap();
+        plc.name = "test.plc".into();
+        plc.devices.get_mut("plc").unwrap().terminals.get_mut("t0").unwrap().channel.as_mut().unwrap().kind =
+            crate::symbol::IoKind::DigitalOut;
+        let (project, config) = destination(&plc);
+        assert!(
+            instantiate(&project, plc, Uuid::new_v4(), config)
+                .unwrap_err()
+                .to_string()
+                .contains("incompatible PLC channel")
+        );
+    }
+
+    #[test]
+    fn pinned_effective_parameters_must_expand_to_valid_text() {
+        let mut template = standard::get("iec.lamp", 1).unwrap();
+        template.name = "test.lamp".into();
+        template
+            .parameters
+            .insert("text".into(), Parameter { default: Value::Text { value: "x".into() }, choices: Vec::new() });
+        template.devices.get_mut("lamp").unwrap().description = "${text}${text}".into();
+        let (project, config) = destination(&template);
+        let (_, mut instance) = instantiate(&project, template, Uuid::new_v4(), config).unwrap();
+        instance.configuration.parameters.insert("text".into(), Value::Text { value: "x".repeat(4096) });
+        assert!(instance.validate().unwrap_err().to_string().contains("4096 bytes"));
+    }
+
+    #[test]
+    fn substitution_checks_effective_output_size() {
+        let values = Map::from([("text".into(), Value::Text { value: "x".repeat(4096) })]);
+        assert_eq!(substitute("${text}", &values).unwrap().len(), 4096);
+        assert!(substitute("${text}x", &values).is_err());
+        assert!(substitute(&"${text}".repeat(8192), &values).is_err());
+    }
+
+    #[test]
     fn typed_substitution_uses_m11_requirements_without_verifying_values() {
         let mut template = standard::get("iec.dol", 1).unwrap();
+        template.name = "test.dol".into();
         template.devices.get_mut("motor").unwrap().requirement = Some(RequirementDraft {
             kind: RequirementKind::Motor,
             parameters: Map::from([("power".into(), "power".into())]),

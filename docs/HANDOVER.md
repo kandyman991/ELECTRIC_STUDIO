@@ -12,7 +12,7 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Latest accepted milestone:** M11 equipment requirements, merged as `e356802`. M12 circuit templates is authorized. [Owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
+- **Latest accepted milestone:** M11 equipment requirements, merged as `e356802`. M12 circuit templates is implemented and independently reviewed. Acceptance requires verified merge of PR #57; see [M12 review](M12_REVIEW.md) and the PR conversation. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six

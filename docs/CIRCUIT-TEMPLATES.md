@@ -60,7 +60,10 @@ product selections block release.
 ## Share a new revision
 
 Start with the JSON from `ecad template show`, give a new definition a namespaced name and a
-positive revision, and publish it to a library folder.
+positive revision, and publish it to a library folder. The `iec.` template namespace is reserved
+for the standard library, including future revisions. Fork a built-in into your own namespace
+before editing it; subsequent revisions of that custom template retain the custom name. This
+prevents a future built-in revision from colliding with an already pinned project definition.
 
 ```bash
 ecad template publish <library-dir> custom-template.json
