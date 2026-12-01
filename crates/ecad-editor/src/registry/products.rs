@@ -896,12 +896,9 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
             );
             // M15E: the device keeps its layout position; what no longer fits there is listed.
             let mut result = result;
-            let mut after = p.clone();
-            if after.apply(Command::Batch(cmds.clone())).is_ok() {
-                let notes = p.replacement_layout_notes(plan.device, &after);
-                if !notes.is_empty() {
-                    result["layout"] = serde_json::json!(notes);
-                }
+            let notes = layout_notes(p, plan.device, &cmds);
+            if !notes.is_empty() {
+                result["layout"] = serde_json::json!(notes);
             }
             Ok((cmds, result))
         }
@@ -1116,4 +1113,15 @@ fn parse_specs(text: &str) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(out)
+}
+
+/// What a replacement no longer fits on the device's layout (M15E), out of line so the project
+/// copy stays off the operation's frame.
+#[inline(never)]
+fn layout_notes(p: &Project, device: ecad_model::DeviceId, cmds: &[Command]) -> Vec<String> {
+    let mut after = Box::new(p.clone());
+    if after.apply(Command::Batch(cmds.to_vec())).is_err() {
+        return Vec::new();
+    }
+    p.replacement_layout_notes(device, &after)
 }

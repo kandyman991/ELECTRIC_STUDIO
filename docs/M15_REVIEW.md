@@ -62,6 +62,13 @@ On the final tree before the push: `cargo fmt --all --check` clean; `cargo clipp
 failed, 3 ignored** (M14 acceptance: 539); `git diff --check` clean. Hosted CI on the exact head
 is reported in the PR.
 
+The first exact-head run (`f3f0436`) failed `test (windows-latest)`: two CLI tests overflowed
+the 1 MB Windows main-thread stack in an unoptimised build. Measured on Linux with a limited
+stack, the base already needed ~784 KB for a TIA import dry run (the model's command
+dispatch frame is ~200 KB in debug and nests); M15 added ~30 KB. Fixed by running `ecad` and
+`ecad-mcp` on a 32 MB command thread (the CLI then works with a 256 KB main stack), splitting
+batch application out of the large dispatch frame and moving the new arms out of line.
+
 ## Decisions for the owner
 
 1. **C1/C2 not built.** The roadmap lists C1 (CAD tools) and C2 (geometry editors, DXF/SVG
@@ -101,4 +108,6 @@ is reported in the PR.
 - Desktop: placement by clicking, the side panel and cross-probing work through the session;
   door and machine items have no dedicated drawing tools beyond the registry operations, and
   manual desktop acceptance on Windows is unverified, as for earlier milestones.
+- The desktop app still runs edits on its main thread; an unoptimised Windows build of the app
+  shares the stack headroom risk the CLI had (release builds are far below it).
 - #39 and #51 remain open. M16 not started. No installers.

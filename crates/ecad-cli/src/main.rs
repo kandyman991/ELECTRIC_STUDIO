@@ -883,7 +883,14 @@ fn main() -> ExitCode {
     ecad_view::worker::use_own_worker();
     ecad_exchange::worker::use_own_worker();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // The work runs on a thread with a stack of its own: an unoptimised build's deepest
+    // model operations need more than Windows' 1 MB main-thread stack.
+    let worker = std::thread::Builder::new().name("ecad".into()).stack_size(STACK).spawn(move || run(&args));
+    let result = match worker {
+        Ok(handle) => handle.join().unwrap_or_else(|_| Err("internal error: the command panicked".into())),
+        Err(e) => Err(format!("can't start: {e}")),
+    };
+    match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("ecad: {e}");
@@ -891,6 +898,9 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// The command thread's stack, bytes.
+const STACK: usize = 32 * 1024 * 1024;
 
 /// `ecad layout`: the layouts, the not-placed equipment, the findings and the cable lengths
 /// (kept out of the dispatch so its frame stays small on Windows' 1 MB main stack).

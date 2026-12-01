@@ -485,6 +485,18 @@ pub fn validate(def: &Def, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// An operation's commands, refused when they change nothing. Out of line (and boxed) so the
+/// project copy stays off the lowering function's frame (Windows' 1 MB main stack, debug).
+#[inline(never)]
+fn changed(p: &Project, def: &Def, (commands, result): (Vec<Command>, Value)) -> Result<Lowered, String> {
+    let mut scratch = Box::new(p.clone());
+    scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
+    if *scratch == *p {
+        return Err(format!("{}: nothing to change", def.title));
+    }
+    Ok(Lowered { label: def.title.to_owned(), commands, result })
+}
+
 fn s<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
@@ -611,22 +623,10 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         return templates::lower(p, name, args);
     }
     if layouts::contains(name) {
-        let (commands, result) = layouts::lower(p, name, args)?;
-        let mut scratch = p.clone();
-        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
-        if scratch == *p {
-            return Err(format!("{}: nothing to change", def.title));
-        }
-        return Ok(Lowered { label: def.title.to_owned(), commands, result });
+        return changed(p, def, layouts::lower(p, name, args)?);
     }
     if documentation::contains(name) {
-        let (commands, result) = documentation::lower(ctx.dir.as_deref(), p, name, args)?;
-        let mut scratch = p.clone();
-        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
-        if scratch == *p {
-            return Err(format!("{}: nothing to change", def.title));
-        }
-        return Ok(Lowered { label: def.title.to_owned(), commands, result });
+        return changed(p, def, documentation::lower(ctx.dir.as_deref(), p, name, args)?);
     }
     if products::is_product(name) {
         let (commands, result) = products::command(ctx, p, name, args)?;

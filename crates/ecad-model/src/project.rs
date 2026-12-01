@@ -2022,7 +2022,36 @@ impl Project {
         Ok(inverse)
     }
 
+    /// One step: a batch in a small frame of its own, every other command in
+    /// [`Project::apply_command`]. A batch nested in a batch then costs this frame, not the large
+    /// one (debug builds keep every arm's locals in one frame; Windows' main stack is 1 MB).
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
+        match cmd {
+            Command::Batch(cmds) => self.apply_batch(cmds),
+            cmd => self.apply_command(cmd),
+        }
+    }
+
+    fn apply_batch(&mut self, cmds: Vec<Command>) -> Result<Command> {
+        let mut undo = Vec::with_capacity(cmds.len());
+        for cmd in cmds {
+            match self.apply(cmd) {
+                Ok(inv) => undo.push(inv),
+                Err(e) => {
+                    // Roll back what this batch already did.
+                    for inv in undo.into_iter().rev() {
+                        let _ = self.apply(inv);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        undo.reverse();
+        Ok(Command::Batch(undo))
+    }
+
+    #[inline(never)]
+    fn apply_command(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
             cmd @ (Command::PutDocumentPage { .. }
             | Command::SetDocumentationSettings(_)
@@ -2676,19 +2705,7 @@ impl Project {
                 let item = self.panel_items.remove(&id).ok_or(ModelError::NoPanelItem(id))?;
                 Ok(Command::AddPanelItem(item))
             }
-            Command::SetCableRoute { cable, route } => {
-                if !self.cables.contains_key(&cable) {
-                    return Err(ModelError::NoCable(cable));
-                }
-                if let Some(r) = &route {
-                    self.check_cable_route(cable, r)?;
-                }
-                let old = match route {
-                    Some(r) => self.cable_routes.insert(cable, *r),
-                    None => self.cable_routes.remove(&cable),
-                };
-                Ok(Command::SetCableRoute { cable, route: old.map(Box::new) })
-            }
+            Command::SetCableRoute { cable, route } => self.set_cable_route(cable, route),
             Command::AddBox(b) => {
                 finite(&b)?;
                 let b = self.checked_box(b)?;
@@ -3026,23 +3043,7 @@ impl Project {
             | Command::SetRetiredStructure(_)
             | Command::AssignDevice { .. }
             | Command::SetConvention(_)) => self.apply_structure(cmd),
-            Command::Batch(cmds) => {
-                let mut undo = Vec::with_capacity(cmds.len());
-                for cmd in cmds {
-                    match self.apply(cmd) {
-                        Ok(inv) => undo.push(inv),
-                        Err(e) => {
-                            // Roll back what this batch already did.
-                            for inv in undo.into_iter().rev() {
-                                let _ = self.apply(inv);
-                            }
-                            return Err(e);
-                        }
-                    }
-                }
-                undo.reverse();
-                Ok(Command::Batch(undo))
-            }
+            Command::Batch(cmds) => self.apply_batch(cmds),
         }
     }
 
@@ -3260,6 +3261,21 @@ impl Project {
             }
             _ => Ok(()),
         }
+    }
+
+    #[inline(never)]
+    fn set_cable_route(&mut self, cable: CableId, route: Option<Box<crate::panel::CableRoute>>) -> Result<Command> {
+        if !self.cables.contains_key(&cable) {
+            return Err(ModelError::NoCable(cable));
+        }
+        if let Some(r) = &route {
+            self.check_cable_route(cable, r)?;
+        }
+        let old = match route {
+            Some(r) => self.cable_routes.insert(cable, *r),
+            None => self.cable_routes.remove(&cable),
+        };
+        Ok(Command::SetCableRoute { cable, route: old.map(Box::new) })
     }
 
     /// A layout's outline, margin and location (M15); its items must suit its kind.

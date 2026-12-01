@@ -1346,29 +1346,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
                 .map_err(model(&path))?;
         }
     }
-    let name = "cable-routes.json";
-    let path = dir.join(name);
-    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
-    if head.format >= FORMAT_LAYOUTS {
-        let routes: Vec<ecad_model::CableRoute> = read_json(&path)?;
-        let mut seen = std::collections::BTreeSet::new();
-        for route in routes {
-            if !seen.insert(route.cable) {
-                return Err(ProjectError::Canonical { path, reason: "a cable has two routes".into() });
-            }
-            // Replayed through the command: a route on a missing page or cable is refused.
-            project
-                .apply(Command::SetCableRoute { cable: route.cable, route: Some(Box::new(route)) })
-                .map_err(model(&path))?;
-        }
-    } else if path.try_exists().map_err(io(&path))? {
-        return Err(ProjectError::Canonical { path, reason: "cable routes need format 8".into() });
-    } else if uses_m15(&project) {
-        return Err(ProjectError::Canonical {
-            path: dir.join("project.json"),
-            reason: "M15 layouts need format 8".into(),
-        });
-    }
+    load_cable_routes(dir, head.format, &mut project)?;
     let name = "documentation.json";
     let path = dir.join(name);
     state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
@@ -1554,6 +1532,36 @@ pub(crate) fn load_closure(dir: &Path, project: &mut Project) -> Result<()> {
             .apply(Command::AddObjects(loaded))
             .map_err(|source| ProjectError::Model { path: dir.join(objects::DIR), source })?;
     }
+}
+
+/// `cable-routes.json` (format 8, M15), replayed through the commands; out of line to keep
+/// the loader's frame small.
+#[inline(never)]
+fn load_cable_routes(dir: &Path, format: u32, project: &mut Project) -> Result<()> {
+    let name = "cable-routes.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if format >= FORMAT_LAYOUTS {
+        let routes: Vec<ecad_model::CableRoute> = read_json(&path)?;
+        let mut seen = std::collections::BTreeSet::new();
+        for route in routes {
+            if !seen.insert(route.cable) {
+                return Err(ProjectError::Canonical { path, reason: "a cable has two routes".into() });
+            }
+            // Replayed through the command: a route on a missing page or cable is refused.
+            project
+                .apply(Command::SetCableRoute { cable: route.cable, route: Some(Box::new(route)) })
+                .map_err(model(&path))?;
+        }
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "cable routes need format 8".into() });
+    } else if uses_m15(project) {
+        return Err(ProjectError::Canonical {
+            path: dir.join("project.json"),
+            reason: "M15 layouts need format 8".into(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
