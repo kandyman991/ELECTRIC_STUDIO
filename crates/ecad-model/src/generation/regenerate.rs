@@ -34,7 +34,7 @@ pub fn plan_override(
         item,
         detach,
         |generated| Command::SetInstanceGeneration { id: instance, generated: Some(generated) },
-        |scratch| plan_regeneration(scratch, instance),
+        |scratch, target| plan_regeneration_with_restore(scratch, instance, Some(target)),
     )
 }
 
@@ -52,7 +52,7 @@ pub fn plan_device_override(
         item,
         detach,
         |generated| Command::SetDeviceGeneration { id: device, generated: Some(generated) },
-        |scratch| plan_device_regeneration(scratch, device),
+        |scratch, target| plan_device_regeneration_with_restore(scratch, device, Some(target)),
     )
 }
 
@@ -62,7 +62,7 @@ fn edit_override(
     item: OverrideTarget,
     detach: bool,
     store: impl FnOnce(Box<GeneratedPage>) -> Command,
-    regenerate: impl FnOnce(&Project) -> Result<RegenerationPlan, TemplateError>,
+    regenerate: impl FnOnce(&Project, OverrideTarget) -> Result<RegenerationPlan, TemplateError>,
 ) -> Result<RegenerationPlan, TemplateError> {
     let valid = match item {
         OverrideTarget::Drawing(id) => {
@@ -85,13 +85,13 @@ fn edit_override(
     if !valid {
         return Err(invalid("the chosen representation does not have the requested override state"));
     }
-    let update = store(Box::new(record));
     if detach {
-        return Ok(RegenerationPlan { commands: vec![update], notes: Vec::new() });
+        return Ok(RegenerationPlan { commands: vec![store(Box::new(record))], notes: Vec::new() });
     }
+    // Restore in the same merge that owns the complete provenance record. Removing
+    // a wire from that record first can invalidate its surviving continuation.
     let mut scratch = project.clone();
-    scratch.apply(update.clone()).map_err(|error| invalid(error.to_string()))?;
-    let mut regenerated = regenerate(&scratch)?;
+    let regenerated = regenerate(project, item)?;
     scratch.apply(Command::Batch(regenerated.commands.clone())).map_err(|error| invalid(error.to_string()))?;
     let restored = match item {
         OverrideTarget::Drawing(id) => scratch.functions.contains_key(&id),
@@ -103,29 +103,46 @@ fn edit_override(
             regenerated.notes.join("\n")
         )));
     }
-    regenerated.commands.insert(0, update);
     Ok(regenerated)
 }
 
 /// Refresh one instance while retaining hand-edited placement and drawings outside the instance.
 pub fn plan_regeneration(project: &Project, id: Uuid) -> Result<RegenerationPlan, TemplateError> {
+    plan_regeneration_with_restore(project, id, None)
+}
+
+fn plan_regeneration_with_restore(
+    project: &Project,
+    id: Uuid,
+    restore: Option<OverrideTarget>,
+) -> Result<RegenerationPlan, TemplateError> {
     let instance =
         project.template_instances.get(&id).ok_or_else(|| invalid(format!("unknown template instance {id}")))?;
     let base = instance.generation.as_ref().ok_or_else(|| invalid("the circuit instance has no generated page"))?;
     merge_generation(
         project,
         base,
+        restore,
         |basis| build_template_page(basis, instance, None, Some(base)),
         |generated| Command::SetInstanceGeneration { id, generated: Some(generated) },
     )
 }
 
 pub fn plan_device_regeneration(project: &Project, id: DeviceId) -> Result<RegenerationPlan, TemplateError> {
+    plan_device_regeneration_with_restore(project, id, None)
+}
+
+fn plan_device_regeneration_with_restore(
+    project: &Project,
+    id: DeviceId,
+    restore: Option<OverrideTarget>,
+) -> Result<RegenerationPlan, TemplateError> {
     let device = project.device(id).map_err(|error| invalid(error.to_string()))?;
     let base = project.device_schematics.get(&id).ok_or_else(|| invalid("the device has no generated page"))?;
     merge_generation(
         project,
         base,
+        restore,
         |basis| build_device_page(basis, device, None, Some(base)),
         |generated| Command::SetDeviceGeneration { id, generated: Some(generated) },
     )
@@ -134,6 +151,7 @@ pub fn plan_device_regeneration(project: &Project, id: DeviceId) -> Result<Regen
 fn merge_generation(
     project: &Project,
     base: &GeneratedPage,
+    restore: Option<OverrideTarget>,
     build: impl FnOnce(&Project) -> Result<TemplatePagePlan, TemplateError>,
     store: impl FnOnce(Box<GeneratedPage>) -> Command,
 ) -> Result<RegenerationPlan, TemplateError> {
@@ -153,6 +171,14 @@ fn merge_generation(
             basis.apply(Command::UndrawWire(*wire)).map_err(|error| invalid(error.to_string()))?;
         }
     }
+    // Unplacing a managed drawing temporarily undraws every attached wire,
+    // including wires a person drew independently. These are not candidates
+    // for generation and must never be adopted into this scope's provenance.
+    for id in project.connections.keys().filter(|id| !base.wires.contains_key(id)) {
+        if basis.undrawn.contains_key(id) {
+            basis.apply(Command::RemoveWire(*id)).map_err(|error| invalid(error.to_string()))?;
+        }
+    }
     let output = build(&basis)?;
     let mut commands = output.commands;
     let mut generated = match commands.pop() {
@@ -170,6 +196,12 @@ fn merge_generation(
     }
     for (id, before) in &base.drawings {
         let Some(current) = project.functions.get(id) else {
+            if restore == Some(OverrideTarget::Drawing(*id))
+                && let Some(next) = generated.drawings.get(id)
+            {
+                apply(&mut scratch, &mut plan, Command::Place(next.clone()))?;
+                continue;
+            }
             plan.notes.push(format!("Drawing {} has a deletion override", id.0));
             generated.drawings.insert(*id, before.clone());
             continue;
@@ -263,6 +295,12 @@ fn merge_generation(
     }
     for (id, before) in &base.wires {
         let Some(current) = project.connections.get(id) else {
+            if restore == Some(OverrideTarget::Wire(*id))
+                && let Some(next) = generated.wires.get(id)
+            {
+                draw(&mut scratch, &mut plan, next, next.bend)?;
+                continue;
+            }
             plan.notes.push(format!("Wire {} is undrawn because its drawing or an endpoint was removed", id.0));
             generated.wires.insert(*id, before.clone());
             continue;

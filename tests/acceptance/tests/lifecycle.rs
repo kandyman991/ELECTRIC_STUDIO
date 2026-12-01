@@ -169,10 +169,83 @@ fn a_standalone_device_uses_its_class_mapping_and_keeps_engineering_data() {
     let reopened = ecad_project::load(root).unwrap();
     assert_eq!(reopened, project);
     assert!(ecad_model::generation::plan_device_regeneration(&reopened, id).unwrap().commands.is_empty());
+
+    // A standalone node wire has a generated continuation. Its provenance must
+    // survive deletion and be valid throughout the reviewed restore operation.
+    let mut reopened = reopened;
+    let continuation = reopened.connections[&wire].from.function;
+    assert!(ecad_model::generation::is_continuation(&reopened.functions[&continuation]));
+    let original = reopened.clone();
+    reopened.apply(Command::UndrawWire(wire)).unwrap();
+    let deleted = reopened.clone();
+    ecad_project::save(&reopened, root).unwrap();
+    reopened = ecad_project::load(root).unwrap();
+    assert_eq!(reopened, deleted);
+    let unchanged = ecad_model::generation::plan_device_regeneration(&reopened, id).unwrap();
+    assert!(unchanged.commands.is_empty());
+    let restored = registry::lower(
+        &reopened,
+        "edit_schematic_override",
+        &json!({"device": "-H1", "kind": "wire", "item": wire.0, "action": "restore"}),
+    )
+    .unwrap();
+    let inverse = reopened.apply(Command::Batch(restored.commands)).unwrap();
+    assert_eq!(reopened, original);
+    reopened.apply(inverse).unwrap();
+    assert_eq!(reopened, deleted);
+
+    // Manual wires incident to a generated drawing must stay manual across
+    // regeneration; the planner must not adopt them or their endpoint drawings.
+    let mut manual = original;
+    let lamp = manual.functions_of(id).next().unwrap().clone();
+    let potential = NodeId::new();
+    let potential_drawing = ecad_model::FunctionId::new();
+    let manual_wire = ConnectionId::new();
+    manual
+        .apply(Command::Batch(vec![
+            Command::AddNode(NodeEntry::new(potential, NodeKind::Potential, "M")),
+            Command::Place(ecad_model::Function {
+                id: potential_drawing,
+                device: DeviceId::NONE,
+                node: Some(potential),
+                symbol: ecad_model::SymbolId::new("iec.supply"),
+                page: lamp.page,
+                position: ecad_model::Point::new(120.0, 100.0),
+                rotation: ecad_model::Rotation::R0,
+                mirrored: false,
+                designations: Default::default(),
+                terminals: Default::default(),
+                properties: Default::default(),
+            }),
+            Command::AddWire(Wire {
+                id: manual_wire,
+                from: Endpoint::Terminal(endpoints[1]),
+                to: Endpoint::Node(potential),
+                wire_number: Some("W2".into()),
+                spec: Default::default(),
+            }),
+            Command::DrawWire {
+                id: manual_wire,
+                from: ecad_model::ConnectionRef::new(lamp.id, "X2"),
+                to: ecad_model::ConnectionRef::new(
+                    potential_drawing,
+                    &manual.symbols[&ecad_model::SymbolId::new("iec.supply")].connection_points[0].name,
+                ),
+            },
+        ]))
+        .unwrap();
+    let before = manual.clone();
+    let regeneration = ecad_model::generation::plan_device_regeneration(&manual, id).unwrap();
+    manual.apply(Command::Batch(regeneration.commands)).unwrap();
+    assert_eq!(manual, before);
+    assert!(!manual.is_generated_wire(manual_wire));
 }
 
 #[path = "lifecycle/retrofit.rs"]
 mod retrofit;
+
+#[path = "lifecycle/generated_original.rs"]
+mod generated_original;
 
 #[test]
 fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements() {
@@ -186,7 +259,27 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    releasable_conveyor(root);
+    let original = generated_original::build();
+    ecad_project::save(&original, root).unwrap();
+    edit(
+        root,
+        &[
+            ("verify_product", json!({"product":"EX-ES-2NC","fields":"all"})),
+            ("verify_product", json!({"product":"EX-SR-2CH","fields":"all"})),
+        ],
+    )
+    .unwrap();
+    let mut verification = Session::open(root).unwrap();
+    verification.handle(UiEvent::Product {
+        op: "verify_requirement".into(),
+        args: json!({"requirement":RequirementId::from_u128(5),"parameter":"motor_current"}),
+    });
+    let frame = verification.frame(None, [0; 3]);
+    assert!(frame.product_change.is_some(), "{}", frame.status);
+    verification.handle(UiEvent::ConfirmProductChange { confirm_safety: true });
+    verification.save();
+    let gate = ecad_rules::release::validate(&ecad_project::load(root).unwrap());
+    assert!(gate.releasable(), "{}", gate.summary());
     let mut reserved = ecad_project::load(root).unwrap();
     reserved.apply(Command::Reserve(retrofit::reservations())).unwrap();
     ecad_project::save(&reserved, root).unwrap();
@@ -250,6 +343,8 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
         let mut part = project.parts[&old].clone();
         part.id = ProductId::new();
         part.kind = ProductKind::Commercial;
+        part.relations
+            .push(ecad_model::product::Relation { kind: ecad_model::product::RelationKind::Replaces, product: old });
         part.realises = project.devices[&device].selection.as_ref().and_then(|selection| selection.definition);
         part.manufacturer = "Example".into();
         part.number = number.into();
@@ -368,12 +463,13 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     assert!(rev(root).generation > undone.generation);
     let mut loaded = ecad_project::load(root).unwrap();
     assert_eq!(loaded.content_hash().unwrap(), generated.content_hash().unwrap());
-    assert!(
-        registry::lower(&loaded, "generate_circuit_schematic", &json!({"section": "=CONV2"}))
-            .unwrap()
-            .commands
-            .is_empty()
-    );
+    let canonical_before = files(root).into_iter().filter(|(path, _)| !path.starts_with(".ecad")).collect::<Vec<_>>();
+    let repeated = registry::lower(&loaded, "generate_circuit_schematic", &json!({"section":"=CONV2"})).unwrap();
+    assert!(repeated.commands.is_empty());
+    loaded.apply(Command::Batch(repeated.commands)).unwrap();
+    ecad_project::save(&loaded, root).unwrap();
+    let canonical_after = files(root).into_iter().filter(|(path, _)| !path.starts_with(".ecad")).collect::<Vec<_>>();
+    assert_eq!(canonical_before, canonical_after);
     for (page, baseline) in baseline_pages {
         assert_eq!(bytes(page), baseline);
     }
@@ -456,14 +552,78 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     assert!(ecad_view::page_dxf(&loaded, motor_drawing.page).unwrap().contains("0.75 kW"));
     assert_no_errors(&loaded);
 
+    let before_deletion = loaded.clone();
     loaded.apply(Command::UnplaceRepresentation(motor_drawing.id)).unwrap();
     ecad_project::save(&loaded, root).unwrap();
-    let reopened = ecad_project::load(root).unwrap();
+    let mut reopened = ecad_project::load(root).unwrap();
     let plan = plan_regeneration(&reopened, drive.id).unwrap();
     assert!(
         plan.notes.iter().any(|note| note.contains(&format!("Drawing {} has a deletion override", motor_drawing.id.0)))
     );
+    reopened.apply(Command::Batch(plan.commands)).unwrap();
     assert!(!reopened.functions.contains_key(&motor_drawing.id));
+
+    loaded = before_deletion;
+    // The roadmap also names the ORIGINAL R4 drive, not merely the new one.
+    let original_motor = loaded.device_by_tag("-M1").unwrap().id;
+    let original_protector = loaded.device_by_tag("-Q1").unwrap().id;
+    let original_contactor = loaded.device_by_tag("-K1").unwrap().id;
+    let original_motor_drawing = loaded.functions_of(original_motor).next().unwrap().clone();
+    let original_protector_drawing = loaded.main_function(original_protector).unwrap().clone();
+    let original_coil =
+        loaded.functions_of(original_contactor).find(|f| f.page == original_motor_drawing.page).unwrap().clone();
+    let original_instance = loaded
+        .template_instances
+        .values()
+        .find(|instance| {
+            instance.generation.as_ref().is_some_and(|generation| generation.page.id == original_motor_drawing.page)
+        })
+        .unwrap()
+        .id;
+    let original_wire = loaded
+        .connections
+        .values()
+        .find(|wire| wire.from.function == original_coil.id || wire.to.function == original_coil.id)
+        .unwrap()
+        .id;
+    let pinned = original_coil.position.offset(Point::new(4.0, 0.0));
+    loaded
+        .apply(Command::Batch(vec![
+            Command::Move { id: original_coil.id, to: pinned },
+            Command::SetWireNumber { id: original_wire, number: Some("W901".into()) },
+        ]))
+        .unwrap();
+    let mut r4 = loaded.requirements.items[&RequirementId::from_u128(4)].clone();
+    r4.parameters.get_mut("power").unwrap().value = Some(ParameterValue::Quantity { value: 0.75, unit: "kW".into() });
+    r4.parameters.get_mut("rated_current").unwrap().value =
+        Some(ParameterValue::Quantity { value: 1.8, unit: "A".into() });
+    loaded.apply(Command::PutRequirement(r4)).unwrap();
+    assert!(
+        ecad_rules::check(&loaded)
+            .iter()
+            .any(|check| check.rule == "requirement-selection" && check.message.contains("motor_current"))
+    );
+    select(&mut loaded, original_motor, "EX-ORIGINAL-MOTOR-075", &[("power", 0.75, "kW")]);
+    select(
+        &mut loaded,
+        original_protector,
+        "EX-ORIGINAL-PROTECTOR-24",
+        &[("trip_min", 1.6, "A"), ("trip_max", 2.4, "A")],
+    );
+    let regeneration = plan_regeneration(&loaded, original_instance).unwrap();
+    assert!(regeneration.notes.is_empty(), "{:?}", regeneration.notes);
+    loaded.apply(Command::Batch(regeneration.commands)).unwrap();
+    assert_eq!(loaded.functions[&original_coil.id].position, pinned);
+    assert_eq!(loaded.connections[&original_wire].wire_number.as_deref(), Some("W901"));
+    assert_eq!(
+        device_labels(&loaded.functions[&original_motor_drawing.id]).collect::<Vec<_>>(),
+        ["Example EX-ORIGINAL-MOTOR-075", "0.75 kW"]
+    );
+    assert_eq!(
+        device_labels(&loaded.functions[&original_protector_drawing.id]).collect::<Vec<_>>(),
+        ["Example EX-ORIGINAL-PROTECTOR-24"]
+    );
+    assert_no_errors(&loaded);
 }
 
 #[test]
