@@ -274,6 +274,16 @@ fn derived(id: Uuid, kind: &str, name: &str) -> Uuid {
 }
 
 impl Instance {
+    pub(crate) fn endpoint(&self, end: &End) -> Result<Endpoint> {
+        match end {
+            End::Terminal { device, terminal } => Ok(Endpoint::Terminal(self.terminal_id(device, terminal))),
+            End::Node { key } => Ok(Endpoint::Node(self.node_id(key))),
+            End::Port { key } => {
+                self.configuration.ports.get(key).copied().ok_or_else(|| invalid(format!("unbound port {key}")))
+            }
+        }
+    }
+
     pub fn device_id(&self, key: &str) -> DeviceId {
         DeviceId(derived(self.id, "device", key))
     }
@@ -338,7 +348,7 @@ pub fn validate_instances(instances: &Instances) -> Result<()> {
     Ok(())
 }
 
-fn enabled(option: &Option<String>, values: &Map<Value>) -> bool {
+pub(crate) fn enabled(option: &Option<String>, values: &Map<Value>) -> bool {
     option.as_ref().is_none_or(|name| matches!(values.get(name), Some(Value::Boolean { value: true })))
 }
 
@@ -820,17 +830,10 @@ pub fn instantiate(
             apply(&mut scratch, &mut commands, Command::AddNode(node))?;
         }
     }
-    let endpoint = |end: &End| match end {
-        End::Terminal { device, terminal } => Ok(Endpoint::Terminal(instance.terminal_id(device, terminal))),
-        End::Node { key } => Ok(Endpoint::Node(instance.node_id(key))),
-        End::Port { key } => {
-            instance.configuration.ports.get(key).copied().ok_or_else(|| invalid(format!("unbound port {key}")))
-        }
-    };
     for (name, conductor) in &instance.template.wires {
         if enabled(&conductor.option, values) {
-            let from = endpoint(&conductor.from)?;
-            let to = endpoint(&conductor.to)?;
+            let from = instance.endpoint(&conductor.from)?;
+            let to = instance.endpoint(&conductor.to)?;
             let wire = Wire {
                 id: instance.wire_id(name),
                 from,
@@ -856,7 +859,7 @@ pub fn instantiate(
         let resolved = drawing
             .points
             .iter()
-            .map(|(point, end)| Ok((point.clone(), endpoint(end)?)))
+            .map(|(point, end)| Ok((point.clone(), instance.endpoint(end)?)))
             .collect::<Result<Map<Endpoint>>>()?;
         if let Some(kind) = crate::connectivity::node_kind(symbol) {
             let mut nodes = BTreeSet::new();
