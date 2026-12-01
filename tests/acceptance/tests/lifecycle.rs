@@ -250,6 +250,9 @@ mod generated_original;
 #[path = "lifecycle/documentation.rs"]
 mod documentation;
 
+#[path = "lifecycle/layouts.rs"]
+mod layouts;
+
 /// Reconstruct both interruption states from the exact real approval transaction
 /// (engineering files, revision manifest, approval and history). This exercises
 /// the production recovery path rather than just saving an equivalent project.

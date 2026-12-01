@@ -605,6 +605,14 @@ impl App {
                 section,
                 installed_at,
             }) => {
+                // Cross-probing (M15): from the drawing to the device's place on its layout.
+                if ui
+                    .button("Show on layout")
+                    .on_hover_text("Go to the device's place on its cabinet, door or machine layout")
+                    .clicked()
+                {
+                    events.push(UiEvent::ShowOnLayout { device: *device_id });
+                }
                 let mut marked = *safety_related;
                 if ui
                     .checkbox(&mut marked, "Safety-related")
@@ -983,13 +991,30 @@ impl App {
                 ui.add_space(8.0);
                 ui.label("Drag the edge to move, Delete removes.");
             }
-            Some(SelectionInfo::PanelItem { kind, tag, description, length, width, depth, part, size, .. }) => {
+            Some(SelectionInfo::PanelItem {
+                kind,
+                tag,
+                description,
+                length,
+                width,
+                depth,
+                part,
+                size,
+                device_id,
+                rotation,
+                ..
+            }) => {
                 if kind == "device" {
                     ui.strong(tag);
                     if !description.is_empty() {
                         ui.label(description);
                     }
-                    ui.label(format!("Footprint: {size}"));
+                    ui.label(format!("Footprint: {size}, turned {rotation}°"));
+                    if let Some(device) = device_id
+                        && ui.button("Show in schematic").clicked()
+                    {
+                        events.push(UiEvent::ShowInSchematic { device: *device });
+                    }
                     ui.add_space(8.0);
                     ui.label("Drag to move: it snaps onto a rail. R turns it, Delete takes it off the plate.");
                 } else {
@@ -1092,8 +1117,44 @@ impl App {
                 events.push(UiEvent::PanelSize { width, height });
             }
         });
+        ui.label(format!(
+            "{} layout{}{}",
+            layout.kind,
+            if layout.location.is_empty() { String::new() } else { format!(", {}", layout.location) },
+            if layout.margin > 0.0 { format!(", margin {} mm", fmt_mm(layout.margin)) } else { String::new() }
+        ));
+        if !layout.findings.is_empty() {
+            ui.separator();
+            ui.heading("Layout checks");
+            egui::ScrollArea::vertical().id_salt("layout-findings").max_height(140.0).show(ui, |ui| {
+                for f in &layout.findings {
+                    let text = format!("{}: {}", f.rule, f.message);
+                    if f.blocking {
+                        ui.colored_label(egui::Color32::from_rgb(220, 90, 70), text);
+                    } else {
+                        ui.colored_label(WARNING, text);
+                    }
+                }
+            });
+        }
+        if !layout.cables.is_empty() {
+            ui.separator();
+            ui.heading("Cable lengths");
+            for c in &layout.cables {
+                ui.small(c);
+            }
+            ui.small("Calculated from the routes; allowances and installed lengths are entered apart.");
+        }
+        if layout.kind == "plate"
+            && ui
+                .button("Place not-placed equipment…")
+                .on_hover_text("Previewed first: fills free rail space left to right; nothing already placed moves")
+                .clicked()
+        {
+            events.push(UiEvent::LayoutOp { op: "place_unplaced".into(), args: serde_json::json!({}) });
+        }
         ui.separator();
-        ui.heading("Not on a plate yet");
+        ui.heading("Not placed yet");
         ui.add(egui::TextEdit::singleline(&mut self.symbol_filter).hint_text("Search…").desired_width(150.0));
         ui.small("Click one, then click on the plate: it snaps onto the nearest rail.");
         let filter = self.symbol_filter.trim().to_lowercase();
@@ -1107,7 +1168,8 @@ impl App {
                 }
                 let id = format!("place-on-panel:{}", d.id);
                 let size = if d.size.is_empty() { "size?".to_owned() } else { d.size.clone() };
-                let label = format!("{}  {}  ({size})", d.tag, d.description);
+                let belongs = if d.belongs.is_empty() { String::new() } else { format!("  → {}", d.belongs) };
+                let label = format!("{}  {}  ({size}){belongs}", d.tag, d.description);
                 if ui.selectable_label(frame.tool == id, label).clicked() {
                     events.push(UiEvent::Tool { tool: id });
                 }

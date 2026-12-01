@@ -755,6 +755,12 @@ pub enum Command {
     AddPanelItem(crate::panel::PanelItem),
     UpdatePanelItem(crate::panel::PanelItem),
     RemovePanelItem(PanelItemId),
+    /// Set or clear a cable's route and entered lengths (M15). Never changes a wire, a core or
+    /// the cable itself.
+    SetCableRoute {
+        cable: CableId,
+        route: Option<Box<crate::panel::CableRoute>>,
+    },
     AddBox(LocationBox),
     /// Move, resize or relabel a box.
     UpdateBox(LocationBox),
@@ -1044,6 +1050,8 @@ pub enum ModelError {
     NoPanel(String),
     #[error("a plate, rail or duct needs a size above zero")]
     InvalidPanelSize,
+    #[error("layout: {0}")]
+    Layout(String),
     #[error(
         "an underlay needs a scale above 0, polylines of two points or more within its size, at most {} points, and to stay within {} km of the page",
         crate::underlay::MAX_POINTS,
@@ -1144,6 +1152,10 @@ pub struct Project {
     /// Rails, ducts and device footprints on the plates.
     #[serde(default)]
     pub panel_items: BTreeMap<PanelItemId, crate::panel::PanelItem>,
+    /// Cable routes on machine layouts and entered cable lengths (M15), by cable;
+    /// `cable-routes.json`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cable_routes: BTreeMap<CableId, crate::panel::CableRoute>,
     /// Devices a person marked safety-related (D19, section 11.5); `project.json`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub safety_related: BTreeSet<DeviceId>,
@@ -2631,6 +2643,12 @@ impl Project {
                 if panel.is_none() && self.panel_items.values().any(|i| i.page == page) {
                     return Err(ModelError::PanelNotEmpty(name));
                 }
+                if panel.is_none() && self.cable_routes.values().any(|r| r.page == Some(page)) {
+                    return Err(ModelError::PanelNotEmpty(name));
+                }
+                if let Some(p) = &panel {
+                    self.check_layout(page, p)?;
+                }
                 let old = match panel {
                     Some(p) => self.panels.insert(page, p),
                     None => self.panels.remove(&page),
@@ -2657,6 +2675,19 @@ impl Project {
             Command::RemovePanelItem(id) => {
                 let item = self.panel_items.remove(&id).ok_or(ModelError::NoPanelItem(id))?;
                 Ok(Command::AddPanelItem(item))
+            }
+            Command::SetCableRoute { cable, route } => {
+                if !self.cables.contains_key(&cable) {
+                    return Err(ModelError::NoCable(cable));
+                }
+                if let Some(r) = &route {
+                    self.check_cable_route(cable, r)?;
+                }
+                let old = match route {
+                    Some(r) => self.cable_routes.insert(cable, *r),
+                    None => self.cable_routes.remove(&cable),
+                };
+                Ok(Command::SetCableRoute { cable, route: old.map(Box::new) })
             }
             Command::AddBox(b) => {
                 finite(&b)?;
@@ -2704,6 +2735,10 @@ impl Project {
                 if self.numbering.names_cable(id) {
                     let tag = self.cables.get(&id).map(|c| c.tag.clone()).unwrap_or_default();
                     return Err(ModelError::NumberingInUse(tag));
+                }
+                if self.cable_routes.contains_key(&id) {
+                    let tag = self.cables.get(&id).map(|c| c.tag.clone()).unwrap_or_default();
+                    return Err(ModelError::Layout(format!("{tag} has a route or entered length: clear it first")));
                 }
                 let cable = self.cables.remove(&id).ok_or(ModelError::NoCable(id))?;
                 Ok(Command::AddCable(cable))
@@ -3188,6 +3223,105 @@ impl Project {
                 }
             }
             _ => Ok(()),
+        }?;
+        // M15: what each kind of layout can hold.
+        let kind = self.panels.get(&item.page).map(|p| p.kind).unwrap_or_default();
+        match (&item.kind, kind) {
+            (PanelItemKind::Rail | PanelItemKind::Duct { .. }, crate::panel::LayoutKind::Plate) => Ok(()),
+            (PanelItemKind::Rail | PanelItemKind::Duct { .. }, k) => {
+                Err(ModelError::Layout(format!("rails and ducts go on a plate, not on a {} layout", k.name())))
+            }
+            (PanelItemKind::Location { location }, crate::panel::LayoutKind::Machine) => {
+                self.location_entry(*location)?;
+                if self.panel_items.values().any(|i| {
+                    Some(i.id) != replacing
+                        && i.page == item.page
+                        && i.kind == PanelItemKind::Location { location: *location }
+                }) {
+                    return Err(ModelError::Layout(format!(
+                        "{} is already on this machine layout",
+                        self.location_designation(*location)
+                    )));
+                }
+                Ok(())
+            }
+            (PanelItemKind::Location { .. }, k) => {
+                Err(ModelError::Layout(format!("a location is shown on a machine layout, not on a {}", k.name())))
+            }
+            (PanelItemKind::Product { product }, _) => {
+                let part = self.parts.get(product).ok_or_else(|| ModelError::Layout("no such product".into()))?;
+                if !part.mechanical {
+                    return Err(ModelError::Layout(format!(
+                        "{} isn't a mechanical product: place the device that uses it",
+                        part.label()
+                    )));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A layout's outline, margin and location (M15); its items must suit its kind.
+    fn check_layout(&self, page: PageId, panel: &crate::panel::Panel) -> Result<()> {
+        use crate::panel::{LayoutKind, PanelItemKind};
+        if !(panel.margin >= 0.0 && panel.margin.is_finite() && 2.0 * panel.margin < panel.width.min(panel.height)) {
+            return Err(ModelError::Layout("the margin must be at least 0 and leave a usable area".into()));
+        }
+        if let Some(l) = panel.location {
+            self.location_entry(l)?;
+        }
+        for i in self.panel_items.values().filter(|i| i.page == page) {
+            let fits = match i.kind {
+                PanelItemKind::Rail | PanelItemKind::Duct { .. } => panel.kind == LayoutKind::Plate,
+                PanelItemKind::Location { .. } => panel.kind == LayoutKind::Machine,
+                _ => true,
+            };
+            if !fits {
+                return Err(ModelError::Layout(format!("the layout holds items a {} can't", panel.kind.name())));
+            }
+        }
+        if panel.kind != LayoutKind::Machine && self.cable_routes.values().any(|r| r.page == Some(page)) {
+            return Err(ModelError::Layout("cable routes are drawn on a machine layout".into()));
+        }
+        Ok(())
+    }
+
+    /// A route on a machine layout with two finite points or more inside its outline; entered
+    /// lengths finite and not negative.
+    fn check_cable_route(&self, cable: CableId, r: &crate::panel::CableRoute) -> Result<()> {
+        let bad = |why: &str| Err(ModelError::Layout(format!("cable route: {why}")));
+        if r.cable != cable {
+            return bad("names another cable");
+        }
+        if !(r.allowance >= 0.0 && r.allowance.is_finite()) || r.installed.is_some_and(|v| !(v >= 0.0 && v.is_finite()))
+        {
+            return bad("lengths are finite and not negative");
+        }
+        match r.page {
+            None if !r.points.is_empty() => bad("points need a machine layout"),
+            None => Ok(()),
+            Some(page) => {
+                let panel = self.panels.get(&page).ok_or_else(|| ModelError::NoPanel(page.0.to_string()))?;
+                if panel.kind != crate::panel::LayoutKind::Machine {
+                    return bad("it is drawn on a machine layout");
+                }
+                if r.points.len() < 2 || r.points.len() > 1000 {
+                    return bad("two points or more, at most 1000");
+                }
+                let inside = |p: &Point| {
+                    p.x.is_finite()
+                        && p.y.is_finite()
+                        && p.x >= 0.0
+                        && p.y >= 0.0
+                        && p.x <= panel.width
+                        && p.y <= panel.height
+                };
+                if !r.points.iter().all(inside) {
+                    return bad("every point inside the layout");
+                }
+                Ok(())
+            }
         }
     }
 

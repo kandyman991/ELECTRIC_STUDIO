@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 mod allocation;
 pub mod documentation;
+pub mod layouts;
 pub mod lifecycle;
 pub mod products;
 mod records;
@@ -420,6 +421,7 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(templates::DEFS)
         .chain(lifecycle::DEFS)
         .chain(documentation::DEFS)
+        .chain(layouts::DEFS)
 }
 
 pub fn requirement_operation(name: &str) -> bool {
@@ -532,6 +534,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if documentation::contains(name) {
         return documentation::query(ctx.dir.as_deref(), p, name, args);
     }
+    if layouts::contains(name) {
+        return layouts::query(p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -604,6 +609,15 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
             | "draw_undrawn_wires"
     ) {
         return templates::lower(p, name, args);
+    }
+    if layouts::contains(name) {
+        let (commands, result) = layouts::lower(p, name, args)?;
+        let mut scratch = p.clone();
+        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
+        if scratch == *p {
+            return Err(format!("{}: nothing to change", def.title));
+        }
+        return Ok(Lowered { label: def.title.to_owned(), commands, result });
     }
     if documentation::contains(name) {
         let (commands, result) = documentation::lower(ctx.dir.as_deref(), p, name, args)?;

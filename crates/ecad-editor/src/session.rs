@@ -131,6 +131,22 @@ pub enum UiEvent {
     ShowPage {
         id: PageId,
     },
+    /// A layout edit (M15) named as the registry names it (`place_on_layout`, `move_layout_item`,
+    /// `set_cable_route` …); `place_unplaced` is previewed and confirmed with
+    /// [`UiEvent::ConfirmStructureChange`].
+    LayoutOp {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Cross-probing (M15): show a device's place on its layout, selected.
+    ShowOnLayout {
+        device: ecad_model::DeviceId,
+    },
+    /// Cross-probing (M15): show a device's first schematic drawing, selected.
+    ShowInSchematic {
+        device: ecad_model::DeviceId,
+    },
     /// Show the page of [`Frame::checks`]`[index]` and select what it points at.
     ShowCheck {
         index: usize,
@@ -598,6 +614,10 @@ pub enum SelectionInfo {
         vertical: bool,
         /// A footprint's size, `45 x 77 mm`, or why it is a guess.
         size: String,
+        /// The device it places, for cross-probing (M15).
+        device_id: Option<DeviceId>,
+        /// Rotation in degrees counter-clockwise (M15).
+        rotation: u16,
     },
 }
 
@@ -652,6 +672,16 @@ pub struct UnplacedDevice {
     pub description: String,
     /// `45 x 77`, or empty when its parts have no size.
     pub size: String,
+    /// The layout it belongs on (M15), by page name; empty when no layout shows its location.
+    pub belongs: String,
+}
+
+/// A layout finding as the side panel lists it (M15).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LayoutFindingInfo {
+    pub rule: String,
+    pub blocking: bool,
+    pub message: String,
 }
 
 /// The current layout page: plate size, scale and the devices still to place.
@@ -662,6 +692,15 @@ pub struct LayoutInfo {
     /// 10 for 1:10.
     pub scale: f64,
     pub unplaced: Vec<UnplacedDevice>,
+    /// `plate`, `door` or `machine` (M15).
+    pub kind: String,
+    /// The location it shows, `+CAB.P`, or empty.
+    pub location: String,
+    pub margin: f64,
+    /// This layout's findings: plate-full, rail-full, overlaps, clearances, cut-outs …
+    pub findings: Vec<LayoutFindingInfo>,
+    /// On a machine layout: each cable's state and length (`-W1 calculated 6.20 m`).
+    pub cables: Vec<String>,
 }
 
 /// Everything the UI needs to paint one frame.
@@ -849,6 +888,7 @@ pub struct Session {
 }
 
 mod documentation;
+mod layouts;
 mod library;
 mod lifecycle;
 mod products;
@@ -1178,6 +1218,9 @@ impl Session {
                     });
                 }
             }
+            UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
+            UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
+            UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
             UiEvent::ShowPage { id } => {
                 let r = self.editor.set_page(id);
                 self.report(r);
@@ -1696,14 +1739,42 @@ impl Session {
                 .filter_map(|id| {
                     let d = project.device(id).ok()?;
                     let ((w, h), known) = project.device_size(id);
+                    let belongs = project
+                        .target_layout(id)
+                        .and_then(|p| project.pages.get(&p))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
                     Some(UnplacedDevice {
                         id: id.0.to_string(),
                         tag: project.device_selector(id),
                         description: d.description.clone(),
                         size: if known { format!("{} x {}", fmt(w), fmt(h)) } else { String::new() },
+                        belongs,
                     })
                 })
                 .collect(),
+            kind: panel.kind.name().into(),
+            location: panel.location.map(|l| project.location_designation(l)).unwrap_or_default(),
+            margin: panel.margin,
+            findings: project
+                .layout_findings()
+                .into_iter()
+                .filter(|f| f.page == page)
+                .map(|f| LayoutFindingInfo { rule: f.rule.into(), blocking: f.blocking, message: f.message })
+                .collect(),
+            cables: if panel.kind == ecad_model::LayoutKind::Machine {
+                project
+                    .cable_lengths()
+                    .into_iter()
+                    .filter(|l| l.state != "not routed")
+                    .map(|l| match l.total {
+                        Some(t) => format!("{} {} {:.2} m", l.tag, l.state, t / 1000.0),
+                        None => format!("{} {}: {}", l.tag, l.state, l.why),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -1728,6 +1799,21 @@ impl Session {
                         };
                         ("device", project.device_selector(*device), d.description.clone(), w, h, size)
                     }
+                    ecad_model::PanelItemKind::Product { product } => {
+                        let p = project.parts.get(product)?;
+                        let (size, w, h) = match project.layout_item_size(item) {
+                            Some((w, h)) => (format!("{} x {} mm", fmt(w), fmt(h)), w, h),
+                            None => ("unknown: give the product a size".into(), 0.0, 0.0),
+                        };
+                        ("component", p.number.clone(), p.description.clone(), w, h, size)
+                    }
+                    ecad_model::PanelItemKind::Location { location } => {
+                        let (size, w, h) = match project.layout_item_size(item) {
+                            Some((w, h)) => (format!("{} x {} mm", fmt(w), fmt(h)), w, h),
+                            None => ("unknown: give the location an enclosure product with a size".into(), 0.0, 0.0),
+                        };
+                        ("location", project.location_designation(*location), String::new(), w, h, size)
+                    }
                 };
                 Some(SelectionInfo::PanelItem {
                     kind: kind.into(),
@@ -1739,6 +1825,11 @@ impl Session {
                     part: item.part.clone(),
                     vertical: item.vertical,
                     size,
+                    device_id: match item.kind {
+                        ecad_model::PanelItemKind::Device { device } => Some(device),
+                        _ => None,
+                    },
+                    rotation: item.rotation(),
                 })
             }
             Selected::Function(f) => {

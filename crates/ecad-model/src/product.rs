@@ -471,6 +471,100 @@ pub struct Clearances {
     pub front: Option<f64>,
 }
 
+/// The door cut-out a door-mounted product needs (M15), centred on its front view, and its
+/// mounting holes relative to that centre, mm. Entered or imported product data, verified like
+/// any other field; never derived from a front size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cutout {
+    pub shape: CutoutShape,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Hole>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CutoutShape {
+    Rectangle { width: f64, height: f64 },
+    Round { diameter: f64 },
+}
+
+/// A mounting hole: its centre from the cut-out's centre, and its diameter, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hole {
+    pub x: f64,
+    pub y: f64,
+    pub diameter: f64,
+}
+
+impl Cutout {
+    /// Read `round 22.5`, `rect 45x45` or `rect 92x92 holes 40,40,4 -40,-40,4`: a shape, then
+    /// optional holes as `x,y,diameter`.
+    pub fn parse(text: &str) -> std::result::Result<Cutout, String> {
+        let mut words = text.split_whitespace();
+        let num = |s: &str| -> std::result::Result<f64, String> {
+            let v: f64 = s.trim().replace(',', ".").parse().map_err(|_| format!("`{s}` isn't a number of mm"))?;
+            if v > 0.0 && v.is_finite() { Ok(v) } else { Err(format!("`{s}`: above 0 mm")) }
+        };
+        let shape = match (words.next(), words.next()) {
+            (Some("round"), Some(d)) => CutoutShape::Round { diameter: num(d)? },
+            (Some("rect" | "rectangle"), Some(size)) => {
+                let (w, h) = size.split_once(['x', 'X']).ok_or_else(|| format!("`{size}`: write 45x45"))?;
+                CutoutShape::Rectangle { width: num(w)?, height: num(h)? }
+            }
+            _ => return Err("write `round 22.5` or `rect 45x45`, then optional `holes x,y,d …`".into()),
+        };
+        let mut holes = Vec::new();
+        match words.next() {
+            None => {}
+            Some("holes") => {
+                for h in words {
+                    let parts: Vec<&str> = h.split(',').collect();
+                    let [x, y, d] = parts[..] else { return Err(format!("`{h}`: a hole is x,y,diameter")) };
+                    let coord = |s: &str| -> std::result::Result<f64, String> {
+                        let v: f64 = s.parse().map_err(|_| format!("`{s}` isn't a number of mm"))?;
+                        if v.is_finite() && v.abs() < 10_000.0 { Ok(v) } else { Err(format!("`{s}`: out of range")) }
+                    };
+                    holes.push(Hole { x: coord(x)?, y: coord(y)?, diameter: num(d)? });
+                }
+            }
+            Some(w) => return Err(format!("`{w}`: expected `holes`")),
+        }
+        Ok(Cutout { shape, holes })
+    }
+
+    /// The cut-out's outline size, width and height, mm.
+    pub fn size(&self) -> (f64, f64) {
+        match self.shape {
+            CutoutShape::Rectangle { width, height } => (width, height),
+            CutoutShape::Round { diameter } => (diameter, diameter),
+        }
+    }
+
+    /// The extent of the cut-out and its holes around the centre: (min, max) offsets, mm.
+    pub fn extent(&self) -> ((f64, f64), (f64, f64)) {
+        let (w, h) = self.size();
+        let (mut lo, mut hi) = ((-w / 2.0, -h / 2.0), (w / 2.0, h / 2.0));
+        for hole in &self.holes {
+            let r = hole.diameter / 2.0;
+            lo = (lo.0.min(hole.x - r), lo.1.min(hole.y - r));
+            hi = (hi.0.max(hole.x + r), hi.1.max(hole.y + r));
+        }
+        (lo, hi)
+    }
+
+    pub fn describe(&self) -> String {
+        let shape = match self.shape {
+            CutoutShape::Rectangle { width, height } => format!("rect {width}x{height}"),
+            CutoutShape::Round { diameter } => format!("round {diameter}"),
+        };
+        if self.holes.is_empty() {
+            return shape;
+        }
+        let holes: Vec<String> = self.holes.iter().map(|h| format!("{},{},{}", h.x, h.y, h.diameter)).collect();
+        format!("{shape} holes {}", holes.join(" "))
+    }
+}
+
 /// A file a product depends on (a data sheet, a footprint outline), by content: its bytes are
 /// an immutable object named by their SHA-256 (section 4.4).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

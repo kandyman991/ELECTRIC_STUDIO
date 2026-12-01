@@ -37,6 +37,8 @@ pub enum Target {
     /// A rail, duct or device footprint on a layout page.
     PanelItem(ecad_model::PanelItemId),
     Requirement(ecad_model::requirements::RequirementId),
+    /// A layout page as a whole (M15: `plate-full`, not placed yet, incomplete routes).
+    Page(PageId),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -123,13 +125,40 @@ pub const RULES: &[(&str, Severity, &str)] = &[
         "Two wires run on top of each other, side by side too close, or line up end to end",
     ),
     ("wire-through-symbol", Severity::Warning, "A wire runs through or along a symbol it isn't connected to"),
-    ("panel-overlap", Severity::Warning, "Two devices overlap on a mounting plate"),
-    ("panel-off-plate", Severity::Warning, "A rail, duct or device sticks out of its mounting plate"),
+    // M15 layout rules (ecad_model::layouts::RULES): blocking ones are errors, so the common
+    // release gate blocks on them; the others are warnings.
+    ("plate-full", Severity::Error, "Equipment for a plate fits nowhere on it without moving what is placed"),
+    ("rail-full", Severity::Error, "The devices on a DIN rail need more length than the rail has"),
+    ("panel-overlap", Severity::Warning, "Two devices, components or locations overlap on a layout"),
+    ("panel-off-plate", Severity::Warning, "Something sticks out of its layout or into its margin"),
+    ("layout-clearance", Severity::Warning, "A device or component lies inside another's product clearance"),
     (
-        "panel-no-size",
-        Severity::Warning,
-        "A device on a mounting plate has no part with a size, so its footprint is a guess",
+        "invalid-mounting",
+        Severity::Error,
+        "A device is mounted in a way its product doesn't allow (off a rail, a door device on a plate)",
     ),
+    (
+        "invalid-cutout",
+        Severity::Error,
+        "A door cut-out leaves the usable door area, overlaps another or is larger than its front",
+    ),
+    (
+        "missing-geometry",
+        Severity::Warning,
+        "A placed device, component or location has no product size (or a door device no cut-out)",
+    ),
+    ("unplaced", Severity::Warning, "Equipment that belongs on a layout is not placed yet"),
+    (
+        "route-incomplete",
+        Severity::Warning,
+        "A cable to equipment on a machine layout has no complete route: its length is unknown",
+    ),
+    (
+        "mechanical-not-in-bom",
+        Severity::Warning,
+        "A mechanical component on a layout is not among its location's products",
+    ),
+    ("layout-location", Severity::Warning, "A layout or a location item names no location, or one that doesn't fit"),
     ("wire-not-drawn", Severity::Warning, "A wire joins two ends but isn't drawn on any page yet"),
     (
         "location-box-mismatch",
@@ -264,6 +293,12 @@ fn products(out: &mut Out) {
 }
 
 impl Out<'_> {
+    /// A layout page as a whole, located by its name.
+    fn at_page(&mut self, rule: &'static str, page: PageId, message: String) {
+        let location = self.project.page(page).map(|p| p.name.clone()).unwrap_or_default();
+        self.checks.push(Check { rule, severity: severity(rule), message, target: Target::Page(page), page, location });
+    }
+
     /// Located by the layout page's name.
     fn at_panel(&mut self, rule: &'static str, id: ecad_model::PanelItemId, message: String) {
         let Some(item) = self.project.panel_items.get(&id) else { return };
@@ -523,7 +558,7 @@ pub fn check(project: &Project) -> Vec<Check> {
         let f = match c.target {
             Target::Function(f) => Some(f),
             Target::Connection(id) => project.connection(id).ok().map(|c| c.from.function),
-            Target::PanelItem(_) | Target::Requirement(_) => None,
+            Target::PanelItem(_) | Target::Requirement(_) | Target::Page(_) => None,
         };
         let at = f.and_then(|f| project.function(f).ok()).map_or(Point::ZERO, |f| f.position);
         (project.sheet.column_of(at), project.sheet.row_of(at).unwrap_or(0))
@@ -651,28 +686,12 @@ fn lonely_interruptions(out: &mut Out) {
 }
 
 /// Layout pages: footprints that overlap or leave the plate, and devices drawn at a guessed size.
+/// The M15 layout findings (ecad_model::layouts), each at its first item or its page.
 fn panels(out: &mut Out) {
-    let project = out.project;
-    let name = |id: &ecad_model::PanelItemId| {
-        project.panel_items.get(id).map_or_else(String::new, |i| match &i.kind {
-            ecad_model::PanelItemKind::Device { device } => project.device_selector(*device),
-            ecad_model::PanelItemKind::Rail => format!("A rail ({} mm)", i.length),
-            ecad_model::PanelItemKind::Duct { width, depth } => format!("A duct {width} x {depth} ({} mm)", i.length),
-        })
-    };
-    for page in project.panels.keys() {
-        for (a, b) in project.panel_overlaps(*page) {
-            out.at_panel("panel-overlap", a, format!("{} overlaps {}", name(&a), name(&b)));
-        }
-        for id in project.panel_off_plate(*page) {
-            out.at_panel("panel-off-plate", id, format!("{} sticks out of the plate", name(&id)));
-        }
-        for item in project.panel_items_on(*page) {
-            if let ecad_model::PanelItemKind::Device { device } = item.kind
-                && !project.device_size(device).1
-            {
-                out.at_panel("panel-no-size", item.id, format!("{} has no part with a size", name(&item.id)));
-            }
+    for f in out.project.layout_findings() {
+        match f.items.first() {
+            Some(id) => out.at_panel(f.rule, *id, f.message),
+            None => out.at_page(f.rule, f.page, f.message),
         }
     }
 }
@@ -868,6 +887,17 @@ mod tests {
                 "requirement-input",
                 "requirement-selection",
                 "requirement-verification",
+                // M15: ecad_model::layouts tests and the layout acceptance in ecad-acceptance.
+                "plate-full",
+                "rail-full",
+                "layout-clearance",
+                "invalid-mounting",
+                "invalid-cutout",
+                "missing-geometry",
+                "unplaced",
+                "route-incomplete",
+                "mechanical-not-in-bom",
+                "layout-location",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));
@@ -996,12 +1026,15 @@ mod tests {
             "{r:#?}"
         );
         assert!(r.iter().any(|r| r == "panel-off-plate L7 X0 sticks out of the plate"), "{r:#?}");
-        // The thermostat's part loses its size: its footprint is a guess.
+        // The thermostat's part loses its size: its footprint is unknown, never guessed (M15
+        // renames `panel-no-size` to `missing-geometry`, still a warning).
         let mut tmf = p.part_by_number("TMF").unwrap().clone();
         (tmf.width, tmf.height) = (None, None);
         p.apply(Command::UpdatePart(tmf)).unwrap();
-        let r = rules(&check(&p));
-        assert!(r.iter().any(|r| r == "panel-no-size L7 P3S1 has no part with a size"), "{r:#?}");
+        let checks = check(&p);
+        let r = rules(&checks);
+        assert!(r.iter().any(|r| r == "missing-geometry L7 P3S1 has no product size"), "{r:#?}");
+        assert!(checks.iter().any(|c| c.rule == "missing-geometry" && c.severity == Severity::Warning));
     }
 
     #[test]

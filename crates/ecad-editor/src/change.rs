@@ -159,7 +159,11 @@ impl ChangeSet {
 }
 
 pub(crate) fn operation_notes(result: &Value) -> Vec<String> {
-    result["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+    // `layout` (M15): what a replacement no longer fits at the device's kept position.
+    ["notes", "layout"]
+        .iter()
+        .flat_map(|k| result[*k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned))
+        .collect()
 }
 
 /// Lower `ops` against `project` into a change set. Operations run one after the other, each
@@ -735,6 +739,14 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             pages.insert(item.page);
         }
     }
+    // M15: a cable route's page changes when the route does.
+    for (cable, r) in before.cable_routes.iter().chain(&after.cable_routes) {
+        if before.cable_routes.get(cable) != after.cable_routes.get(cable)
+            && let Some(page) = r.page
+        {
+            pages.insert(page);
+        }
+    }
     for (id, location) in before.boxes.iter().chain(&after.boxes) {
         let label = |p: &Project| p.boxes.get(id).map(|b| p.box_label(b));
         if before.boxes.get(id) != after.boxes.get(id) || label(before) != label(after) {
@@ -769,6 +781,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("naming", before.naming != after.naming),
         ("panel layout", before.panels != after.panels || before.panel_items != after.panel_items),
         ("underlays", before.underlays != after.underlays),
+        ("cable routes and entered lengths", before.cable_routes != after.cable_routes),
     ] {
         if differs {
             i.other.push(what.into());

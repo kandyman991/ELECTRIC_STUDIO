@@ -1,8 +1,8 @@
 //! The parts catalogue and parts assigned to devices.
 
 use crate::product::{
-    Alias, Asset, Clearances, ManufacturerId, Mounting, Pin, ProductFunction, ProductKind, Provenance, Relation, Spec,
-    Verification,
+    Alias, Asset, Clearances, Cutout, ManufacturerId, Mounting, Pin, ProductFunction, ProductKind, Provenance,
+    Relation, Spec, Verification,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -70,6 +70,9 @@ pub struct Part {
     pub mounting: Option<Mounting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearances: Option<Clearances>,
+    /// The door cut-out and mounting holes of a door-mounted product (M15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<Cutout>,
     /// Accessories, compatible products and variants, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
@@ -112,6 +115,7 @@ impl Part {
             functions: Vec::new(),
             mounting: None,
             clearances: None,
+            cutout: None,
             relations: Vec::new(),
             assets: Vec::new(),
             pin: None,

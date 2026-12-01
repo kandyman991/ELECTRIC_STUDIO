@@ -132,7 +132,7 @@ pub(super) const DEFS: &[Def] = &[
     Def {
         name: "edit_product",
         title: "Edit product",
-        description: "Change one field of a project product (number, manufacturer, description, code, class, width, height, depth, contacts, mounting, mechanical, safety, functions, clearances, realises, spec:<key>, relation:<kind>). The value is entered data, unverified; a verification of the old value no longer applies. Empty clears. A change to what devices use (their terminals, a used product's classification) is refused here: revise_product.",
+        description: "Change one field of a project product (number, manufacturer, description, code, class, width, height, depth, contacts, mounting, mechanical, safety, functions, clearances, cutout (`round 22.5`, `rect 45x45 holes x,y,d …`), realises, spec:<key>, relation:<kind>). The value is entered data, unverified; a verification of the old value no longer applies. Empty clears. A change to what devices use (their terminals, a used product's classification) is refused here: revise_product.",
         class: Class::Edit,
         args: &[
             text("product", "The product"),
@@ -694,6 +694,10 @@ fn set_field(
             part.functions = if v.is_empty() { Vec::new() } else { parse_functions(v)? };
             "functions".into()
         }
+        "cutout" => {
+            part.cutout = if v.is_empty() { None } else { Some(ecad_model::product::Cutout::parse(v)?) };
+            "cutout".into()
+        }
         "clearances" => {
             let mut c = Clearances::default();
             for item in v.split_whitespace() {
@@ -890,6 +894,15 @@ pub(super) fn command(ctx: &Context, p: &Project, name: &str, args: &Value) -> R
                     .replacement_commands(&plan, s(args, "accept_incompatible") == Some("yes"))
                     .map_err(|e| e.to_string())?,
             );
+            // M15E: the device keeps its layout position; what no longer fits there is listed.
+            let mut result = result;
+            let mut after = p.clone();
+            if after.apply(Command::Batch(cmds.clone())).is_ok() {
+                let notes = p.replacement_layout_notes(plan.device, &after);
+                if !notes.is_empty() {
+                    result["layout"] = serde_json::json!(notes);
+                }
+            }
             Ok((cmds, result))
         }
         "reconcile_terminal" => {

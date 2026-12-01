@@ -15,6 +15,10 @@
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
 //!   documentation.json    the documentation set (format 7, M14): settings, languages,
 //!                         generated pages' last content, deletion overrides, translations
+//!   cable-routes.json     cable routes on machine layouts and entered cable lengths
+//!                         (format 8, M15); format 8 also marks door and machine layouts,
+//!                         layout locations, margins, turned items, mechanical and location
+//!                         items in the page files and product cut-outs
 //!   device-schematics.json last-generated representations of standalone devices (optional)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
@@ -60,8 +64,9 @@ pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
-/// documentation set (M14).
-pub const FORMAT: u32 = 7;
+/// documentation set (M14), format 8 cabinet, door and machine layouts (M15).
+pub const FORMAT: u32 = 8;
+pub const FORMAT_LAYOUTS: u32 = 8;
 pub const FORMAT_DOCUMENTATION: u32 = 7;
 const FORMAT_TEMPLATES: u32 = 6;
 const FORMAT_REQUIREMENTS: u32 = 5;
@@ -97,10 +102,20 @@ pub fn uses_m9(project: &Project) -> bool {
         || project.panel_items.values().any(|i| i.product.is_some())
 }
 
+/// Whether the project uses M15 layout data a format 7 reader would drop.
+pub fn uses_m15(project: &Project) -> bool {
+    !project.cable_routes.is_empty()
+        || project.panels.values().any(|p| p.is_extended())
+        || project.panel_items.values().any(|i| i.is_extended())
+        || project.parts.values().any(|p| p.cutout.is_some())
+}
+
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.documentation.is_empty() {
+    let minimum = if uses_m15(project) {
+        FORMAT_LAYOUTS
+    } else if !project.documentation.is_empty() {
         FORMAT_DOCUMENTATION
     } else if !project.template_instances.is_empty() {
         FORMAT_TEMPLATES
@@ -474,6 +489,13 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
             .map_err(|error| model(path)(error.into()))?;
         files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
     }
+    let path = Path::new("cable-routes.json");
+    if format >= FORMAT_LAYOUTS {
+        let routes: Vec<&ecad_model::CableRoute> = project.cable_routes.values().collect();
+        files.push(("cable-routes.json".into(), render_json(path, &routes)?));
+    } else if uses_m15(project) {
+        return Err(ProjectError::Canonical { path: path.into(), reason: "M15 layouts need format 8".into() });
+    }
     let path = Path::new("documentation.json");
     if format >= FORMAT_DOCUMENTATION {
         project.validate_documentation().map_err(model(path))?;
@@ -769,6 +791,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_LAYOUTS => ".ecad/backup-before-format-8",
         FORMAT_DOCUMENTATION => ".ecad/backup-before-format-7",
         FORMAT_TEMPLATES => ".ecad/backup-before-format-6",
         FORMAT_REQUIREMENTS => ".ecad/backup-before-format-5",
@@ -853,6 +876,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_LAYOUTS => "door and machine layouts, cable routes and product cut-outs",
         FORMAT_DOCUMENTATION => "the documentation set",
         FORMAT_TEMPLATES => "circuit templates",
         FORMAT_REQUIREMENTS => "equipment requirements",
@@ -1321,6 +1345,29 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
                 .apply(Command::SetDeviceGeneration { id, generated: Some(Box::new(generated)) })
                 .map_err(model(&path))?;
         }
+    }
+    let name = "cable-routes.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if head.format >= FORMAT_LAYOUTS {
+        let routes: Vec<ecad_model::CableRoute> = read_json(&path)?;
+        let mut seen = std::collections::BTreeSet::new();
+        for route in routes {
+            if !seen.insert(route.cable) {
+                return Err(ProjectError::Canonical { path, reason: "a cable has two routes".into() });
+            }
+            // Replayed through the command: a route on a missing page or cable is refused.
+            project
+                .apply(Command::SetCableRoute { cable: route.cable, route: Some(Box::new(route)) })
+                .map_err(model(&path))?;
+        }
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "cable routes need format 8".into() });
+    } else if uses_m15(&project) {
+        return Err(ProjectError::Canonical {
+            path: dir.join("project.json"),
+            reason: "M15 layouts need format 8".into(),
+        });
     }
     let name = "documentation.json";
     let path = dir.join(name);

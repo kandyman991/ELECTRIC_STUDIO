@@ -390,6 +390,34 @@ pub fn change_report(
             r.physical.push(line(device.0, "relocate", format!("move {tag} on the plate")));
         }
     }
+    // M15: equipment placed on a layout (mounted, cut out on the door, set on the machine), and
+    // cables routed or re-routed.
+    for (id, item) in &after.panel_items {
+        if before.panel_items.contains_key(id) {
+            continue;
+        }
+        if let ecad_model::PanelItemKind::Device { device } = &item.kind {
+            let tag = after.full_designation(*device);
+            let page = after.pages.get(&item.page).map(|p| p.name.clone()).unwrap_or_default();
+            let what = match after.panels.get(&item.page).map(|l| l.kind).unwrap_or_default() {
+                ecad_model::LayoutKind::Plate => format!("mount {tag} on plate {page}"),
+                ecad_model::LayoutKind::Door => format!("cut out the door for {tag} ({page})"),
+                ecad_model::LayoutKind::Machine => format!("set {tag} on the machine ({page})"),
+            };
+            r.physical.push(line(device.0, "place", what));
+        }
+    }
+    for (cable, route) in &after.cable_routes {
+        if before.cable_routes.get(cable).map(|r| (&r.page, &r.points)) != Some((&route.page, &route.points))
+            && route.page.is_some()
+        {
+            let l = after.cable_length(*cable);
+            let length = l.total.map_or_else(|| "length unknown".to_owned(), |t| format!("{:.2} m", t / 1000.0));
+            let verb =
+                if before.cable_routes.get(cable).is_some_and(|r| r.page.is_some()) { "re-route" } else { "route" };
+            r.physical.push(line(cable.0, verb, format!("{verb} cable {} ({length})", l.tag)));
+        }
+    }
 
     // Products.
     for p in &impact.products {

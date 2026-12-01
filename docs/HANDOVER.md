@@ -13,7 +13,8 @@ merged PR.
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
 - **Latest accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
-- **In review:** M14 documentation set on branch `m14-documentation-set` (one PR). Implementation, the cumulative 16-step scenario and the decisions for the owner are in [M14_REVIEW.md](M14_REVIEW.md); the user guide is [DOCUMENTATION.md](DOCUMENTATION.md). Not merged or accepted; M15, M16 and the AI milestones not started. #39 and #51 remain open. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
+- **Latest accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
+- **In review:** M15 layouts on branch `m15-layouts` (one PR): implementation, cumulative 16-step scenario, decisions and limitations in [M15_REVIEW.md](M15_REVIEW.md); guide [LAYOUTS.md](LAYOUTS.md). Not merged or accepted; M16 not started. #39 and #51 remain open. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
@@ -37,7 +38,7 @@ merged PR.
     retain recorded conditions and cold/warm timing and RSS evidence before first production release.
 - **M9 input:** PR #32 (component library, draft) was reconciled ([M9_RECONCILIATION.md](M9_RECONCILIATION.md)) and selectively reused; it was closed without merging on 30 Nov 2026 after M9 acceptance.
 
-## M14 documentation set (in review)
+## M14 documentation set (accepted)
 
 - **Model:** `ecad_model::documentation` — documents keyed by (kind, scope, sheet) with UUID v5
   page ids, settings (languages, required kinds, device data, change-report baseline, labels),
@@ -55,6 +56,24 @@ merged PR.
   M13 retrofit; shares `prepared_retrofit_original` and `retrofit::extension` with the M13
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
+
+## M15 layouts (in review)
+
+- **Model:** `ecad_model::panel` (layout kinds, locations, margins, turned items, mechanical and
+  location items, `CableRoute`) and `ecad_model::layouts` (sizes from products, clearances,
+  rail mounting, cut-outs, target layouts and "not placed yet", free rail space and the
+  explicit placement plan, cable ends and lengths, `layout_findings`). Product cut-outs:
+  `ecad_model::product::Cutout`. Format 8 with `cable-routes.json`.
+- **Checks:** the layout findings are `ecad-rules` check rules; blocking ones are errors, so
+  the common release gate blocks on them.
+- **Interfaces:** registry module `registry/layouts.rs` (queries `layout_status`,
+  `layout_items`, `cable_lengths`; edits; global `place_unplaced`); `session/layouts.rs`
+  (layout edits, previewed placement, cross-probing `ShowOnLayout` / `ShowInSchematic`); the
+  app's layout side panel; `ecad layout`; reports `cable-lengths.csv`; the M14 cable list
+  document gains length columns with a machine layout or entered length.
+- **Tests:** `tests/acceptance/tests/lifecycle/layouts.rs` (cumulative 16 steps on the
+  retrofit), `tests/acceptance/tests/layouts.rs`, `ecad_model::layouts` unit tests, CLI test.
+- **Open decisions and limitations:** [M15_REVIEW.md](M15_REVIEW.md).
 
 ## How to build and test
 

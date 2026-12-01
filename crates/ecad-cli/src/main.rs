@@ -94,6 +94,13 @@ usage:
   ecad verify <project-dir> [--json]
       Compare the folder with its committed manifest: outside changes, missing, damaged
       and unexpected files. Exit 1 if it doesn't match.
+  ecad layout <project-dir> [--json]
+      The layouts (M15): every plate, door and machine layout with its location, the
+      not-placed-yet equipment and where it belongs, the layout findings (plate-full,
+      rail-full, overlaps, clearances, mounting, cut-outs, missing geometry, incomplete cable
+      routes) and the cable lengths. Exit 1 with a blocking finding. Edits through
+      `ecad run <dir> place_on_layout page=L1 device=-K1 x=50 y=80`, `set_cable_route`,
+      `set_cable_lengths` …; `place_unplaced` is global: a dry run here, approved in the app.
   ecad docs <project-dir> [--json]
       The documentation set (M14): every document sheet as current, stale, missing,
       orphaned or deleted, and the documentation findings. Generation is a global operation:
@@ -665,6 +672,58 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&["--apply", "--json"])?;
             let v = op_args(op, kv)?;
             automate(dir, op, v, &a, args)
+        }
+        ["layout", dir] => {
+            flags(&["--json"])?;
+            let d = Path::new(dir);
+            let project = load(d)?;
+            let status = ecad_editor::registry::query(&project, "layout_status", &serde_json::json!({}))?;
+            let lengths = ecad_editor::registry::query(&project, "cable_lengths", &serde_json::json!({}))?;
+            let blocking = status["blocking"].as_u64().unwrap_or(0);
+            if a.json {
+                println!("{}", serde_json::json!({ "layouts": status, "cables": lengths["cables"] }));
+            } else {
+                for l in status["layouts"].as_array().into_iter().flatten() {
+                    println!(
+                        "{:<6} {:<8} {} x {} mm  {}",
+                        l["page"].as_str().unwrap_or(""),
+                        l["kind"].as_str().unwrap_or(""),
+                        l["width"],
+                        l["height"],
+                        l["location"].as_str().unwrap_or("(no location)")
+                    );
+                }
+                for n in status["not_placed"].as_array().into_iter().flatten() {
+                    println!(
+                        "not placed: {} → {}",
+                        n["device"].as_str().unwrap_or(""),
+                        n["layout"].as_str().unwrap_or("no layout")
+                    );
+                }
+                for f in status["findings"].as_array().into_iter().flatten() {
+                    let sev = if f["blocking"] == true { "error" } else { "warning" };
+                    println!(
+                        "{sev}: {}: {}: {}",
+                        f["page"].as_str().unwrap_or(""),
+                        f["rule"].as_str().unwrap_or(""),
+                        f["message"].as_str().unwrap_or("")
+                    );
+                }
+                for c in lengths["cables"].as_array().into_iter().flatten().filter(|c| c["state"] != "not routed") {
+                    let m = |v: &serde_json::Value| {
+                        v.as_f64().map(|v| format!("{:.2} m", v / 1000.0)).unwrap_or_else(|| "unknown".into())
+                    };
+                    println!(
+                        "cable {} {}: route {}, total {}, installed {}",
+                        c["cable"].as_str().unwrap_or(""),
+                        c["state"].as_str().unwrap_or(""),
+                        m(&c["route_mm"]),
+                        m(&c["total_mm"]),
+                        m(&c["installed_mm"])
+                    );
+                }
+            }
+            Ok(if blocking == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["docs", dir] => {
             flags(&["--json"])?;

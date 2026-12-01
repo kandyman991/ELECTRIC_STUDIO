@@ -137,7 +137,7 @@ Six layers, each with one owner of its facts. Arrows mean "refers to".
 | | **Wire graphics**: how a wire is drawn on a page | Bend, which drawings it joins | Wire, functions, node drawings |
 | | **Layout item** (exists): rail, duct, device footprint, cut-out | Position, length | Device, product, page |
 | | **CAD geometry**: lines, arcs, polylines, text, dimensions, hatches, blocks, on layers (section 8) | The geometry | Page, symbol, product, or block |
-| | **Generated page** | Its settings, and (M14, proposed amendment pending owner decision) its last generated content and a person's refinements, for the three-way merge (D10); content is regenerated from the model | Report kind |
+| | **Generated page** | Its settings, and (M14, approved amendment) its last generated content and a person's refinements, for the three-way merge (D10); content is regenerated from the model | Report kind |
 
 Rules:
 
@@ -1725,14 +1725,15 @@ milestone review:
 
 ### M14 implementation notes (1 Dec 2026)
 
-Implemented within D10, D26–D29, D36, D38, D40 and the common release policy (§11.4). One point
-needs the owner's decision before acceptance (see [M14_REVIEW.md](M14_REVIEW.md)):
+Implemented within D10, D26–D29, D36, D38, D40 and the common release policy (§11.4). M14 was
+formally accepted (PR #59 merged at `706e2f5`, review findings F01–F08 closed); the owner
+approved the amendment below with it:
 
-- **Stored generated content.** Section 3 said a generated page stores only its settings. A
-  documentation page stores its last generated content and the person's refinements
-  separately (`documentation.json`, format 7): without it, D10's three-way rule (refinements
-  kept, conflicts reported, deletions respected), byte-identical unaffected pages and the
-  issued index can't hold. Recommended: amend §3 accordingly.
+- **Stored generated content (approved).** Section 3 said a generated page stores only its
+  settings. A documentation page stores its last generated content and the person's
+  refinements separately (`documentation.json`, format 7): without it, D10's three-way rule
+  (refinements kept, conflicts reported, deletions respected), byte-identical unaffected pages
+  and the issued index can't hold. Section 3 is amended accordingly.
 - **Identity.** A document sheet is (kind, scope, sheet); scope is a terminal strip's device
   id. The page id is a UUID v5 of it, so ids are stable across regeneration, save/load,
   undo/redo, and a deleted document is suppressed by key.
@@ -1753,6 +1754,39 @@ needs the owner's decision before acceptance (see [M14_REVIEW.md](M14_REVIEW.md)
 - **Issued documents.** With a documentation set, releases also issue
   `documentation/index.json` and `documentation/tia-tags.csv` (deterministic, CSV rather than
   the export's `.xlsx`). Retrieval checks every document against its record before writing.
+
+### M15 implementation notes (1 Dec 2026)
+
+Implemented within D10, D11, D23, D25, the stable numbering and incremental-modification rules
+(section 12) and the common release policy. See [LAYOUTS.md](LAYOUTS.md) and
+[M15_REVIEW.md](M15_REVIEW.md).
+
+- **One layout model, extended.** The M5 plate (`Panel`, `PanelItem`) gains a kind (plate,
+  door, machine), the canonical location it shows, a margin (usable area), a half-turn
+  (`turned`, with `vertical` the four orientations), mechanical-product and location items,
+  and cable routes (`cable-routes.json`) with an entered allowance and installed length.
+  Format 8 marks them; projects without them keep their format and bytes.
+- **Geometry from products only.** Footprints and front views are product width × height;
+  clearances are the products' per-side clearances, turned with the item; door cut-outs and
+  mounting holes are a typed product field (`cutout`). A missing size or cut-out is a
+  finding, never a guess. C1/C2 (general CAD tools and geometry editors, DXF/SVG import) are
+  not built yet; M15 uses the existing renderer, grid and rail snapping, and alignment as an
+  explicit operation.
+- **Where equipment belongs.** A device belongs on the layout showing its location or nearest
+  ancestor (the door for a door-mounted device). The "not placed yet" list is derived from the
+  model, so it persists through save, reopen, undo and baselines.
+- **Nothing moves by itself.** Positions change only by a person's edit of that item, or by the
+  explicit global `place_unplaced` (previewed, confirmed, first free rail position, never
+  moving a placed item). Regeneration, replacement, removal and opening never place or move.
+  Replacement keeps the position and lists what no longer fits.
+- **Checks in the common gate.** Layout findings are check rules: `plate-full`, `rail-full`,
+  `invalid-mounting` and `invalid-cutout` are errors (release blockers); `layout-clearance`,
+  `unplaced`, `route-incomplete`, `mechanical-not-in-bom`, `layout-location` and the M5 rules
+  `panel-overlap`, `panel-off-plate` and `missing-geometry` (formerly `panel-no-size`) are
+  warnings.
+- **Cable lengths.** Calculated only along a complete route (from the outline at one end to the
+  other's, the cable's devices at those two places), in mm, reported in metres; the entered
+  allowance and installed length are always separate columns.
 
 ## Decision record
 

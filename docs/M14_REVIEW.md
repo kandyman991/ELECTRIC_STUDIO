@@ -1,7 +1,10 @@
 # M14 documentation set — implementation evidence
 
-Branch `m14-documentation-set` from `b06c548` (M13, PR #58, merged and accepted). One PR;
-not merged or accepted by the implementer. User guide: [DOCUMENTATION.md](DOCUMENTATION.md).
+Branch `m14-documentation-set` from `b06c548` (M13, PR #58, merged and accepted). **Formally
+accepted:** PR #59 merged at `706e2f5` after independent review (F01–F08 corrected in
+`c40acbb`), 539 local tests and six exact-head checks; decision 1 (stored generated content)
+approved as an architecture amendment. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140). User guide:
+[DOCUMENTATION.md](DOCUMENTATION.md).
 
 ## What was built
 
