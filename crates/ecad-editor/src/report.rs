@@ -273,10 +273,15 @@ pub fn regenerate(project: &Project, kind: &str) -> Option<Vec<u8>> {
         let formats = ecad_view::Formats { pdf: name.ends_with(".pdf"), dxf: false, dwg: false, png: false };
         return ecad_view::drawing_files(project, formats).ok()?.into_iter().find(|(n, _)| n == name).map(|(_, b)| b);
     }
-    None
+    match kind {
+        "documentation:index" => crate::documents::index_json(project).ok(),
+        "documentation:tia-tags" => Some(crate::documents::tia_csv(project).into_bytes()),
+        _ => None,
+    }
 }
 
-/// The documents issued with a released baseline: every report and the drawings as PDF.
+/// The documents issued with a released baseline: every report and the drawings as PDF, plus
+/// the documentation index and TIA tag table when the project has a documentation set.
 pub fn issue_documents(project: &Project) -> Result<Vec<(String, String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     for (name, csv) in ecad_reports::all_csv(project).map_err(|e| e.to_string())? {
@@ -286,6 +291,21 @@ pub fn issue_documents(project: &Project) -> Result<Vec<(String, String, Vec<u8>
     let formats = ecad_view::Formats { pdf: true, dxf: false, dwg: false, png: false };
     for (name, bytes) in ecad_view::drawing_files(project, formats).map_err(|e| e.to_string())? {
         out.push((format!("drawings/{name}"), format!("drawings:{name}"), bytes));
+    }
+    // M14: a project with a documentation set issues its index and the TIA Portal tag table
+    // (the drawings above already hold every documentation page). Projects without one issue
+    // exactly what they did before.
+    if !project.documentation.is_empty() {
+        out.push((
+            "documentation/index.json".into(),
+            "documentation:index".into(),
+            crate::documents::index_json(project)?,
+        ));
+        out.push((
+            "documentation/tia-tags.csv".into(),
+            "documentation:tia-tags".into(),
+            crate::documents::tia_csv(project).into_bytes(),
+        ));
     }
     Ok(out)
 }

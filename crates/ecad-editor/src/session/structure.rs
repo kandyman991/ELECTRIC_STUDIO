@@ -181,7 +181,7 @@ impl Session {
 
     /// Preview `commands` against the project; apply them at once (one undo step) unless they
     /// relabel devices, touch safety, or `always` asks for the preview.
-    fn stage_edit(&mut self, title: &str, commands: Vec<Command>, mut notes: Vec<String>, always: bool) {
+    pub(super) fn stage_edit(&mut self, title: &str, commands: Vec<Command>, mut notes: Vec<String>, always: bool) {
         let project = self.editor.project();
         let mut after = project.clone();
         if let Err(e) = after.apply(Command::Batch(commands.clone())) {

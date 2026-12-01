@@ -185,7 +185,7 @@ impl Session {
         let Some(revision) = self.lifecycle_review_token() else {
             return;
         };
-        let gate = ecad_rules::release::validate(self.editor.project());
+        let gate = crate::documents::release(self.editor.project(), Some(&self.dir));
         let mut lines = vec![gate.summary(), ecad_rules::release::NOTE.to_owned()];
         if let Some(open) = self.lifecycle.status.as_ref().and_then(|s| s.open.clone()) {
             lines.push(format!("Releases package {} ({})", open.title, open.status));

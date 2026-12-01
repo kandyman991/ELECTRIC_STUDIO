@@ -12,6 +12,7 @@ use ecad_model::{Direction, Graphic, PageId, Point, Project, Role};
 use std::sync::Arc;
 
 pub mod clash;
+mod document;
 mod panel;
 mod place;
 pub mod underlay;
@@ -287,6 +288,11 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
     let mut d = Drawing::new_metric();
     let err = |e: cadcraft_doc::DocError| ViewError::Drawing(e.to_string());
     draw_sheet(&mut d, project, page)?;
+    // A documentation page shows its generated table (M14).
+    if let Some(doc) = project.documentation.pages.get(&page) {
+        document::draw(&mut d, project, page, doc)?;
+        return Ok(d);
+    }
     // A layout page shows its mounting plate at scale instead of a schematic.
     if let Some(panel) = project.panels.get(&page) {
         panel::draw(&mut d, project, page, *panel)?;
@@ -382,6 +388,29 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
         let mut lines =
             if sym.role == Role::Main { Vec::new() } else { cross_reference_lines(project, f.id, sym.role)? };
         lines.extend(ecad_model::generation::device_labels(f).map(str::to_owned));
+        // Device data on drawings (M14, opt-in): the description in the printed language(s)
+        // and the ordered product, when the generator hasn't already shown it.
+        if project.documentation.settings.device_data
+            && matches!(sym.role, Role::Main | Role::Single)
+            && let Ok(device) = project.device(f.device)
+        {
+            {
+                let text =
+                    project.doc_text(ecad_model::documentation::TranslationKey::Device(device.id), &device.description);
+                if !text.is_empty() {
+                    lines.push(text);
+                }
+                for r in &device.parts {
+                    if let Some(part) = project.parts.get(&r.product) {
+                        let label =
+                            if part.is_placeholder() { project.doc_label("to be selected") } else { part.label() };
+                        if !lines.contains(&label) {
+                            lines.push(label);
+                        }
+                    }
+                }
+            }
+        }
         tagged.push(Tagged {
             id: f.id,
             symbol: block_name(&f.symbol, f.mirrored),

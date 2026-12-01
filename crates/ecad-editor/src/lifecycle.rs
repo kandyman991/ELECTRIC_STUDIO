@@ -475,7 +475,7 @@ pub fn release(
         }
     };
     // The shared release gate (AI0): the same policy as `ecad check --release` and the app.
-    let gate = ecad_rules::release::validate(&project);
+    let gate = crate::documents::release(&project, Some(dir));
     if !gate.releasable() {
         return Err(format!("release refused by the release gate: {}", gate.summary()));
     }

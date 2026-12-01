@@ -80,6 +80,29 @@ struct App {
     /// The engineering states window (S1) and its fields.
     show_states: bool,
     states: StatesFields,
+    /// The documentation window (M14) and its fields.
+    show_docs: bool,
+    docs: DocsFields,
+}
+
+/// The documentation window's buffers (M14).
+#[derive(Default)]
+struct DocsFields {
+    kinds: String,
+    strip: String,
+    primary: String,
+    secondary: String,
+    print: String,
+    key: String,
+    text: String,
+    page: String,
+    row: String,
+    column: String,
+    cell: String,
+    export_dir: String,
+    baseline: String,
+    issued_dir: String,
+    loaded: bool,
 }
 
 /// The engineering states window's buffers (S1).
@@ -425,6 +448,20 @@ impl App {
                 self.show_states = !self.show_states;
                 if self.show_states {
                     self.send(UiEvent::RefreshLifecycle);
+                }
+            }
+            let docs = match &frame.documentation.status {
+                Some(s) if !s.consistent => egui::RichText::new("Documents: not current").color(WARNING),
+                _ => egui::RichText::new("Documents"),
+            };
+            if ui
+                .selectable_label(self.show_docs, docs)
+                .on_hover_text("The documentation set: generate, preview, languages, stale documents, export, issued documents")
+                .clicked()
+            {
+                self.show_docs = !self.show_docs;
+                if self.show_docs {
+                    self.send(UiEvent::RefreshDocumentation);
                 }
             }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
@@ -2479,6 +2516,181 @@ impl App {
         }
     }
 
+    /// The documentation set (M14): its documents and their state, generation (previewed and
+    /// confirmed like any generated change), page preview (a document page is an ordinary
+    /// page: show it), languages and translations, working export and issued documents.
+    fn docs_window(&mut self, ctx: &egui::Context, frame: &Frame) {
+        let mut open = self.show_docs;
+        let mut events = Vec::new();
+        let d = &frame.documentation;
+        let f = &mut self.docs;
+        if !f.loaded {
+            f.primary = d.primary.clone();
+            f.secondary = d.secondary.clone();
+            f.print = d.print.clone();
+            f.loaded = true;
+        }
+        egui::Window::new("Documentation").open(&mut open).default_size([680.0, 560.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Kinds");
+                ui.text_edit_singleline(&mut f.kinds)
+                    .on_hover_text("Empty for all, or comma-separated: cover, contents, bom, terminals, cables, plc-io, legend, change-report, consistency");
+                ui.label("Strip");
+                ui.text_edit_singleline(&mut f.strip).on_hover_text("Only this terminal strip's diagram");
+                if ui.button("Generate / regenerate…").clicked() {
+                    events.push(UiEvent::GenerateDocumentation { kinds: f.kinds.clone(), strip: f.strip.clone() });
+                }
+                if ui.button("Check").clicked() {
+                    events.push(UiEvent::RefreshDocumentation);
+                }
+            });
+            ui.small("Generation is previewed first and applied as one undo step; nothing else on any page changes.");
+            match &d.status {
+                Some(s) => {
+                    ui.colored_label(
+                        if s.consistent { ui.visuals().text_color() } else { WARNING },
+                        if s.consistent { "Every document current, no blocking finding" } else { "Documents to regenerate or findings to resolve" },
+                    );
+                    egui::ScrollArea::vertical().id_salt("doc-sheets").max_height(160.0).show(ui, |ui| {
+                        for (key, page, state) in &s.sheets {
+                            ui.horizontal(|ui| {
+                                let text = format!("{:<8} {:<9} {key}", page, state);
+                                let label = if state == "current" { egui::RichText::new(text) } else { egui::RichText::new(text).color(WARNING) };
+                                if !page.is_empty() && ui.link(label).clicked() {
+                                    if let Some(row) = d.pages.iter().find(|r| r.page == *page) {
+                                        events.push(UiEvent::ShowPage { id: row.id });
+                                    }
+                                } else if page.is_empty() {
+                                    ui.monospace(format!("{:<8} {state:<9} {key}", "-"));
+                                }
+                            });
+                        }
+                        for (severity, rule, message) in &s.findings {
+                            ui.colored_label(WARNING, format!("{severity}: {rule}: {message}"));
+                        }
+                        for n in &s.notes {
+                            ui.small(n);
+                        }
+                    });
+                }
+                None => {
+                    ui.label("Press Check to see which documents are current, stale, missing or orphaned.");
+                }
+            }
+            ui.separator();
+            ui.collapsing(format!("Pages ({})", d.pages.len()), |ui| {
+                for r in &d.pages {
+                    ui.horizontal(|ui| {
+                        if ui.link(format!("{}  {}", r.page, r.document)).clicked() {
+                            events.push(UiEvent::ShowPage { id: r.id });
+                        }
+                        if r.refined > 0 {
+                            ui.small(format!("{} refined", r.refined));
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Page");
+                    ui.text_edit_singleline(&mut f.page);
+                    ui.label("Row");
+                    ui.text_edit_singleline(&mut f.row);
+                    ui.label("Column");
+                    ui.text_edit_singleline(&mut f.column);
+                });
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.cell).on_hover_text("A person's text for that cell; empty restores the generated one");
+                    if ui.button("Refine cell").clicked() {
+                        let mut args = serde_json::json!({ "page": f.page, "row": f.row, "column": f.column });
+                        if !f.cell.is_empty() {
+                            args["text"] = serde_json::json!(f.cell);
+                        }
+                        events.push(UiEvent::Documentation { op: "set_document_cell".into(), args });
+                    }
+                    if ui.button("Delete page").clicked() {
+                        events.push(UiEvent::Documentation { op: "remove_document_page".into(), args: serde_json::json!({ "page": f.page }) });
+                    }
+                });
+            });
+            ui.collapsing("Languages and translations", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Primary");
+                    ui.add(egui::TextEdit::singleline(&mut f.primary).desired_width(40.0));
+                    ui.label("Second");
+                    ui.add(egui::TextEdit::singleline(&mut f.secondary).desired_width(40.0));
+                    egui::ComboBox::from_id_salt("doc-print").selected_text(f.print.clone()).show_ui(ui, |ui| {
+                        for v in ["primary", "secondary", "both"] {
+                            ui.selectable_value(&mut f.print, v.to_owned(), v);
+                        }
+                    });
+                    if ui.button("Set").clicked() {
+                        events.push(UiEvent::Documentation {
+                            op: "set_documentation_language".into(),
+                            args: serde_json::json!({ "primary": f.primary, "secondary": f.secondary, "print": f.print }),
+                        });
+                    }
+                    let mut data = d.device_data;
+                    if ui.checkbox(&mut data, "Device data on drawings").changed() {
+                        events.push(UiEvent::Documentation {
+                            op: "set_documentation_language".into(),
+                            args: serde_json::json!({ "device_data": if data { "on" } else { "off" } }),
+                        });
+                    }
+                });
+                ui.small("Identifiers, PLC addresses, order numbers and technical values are never translated.");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.key).on_hover_text("device:-K1, channel:I1.0, cable:-W1");
+                    ui.text_edit_singleline(&mut f.text).on_hover_text("Second-language text; empty clears it");
+                    if ui.button("Translate").clicked() {
+                        let mut args = serde_json::json!({ "key": f.key });
+                        if !f.text.is_empty() {
+                            args["text"] = serde_json::json!(f.text);
+                        }
+                        events.push(UiEvent::Documentation { op: "set_translation".into(), args });
+                    }
+                });
+                if !d.missing_translations.is_empty() {
+                    ui.label(format!("{} texts without a translation (printed in the primary language):", d.missing_translations.len()));
+                    egui::ScrollArea::vertical().id_salt("doc-missing").max_height(100.0).show(ui, |ui| {
+                        for (key, what) in &d.missing_translations {
+                            if ui.link(what).on_hover_text(key).clicked() {
+                                f.key = key.clone();
+                            }
+                        }
+                    });
+                }
+            });
+            ui.collapsing("Export and issued documents", |ui| {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.export_dir).on_hover_text("Folder for the working documents");
+                    if ui.add_enabled(!f.export_dir.trim().is_empty(), egui::Button::new("Export working documents")).clicked() {
+                        events.push(UiEvent::ExportDocumentation { dir: f.export_dir.clone().into() });
+                    }
+                });
+                ui.small("A working export is a draft: issued documents come only from a release.");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut f.baseline).on_hover_text("Released baseline name or id");
+                    if ui.button("List issued").clicked() {
+                        events.push(UiEvent::IssuedDocuments { baseline: f.baseline.clone(), dir: None });
+                    }
+                    ui.text_edit_singleline(&mut f.issued_dir).on_hover_text("Folder to write them to");
+                    if ui.add_enabled(!f.issued_dir.trim().is_empty(), egui::Button::new("Retrieve as issued")).clicked() {
+                        events.push(UiEvent::IssuedDocuments { baseline: f.baseline.clone(), dir: Some(f.issued_dir.clone().into()) });
+                    }
+                });
+                if let Some((label, files)) = &d.issued {
+                    ui.label(label);
+                    for (name, sha, size) in files {
+                        ui.monospace(format!("{}  {size:>9}  {name}", &sha[..sha.len().min(16)]));
+                    }
+                }
+            });
+        });
+        self.show_docs = open;
+        for e in events {
+            self.send(e);
+        }
+    }
+
     /// Outside changes found at opening (D43): restore the committed files or accept them.
     fn reconcile(&mut self, ui: &mut egui::Ui, r: &ecad_editor::session::ReconcileInfo) {
         ui.colored_label(ERROR, format!("Changed outside Electric Studio: {}", r.summary));
@@ -2745,6 +2957,9 @@ impl eframe::App for App {
             if self.show_states {
                 self.states_window(&ctx, &frame);
             }
+            if self.show_docs {
+                self.docs_window(&ctx, &frame);
+            }
             if frame.close && !self.close_sent {
                 self.close_sent = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2818,6 +3033,8 @@ fn main() -> eframe::Result {
                 library_fields: LibraryFields::default(),
                 show_states: false,
                 states: StatesFields::default(),
+                show_docs: false,
+                docs: DocsFields::default(),
             }))
         }),
     )

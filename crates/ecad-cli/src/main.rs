@@ -94,6 +94,13 @@ usage:
   ecad verify <project-dir> [--json]
       Compare the folder with its committed manifest: outside changes, missing, damaged
       and unexpected files. Exit 1 if it doesn't match.
+  ecad docs <project-dir> [--json]
+      The documentation set (M14): every document sheet as current, stale, missing,
+      orphaned or deleted, and the documentation findings. Generation is a global operation:
+      `ecad run <dir> generate_documentation [kinds=bom,terminals] [strip=-X1]` previews it;
+      `ecad prepare` stores it for approval in the app. Language and translations:
+      `ecad run <dir> set_documentation_language secondary=de print=both`,
+      `ecad run <dir> set_translation key=device:-K1 text=...`.
   ecad check <project-dir> --release
       The shared release validation: exit 1 if anything blocks a release.
   ecad demo <out-dir>
@@ -303,7 +310,7 @@ fn operations(json: bool) -> Result<ExitCode, String> {
 
 fn release(dir: &Path, json: bool) -> Result<ExitCode, String> {
     let project = load(dir)?;
-    let r = ecad_rules::release::validate(&project);
+    let r = ecad_editor::documents::release(&project, Some(dir));
     let revision = ecad_project::state::committed(dir).map_err(|e| e.to_string())?;
     if json {
         println!(
@@ -526,7 +533,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let (formats, reports) = selection(a.only.as_deref())?;
             let project = load(Path::new(dir))?;
             if a.release {
-                let r = ecad_rules::release::validate(&project);
+                let r = ecad_editor::documents::release(&project, Some(Path::new(dir)));
                 if !r.releasable() {
                     return Err(format!("not exported for release: {}", r.summary()));
                 }
@@ -658,6 +665,27 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&["--apply", "--json"])?;
             let v = op_args(op, kv)?;
             automate(dir, op, v, &a, args)
+        }
+        ["docs", dir] => {
+            flags(&["--json"])?;
+            let d = Path::new(dir);
+            let project = load(d)?;
+            let s = ecad_editor::documents::status(&project, Some(d), &ecad_project::state::Quiet)?;
+            if a.json {
+                println!("{}", serde_json::to_value(&s).map_err(|e| e.to_string())?);
+            } else {
+                for sheet in &s.sheets {
+                    println!("{:<8} {:<10} {}", sheet.page.as_deref().unwrap_or("-"), sheet.state, sheet.key);
+                }
+                for f in &s.findings {
+                    println!("{}: {}: {}", if f.blocking { "error" } else { "warning" }, f.rule, f.message);
+                }
+                for n in &s.notes {
+                    println!("note: {n}");
+                }
+                println!("{}", if s.consistent { "documentation consistent" } else { "documentation not consistent" });
+            }
+            Ok(if s.consistent { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["operations"] => {
             flags(&["--json"])?;

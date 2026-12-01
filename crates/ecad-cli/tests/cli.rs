@@ -583,3 +583,59 @@ fn circuit_template_catalogue_publishes_and_prepares_a_bound_revision() {
     assert_eq!(proposal["impact"]["wires"].as_array().unwrap().len(), 2);
     assert_eq!(ecad_project::load(&project_dir).unwrap(), before);
 }
+
+#[test]
+fn documentation_status_preview_and_issued_documents_from_the_command_line() {
+    use ecad_editor::change::Actor;
+    use ecad_editor::lifecycle::{self, BaselineOptions};
+    let root = tempfile::tempdir().unwrap();
+    let dir = sample(root.path(), "start");
+    let d = Path::new(&dir);
+    // No documentation set: nothing required, consistent.
+    let o = ecad(&["docs", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("missing") && text(&o).ends_with("documentation consistent\n"), "{}", text(&o));
+    // Generation is a global operation: a dry run previews; --apply is refused.
+    let o = ecad(&["run", &dir, "generate_documentation"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("dry run"), "{}", text(&o));
+    let o = ecad(&["run", &dir, "generate_documentation", "--apply"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    // A person generates it in the app; then the CLI reports it current.
+    let mut s = ecad_editor::session::Session::open(d).unwrap();
+    s.handle(ecad_editor::session::UiEvent::GenerateDocumentation { kinds: String::new(), strip: String::new() });
+    s.handle(ecad_editor::session::UiEvent::ConfirmStructureChange);
+    s.handle(ecad_editor::session::UiEvent::Save);
+    let o = ecad(&["docs", &dir, "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v["sheets"].as_array().unwrap().iter().all(|x| x["state"] == "current"), "{v}");
+    // The release check is the common gate with the documentation rules.
+    let o = ecad(&["check", &dir, "--release"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // Issued documents: listed and handed out byte for byte.
+    let person = Actor::Person { user: "engineer".into() };
+    let r = lifecycle::review_token(d).unwrap();
+    let (b, _) =
+        lifecycle::release(d, &person, &r, &BaselineOptions { name: "R1".into(), ..Default::default() }).unwrap();
+    let o = ecad(&["baseline", "issued", &dir, "R1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("documentation/index.json"), "{}", text(&o));
+    let out = root.path().join("issued");
+    let o = ecad(&["baseline", "issued", &dir, "R1", out.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o));
+    for doc in &b.issued {
+        let bytes = std::fs::read(out.join(&doc.name)).unwrap();
+        assert_eq!(ecad_project::state::sha256(&bytes), doc.sha256, "{}", doc.name);
+    }
+    // A damaged issued document fails the retrieval and the release check.
+    let victim = &b.issued.iter().find(|x| x.name == "documentation/tia-tags.csv").unwrap().sha256;
+    let path = ["objects", ".ecad/objects"].iter().map(|p| d.join(p).join(victim)).find(|p| p.exists()).unwrap();
+    std::fs::write(&path, b"damaged").unwrap();
+    let o = ecad(&["baseline", "issued", &dir, "R1", root.path().join("again").to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!root.path().join("again").exists(), "nothing written");
+    let o = ecad(&["check", &dir, "--release"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("issued-artifact"), "{}", text(&o));
+}

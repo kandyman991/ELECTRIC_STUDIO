@@ -12,7 +12,8 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Latest accepted milestone before PR #58:** M12 circuit templates, PR #57 merged at `2caa580`. M13 F01–F03 corrective implementation complete; formal acceptance requires final exact-head hosted CI and verified merge of PR #58. On acceptance proceed with M14 — Documentation set. See [M13 review](M13_REVIEW.md) and the PR conversation. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
+- **Latest accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
+- **In review:** M14 documentation set on branch `m14-documentation-set` (one PR). Implementation, the cumulative 16-step scenario and the decisions for the owner are in [M14_REVIEW.md](M14_REVIEW.md); the user guide is [DOCUMENTATION.md](DOCUMENTATION.md). Not merged or accepted; M15, M16 and the AI milestones not started. #39 and #51 remain open. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
@@ -35,6 +36,25 @@ merged PR.
   - **Outstanding pre-release gate:** qualified D41 Legion benchmark ([#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39)) when access returns;
     retain recorded conditions and cold/warm timing and RSS evidence before first production release.
 - **M9 input:** PR #32 (component library, draft) was reconciled ([M9_RECONCILIATION.md](M9_RECONCILIATION.md)) and selectively reused; it was closed without merging on 30 Nov 2026 after M9 acceptance.
+
+## M14 documentation set (in review)
+
+- **Model:** `ecad_model::documentation` — documents keyed by (kind, scope, sheet) with UUID v5
+  page ids, settings (languages, required kinds, device data, change-report baseline, labels),
+  translations, refinements and deletion suppression; five documentation commands; `plan` is
+  the deterministic three-way merge. Format 7 stores `documentation.json`.
+- **Generators:** `ecad_editor::documents` builds the nine documents from the model and the
+  existing reports, paginates, computes contents/consistency/cover to a fixed point, reports
+  status and findings, and provides the common release gate with the documentation rules
+  (`documents::release`, through `ecad_rules::release::Context`). Use it for every release
+  path; `ecad_rules::release::validate` alone is the model-only part.
+- **Interfaces:** registry module `registry/documentation.rs`; desktop window "Documentation";
+  `ecad docs`; `ecad baseline issued` lists and hands out issued documents through the checked
+  path.
+- **Tests:** `tests/acceptance/tests/lifecycle/documentation.rs` (cumulative 16 steps on the
+  M13 retrofit; shares `prepared_retrofit_original` and `retrofit::extension` with the M13
+  test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
+- **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
 ## How to build and test
 
@@ -1036,12 +1056,14 @@ built in a separate worktree) and of S1, conveyor workloads:
   a person's) without a button in the app yet; the app offers cancel, which restores the base.
 - Deviations are entered as registry operations (JSON) in the app; no dedicated editor.
 - Issued documents are the CSV reports and the drawings PDF; DXF/DWG and the TIA table are not
-  stored with releases yet (M14 adds generated documentation pages).
+  stored with releases yet (M14 adds generated documentation pages; with a documentation set
+  the TIA tag table is issued as `documentation/tia-tags.csv`).
 - The as-built of a deviation that conflicts with a later revision being edited is correct; the
   working project is then reported for reconciliation in the open package, not merged.
 - Reopen conflicts are per entity (a device, a wire, a page): two compatible edits to different
   fields of the same entity are reported as a conflict, never merged silently.
-- Change-report wording is English text, as other reports; M14 makes it a generated page.
+- Change-report wording is English text, as other reports; M14 makes it a generated page
+  (labels translatable).
 - Desktop UI is functional, not polished; manual desktop acceptance on Windows remains
   unverified, as for M9. #39 and #51 remain pre-release follow-ups.
 

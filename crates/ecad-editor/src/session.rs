@@ -254,6 +254,33 @@ pub enum UiEvent {
     ReviewReopenPackage {
         package: String,
     },
+    /// Work out the documentation set's state (M14): current, stale, missing, orphaned.
+    RefreshDocumentation,
+    /// Preview generating or regenerating the documentation set (comma-separated kinds, a
+    /// terminal strip; empty for everything). Confirm with [`UiEvent::ConfirmStructureChange`].
+    GenerateDocumentation {
+        #[serde(default)]
+        kinds: String,
+        #[serde(default)]
+        strip: String,
+    },
+    /// A documentation edit named as the registry names it (`set_documentation_language`,
+    /// `set_translation`, `set_document_cell`, `remove_document_page`, `restore_document`).
+    Documentation {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
+    /// Export the working documentation (a draft) to a folder.
+    ExportDocumentation {
+        dir: PathBuf,
+    },
+    /// List a baseline's issued documents, or write them to `dir` exactly as issued.
+    IssuedDocuments {
+        baseline: String,
+        #[serde(default)]
+        dir: Option<PathBuf>,
+    },
     /// Confirm the engineering-state review waiting (approve, release, install, cancel, reopen).
     ConfirmLifecycle,
     DismissLifecycle,
@@ -729,6 +756,8 @@ pub struct Frame {
     pub committed: String,
     /// Baselines, the modification package and reviews waiting (S1).
     pub lifecycle: lifecycle::LifecycleInfo,
+    /// The documentation set (M14).
+    pub documentation: documentation::DocumentationInfo,
     /// The window may close now.
     pub close: bool,
 }
@@ -815,14 +844,18 @@ pub struct Session {
     renumbering_effects: (Vec<(String, String, String)>, Vec<String>),
     /// Engineering states (S1).
     lifecycle: lifecycle::State,
+    /// The documentation window (M14).
+    documentation: documentation::State,
 }
 
+mod documentation;
 mod library;
 mod lifecycle;
 mod products;
 mod requirements;
 mod review;
 mod structure;
+pub use documentation::{DocumentPageRow, DocumentationInfo, StatusView as DocumentationStatus};
 pub use lifecycle::{LifecycleInfo, LifecycleReview};
 pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
 pub use requirements::RequirementRow;
@@ -912,6 +945,7 @@ impl Session {
             library_problems: Vec::new(),
             renumbering_effects: Default::default(),
             lifecycle: Default::default(),
+            documentation: Default::default(),
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -1104,6 +1138,11 @@ impl Session {
             UiEvent::ReviewCancelPackage => self.review_cancel(),
             UiEvent::ReviewReopenPackage { package } => self.review_reopen(&package),
             UiEvent::ConfirmLifecycle => self.confirm_lifecycle(),
+            UiEvent::RefreshDocumentation => self.refresh_documentation(),
+            UiEvent::GenerateDocumentation { kinds, strip } => self.generate_documentation(&kinds, &strip),
+            UiEvent::Documentation { op, args } => self.documentation_edit(&op, &args),
+            UiEvent::ExportDocumentation { dir } => self.export_documentation(&dir),
+            UiEvent::IssuedDocuments { baseline, dir } => self.issued_documents(&baseline, dir.as_deref()),
             UiEvent::DismissLifecycle => self.dismiss_lifecycle(),
             UiEvent::ShowChangeReport { since } => self.show_change_report(&since),
             UiEvent::ArchiveProject { file } => self.archive_project(&file),
@@ -1453,6 +1492,7 @@ impl Session {
         self.dir = dir;
         self.panning = None;
         self.lifecycle = Default::default();
+        self.documentation = Default::default();
         self.after_open();
         self.note_conversion();
         self.fit();
@@ -2061,6 +2101,7 @@ impl Session {
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
             lifecycle: self.lifecycle_info(),
+            documentation: self.documentation_info(),
             tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),

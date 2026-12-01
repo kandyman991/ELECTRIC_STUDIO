@@ -4,7 +4,7 @@
 resolved (D45–D48 approved by the owner during the M9 review, 29 Nov 2026). M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
 AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
-after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 formally accepted (1 Dec 2026, PR #55); M11 formally accepted (1 Dec 2026, PR #56); M12 accepted on verified merge of PR #57 at 2caa580; M13 corrective implementation complete, acceptance gated on final validation and verified merge of PR #58. D44: numbering
+after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 formally accepted (1 Dec 2026, PR #55); M11 formally accepted (1 Dec 2026, PR #56); M12 accepted on verified merge of PR #57 at 2caa580; M13 accepted on verified merge of PR #58 at b06c548; M14 documentation set implemented, acceptance gated on independent review, exact-head CI and the owner's decisions in [M14_REVIEW.md](M14_REVIEW.md). D44: numbering
 stays project-wide by default; section-scoped numbering is the optional S2 milestone.** Pairs with
 [PLATFORM-ARCHITECTURE.md](PLATFORM-ARCHITECTURE.md).
 
@@ -23,7 +23,8 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | S1 baselines, engineering states and change impact | **Accepted:** PR #54 merged at `0005f0c` on 30 Nov 2026 after independent milestone review, F01–F09 corrections and six successful exact-head checks at `7963ee3`. Seven corrective regression tests and the cumulative retrofit passed on Ubuntu and Windows. [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434929751); [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46434930345). See HANDOVER.md "S1 final acceptance"; user guide [ENGINEERING-STATES.md](ENGINEERING-STATES.md). #39 and #51 remain pre-release follow-ups. |
 | M11 equipment requirements | **Accepted:** corrective review F01–F04 closed on `6b29610`, merged as `e356802`. [Final verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308). |
 | M12 circuit templates | **Accepted:** PR #57 merged at `2caa580`. See [review](M12_REVIEW.md) and [Circuit templates](CIRCUIT-TEMPLATES.md). |
-| M13 incremental schematic generation | **Acceptance gate:** F01–F03 corrected in PR #58; cumulative R1–R10 generated installation and full reviewed retrofit transaction validated locally. Acceptance on final exact-head CI and verified merge; M14 follows. See [review](M13_REVIEW.md). |
+| M13 incremental schematic generation | **Accepted:** PR #58 merged at `b06c548` after F01–F03 corrections and exact-head CI. See [review](M13_REVIEW.md). |
+| M14 documentation set | **Implemented, acceptance gate:** generated documents in the frame (cover, contents, BOM, terminal diagrams, cable list, PLC I/O, legend, change report, consistency report), second language, issued documents with releases, documentation rules in the common release gate; cumulative 16-step scenario on the M13 retrofit. Acceptance on independent review, exact-head CI and the owner's decisions. See [evidence](M14_REVIEW.md) and [user guide](DOCUMENTATION.md). |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.

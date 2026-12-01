@@ -8,6 +8,7 @@ pub mod catalogue;
 pub mod connectivity;
 pub mod content_hash;
 pub mod conveyor;
+pub mod documentation;
 pub mod finite;
 pub mod generation;
 pub mod geometry;
