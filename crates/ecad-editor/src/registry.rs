@@ -17,6 +17,7 @@ use ecad_model::policy::AutomationClass;
 use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
+mod allocation;
 pub mod lifecycle;
 pub mod products;
 mod records;
@@ -412,6 +413,7 @@ const CORE: &[Def] = &[
 pub fn defs() -> impl Iterator<Item = &'static Def> {
     CORE.iter()
         .chain(structure::DEFS)
+        .chain(allocation::DEFS)
         .chain(products::DEFS)
         .chain(requirements::DEFS)
         .chain(templates::DEFS)
@@ -585,6 +587,9 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         ));
     }
     validate(def, args)?;
+    if allocation::DEFS.iter().any(|d| d.name == name) {
+        return allocation::lower(p, name, args);
+    }
     if matches!(
         name,
         "instantiate_circuit"

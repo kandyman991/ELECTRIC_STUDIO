@@ -247,19 +247,98 @@ mod retrofit;
 #[path = "lifecycle/generated_original.rs"]
 mod generated_original;
 
+/// Reconstruct both interruption states from the exact real approval transaction
+/// (engineering files, revision manifest, approval and history). This exercises
+/// the production recovery path rather than just saving an equivalent project.
+fn recover_retrofit(
+    before: &[(PathBuf, Vec<u8>)],
+    after: &[(PathBuf, Vec<u8>)],
+    original: &Project,
+    generated: &Project,
+) {
+    use std::collections::BTreeMap;
+    let old: BTreeMap<_, _> = before.iter().map(|(p, b)| (p, b)).collect();
+    let new: BTreeMap<_, _> = after.iter().map(|(p, b)| (p, b)).collect();
+    // Immutable objects are written before the journal and may remain
+    // unreferenced after an interrupted transaction. They are never journal targets.
+    let object = |p: &Path| p.starts_with(".ecad/objects");
+    let replace: Vec<_> =
+        new.iter().filter(|(p, b)| !object(p) && old.get(*p) != Some(*b)).map(|(p, _)| (*p).clone()).collect();
+    let delete: Vec<_> = old.keys().filter(|p| !object(p) && !new.contains_key(*p)).map(|p| (*p).clone()).collect();
+    let objects: Vec<_> =
+        new.iter().filter(|(p, _)| object(p) && !old.contains_key(*p)).map(|(p, b)| (*p, *b)).collect();
+    assert!(replace.iter().any(|p| p.starts_with("approvals")));
+    assert!(replace.iter().any(|p| p.starts_with("changes")));
+    assert!(replace.iter().any(|p| p.starts_with("pages")));
+    for publish in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let write = |path: &Path, bytes: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        for (path, bytes) in before {
+            write(&root.join(path), bytes);
+        }
+        for (path, bytes) in &objects {
+            write(&root.join(path), bytes);
+        }
+        for path in &replace {
+            let staged = root.join(format!("{}{}", path.to_string_lossy(), ecad_project::store::STAGED));
+            write(&staged, new[path]);
+        }
+        if publish {
+            let names =
+                |paths: &[PathBuf]| paths.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
+            write(
+                &root.join(ecad_project::store::JOURNAL),
+                &serde_json::to_vec(&json!({"replace":names(&replace),"delete":names(&delete)})).unwrap(),
+            );
+            // Interrupt after one rename, leaving the rest staged.
+            let first = &replace[0];
+            let stage = root.join(format!("{}{}", first.to_string_lossy(), ecad_project::store::STAGED));
+            if root.join(first).exists() {
+                std::fs::remove_file(root.join(first)).unwrap();
+            }
+            std::fs::rename(stage, root.join(first)).unwrap();
+        }
+        let recovered = ecad_project::load(root).unwrap();
+        assert_eq!(&recovered, if publish { generated } else { original });
+        assert!(state::verify(root, &Quiet).unwrap().clean());
+        assert!(!ecad_project::store::has_staged(root).unwrap());
+        assert!(!root.join(ecad_project::store::JOURNAL).exists());
+        let actual = files(root);
+        let expected = if publish { after } else { before };
+
+        let actual: BTreeMap<_, _> = actual.iter().map(|(p, b)| (p, state::sha256(b))).collect();
+        let mut expected: BTreeMap<_, _> = expected.iter().map(|(p, b)| (p, state::sha256(b))).collect();
+        // A crash before post-commit pruning also retains superseded objects.
+        expected.extend(old.iter().filter(|(p, _)| object(p)).map(|(p, b)| (*p, state::sha256(b))));
+        expected.extend(objects.iter().map(|(p, b)| (*p, state::sha256(b))));
+        let differing: Vec<_> =
+            actual.keys().chain(expected.keys()).filter(|p| actual.get(*p) != expected.get(*p)).collect();
+        assert!(differing.is_empty(), "recovery publish={publish} differing files {differing:?}");
+    }
+}
+
 #[test]
 fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements() {
     use ecad_editor::session::{KeyName, Session, UiEvent};
     use ecad_model::generation::{device_labels, plan_regeneration};
     use ecad_model::product::{ProductKind, Spec, SpecValue};
-    use ecad_model::requirements::{
-        Parameter, ParameterRef, ParameterValue, Requirement, RequirementId, RequirementKind,
-    };
+    use ecad_model::requirements::{ParameterValue, RequirementId};
     use ecad_model::{Command, Point, ProductId};
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let original = generated_original::build();
+    let mut original = generated_original::build();
+    assert_eq!(original.requirements.items.len(), 14);
+    for id in [1, 2, 3, 4, 5, 6, 7, 81, 82, 83, 91, 92, 101, 102] {
+        assert!(original.requirements.device_links.values().any(|r| *r == RequirementId::from_u128(id)));
+    }
+    // Install a hand-refined drawing, not only the pristine generated pages.
+    let refined_wire = *original.connections.keys().next().unwrap();
+    original.apply(Command::SetWireNumber { id: refined_wire, number: Some("W902".into()) }).unwrap();
     ecad_project::save(&original, root).unwrap();
     edit(
         root,
@@ -270,13 +349,32 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     )
     .unwrap();
     let mut verification = Session::open(root).unwrap();
-    verification.handle(UiEvent::Product {
-        op: "verify_requirement".into(),
-        args: json!({"requirement":RequirementId::from_u128(5),"parameter":"motor_current"}),
-    });
-    let frame = verification.frame(None, [0; 3]);
-    assert!(frame.product_change.is_some(), "{}", frame.status);
-    verification.handle(UiEvent::ConfirmProductChange { confirm_safety: true });
+    let verify: Vec<_> = verification
+        .editor()
+        .project()
+        .requirements
+        .items
+        .values()
+        .flat_map(|requirement| {
+            requirement
+                .parameters
+                .keys()
+                .filter(|key| {
+                    requirement.id == RequirementId::from_u128(5) && key.as_str() == "motor_current"
+                        || requirement.kind == ecad_model::requirements::RequirementKind::SafetyEquipment
+                })
+                .map(|key| (requirement.id, key.clone()))
+        })
+        .collect();
+    for (id, key) in verify {
+        verification.handle(UiEvent::Product {
+            op: "verify_requirement".into(),
+            args: json!({"requirement":id,"parameter":key}),
+        });
+        let frame = verification.frame(None, [0; 3]);
+        assert!(frame.product_change.is_some(), "{}", frame.status);
+        verification.handle(UiEvent::ConfirmProductChange { confirm_safety: true });
+    }
     verification.save();
     let gate = ecad_rules::release::validate(&ecad_project::load(root).unwrap());
     assert!(gate.releasable(), "{}", gate.summary());
@@ -290,54 +388,65 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     let bytes = |page: ecad_model::PageId| std::fs::read(root.join(format!("pages/{}.json", page.0))).unwrap();
     let baseline_pages: Vec<_> = original.pages.keys().map(|id| (*id, bytes(*id))).collect();
     lifecycle::open_package(root, &person(), "Second drive and sensors", "Retrofit").unwrap();
-    edit(root, &[("add_section", json!({"designation": "=CONV2"}))]).unwrap();
-    let mut project = ecad_project::load(root).unwrap();
-    let section = project.section_by_designation("=CONV2").unwrap();
-    let [drive, first_sensor, second_sensor] = retrofit::equip(&mut project, section);
+    let before = ecad_project::load(root).unwrap();
+    let canonical = |root: &Path| {
+        ecad_project::store::project_files(root)
+            .unwrap()
+            .into_iter()
+            .map(|name| {
+                let data = std::fs::read(root.join(&name)).unwrap();
+                (name, ecad_project::state::sha256(&data))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before_bytes = canonical(root);
+    let mut project = before.clone();
+    let mut ops = Vec::new();
+    let section = ecad_model::SectionId::from_u128(0x130);
+    retrofit::operation(&mut project, &mut ops, "add_section", json!({"designation":"=CONV2","id":section}));
+    let plc_requirement = &project.requirements.items[&RequirementId::from_u128(3)];
+    let mut updated = serde_json::to_value(plc_requirement).unwrap();
+    // Only the remaining spare counts change; the original hardware stays untouched.
+    updated["parameters"]["reserved_inputs"]["value"] = json!({"type":"count","value":2});
+    updated["parameters"]["reserved_outputs"]["value"] = json!({"type":"count","value":1});
+    for parameter in updated["parameters"].as_object_mut().unwrap().values_mut() {
+        let p = parameter.as_object_mut().unwrap();
+        p.remove("provenance");
+        p.remove("verification");
+    }
+    retrofit::operation(&mut project, &mut ops, "put_requirement", json!({"record":updated}));
+    retrofit::operation(
+        &mut project,
+        &mut ops,
+        "reserve_requirement_io",
+        json!({"device":"-A1","digital_inputs":2,"digital_outputs":1}),
+    );
+    let [drive, first_sensor, second_sensor] = retrofit::equip(&mut project, &mut ops, section);
     let motor = drive.device_id("motor");
     let protector = drive.device_id("protector");
     let motor_requirement = project.requirements.device_links[&motor];
     let protection_requirement = RequirementId::from_u128(112);
-    project
-        .apply(Command::Batch(vec![
-            Command::PutRequirement(Requirement {
-                id: protection_requirement,
-                kind: RequirementKind::ProtectionDevice,
-                section,
-                location: None,
-                description: "Second conveyor motor protection".into(),
-                quantity: 1,
-                etim_class: None,
-                parameters: [
-                    (
-                        "motor_current".into(),
-                        Parameter {
-                            value: None,
-                            derived_from: Some(ParameterRef {
-                                requirement: motor_requirement,
-                                parameter: "rated_current".into(),
-                            }),
-                            etim_feature: None,
-                            provenance: None,
-                            verification: None,
-                        },
-                    ),
-                    (
-                        "auxiliary_contact".into(),
-                        Parameter {
-                            value: Some(ParameterValue::Boolean { value: true }),
-                            derived_from: None,
-                            etim_feature: None,
-                            provenance: None,
-                            verification: None,
-                        },
-                    ),
-                ]
-                .into(),
-            }),
-            Command::LinkRequirement { device: protector, requirement: Some(protection_requirement) },
-        ]))
-        .unwrap();
+    retrofit::operation(
+        &mut project,
+        &mut ops,
+        "put_requirement",
+        json!({"record":{
+            "id":protection_requirement,"kind":"protectionDevice","section":section,
+            "description":"Second conveyor motor protection","quantity":1,
+            "parameters":{
+                "motor_current":{"derived_from":{"requirement":motor_requirement,"parameter":"rated_current"}},
+                "auxiliary_contact":{"value":{"type":"boolean","value":true}}
+            }
+        }}),
+    );
+    retrofit::operation(
+        &mut project,
+        &mut ops,
+        "link_requirement",
+        json!({
+            "device":format!("id:{}",protector.0),"requirement":protection_requirement
+        }),
+    );
     let select = |project: &mut Project, device, number: &str, specs: &[(&str, f64, &str)]| {
         let old = project.devices[&device].parts[0].product;
         let mut part = project.parts[&old].clone();
@@ -382,20 +491,51 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
         let commands = project.replacement_commands(&plan, false).unwrap();
         project.apply(Command::Batch(commands)).unwrap();
     };
-    select(&mut project, motor, "EX-MOTOR-055", &[("power", 0.55, "kW")]);
-    select(&mut project, protector, "EX-PROTECTOR-16", &[("trip_min", 1.1, "A"), ("trip_max", 1.6, "A")]);
-    select(&mut project, drive.device_id("forward"), "EX-CONTACTOR-R", &[]);
-    let sensor_part = "EX-PHOTOELECTRIC-R";
-    select(&mut project, first_sensor.device_id("sensor"), sensor_part, &[]);
-    select(&mut project, second_sensor.device_id("sensor"), "EX-PHOTOELECTRIC-R2", &[]);
-    ecad_project::save(&project, root).unwrap();
-    let before = ecad_project::load(root).unwrap();
-    let generation = OpCall { op: "generate_circuit_schematic".into(), args: json!({"section": "=CONV2"}) };
+    retrofit::select(
+        &mut project,
+        &mut ops,
+        motor,
+        "EX-MOTOR-055",
+        "power=0.55 kW rated_voltage=400 V rated_current=1.5 A current_type=AC phases=3 poles=4 reversing=false starting=direct_on_line",
+        0x1600,
+    );
+    retrofit::select(
+        &mut project,
+        &mut ops,
+        protector,
+        "EX-PROTECTOR-16",
+        "trip_min=1.1 A trip_max=1.6 A auxiliary_contact=true",
+        0x1601,
+    );
+    retrofit::select(&mut project, &mut ops, drive.device_id("forward"), "EX-CONTACTOR-R", "", 0x1602);
+    let sensor_specs = "sensing_method=photoelectric output_type=PNP contact=NO supply_voltage=24 V supply_current_type=DC connector=M12";
+    retrofit::select(
+        &mut project,
+        &mut ops,
+        first_sensor.device_id("sensor"),
+        "EX-PHOTOELECTRIC-R",
+        sensor_specs,
+        0x1603,
+    );
+    retrofit::select(
+        &mut project,
+        &mut ops,
+        second_sensor.device_id("sensor"),
+        "EX-PHOTOELECTRIC-R2",
+        sensor_specs,
+        0x1604,
+    );
+    let undrawn_netlist = project.netlist();
+    ops.push(OpCall { op: "generate_circuit_schematic".into(), args: json!({"section":"=CONV2"}) });
     let proposal =
-        ecad_editor::change::prepare(&before, rev(root), person(), "Generate conveyor extension", "", vec![generation])
+        ecad_editor::change::prepare(&before, rev(root), person(), "Add conveyor extension", "Reviewed retrofit", ops)
             .unwrap();
+    assert_eq!(canonical(root), before_bytes);
     assert!(proposal.notes.is_empty(), "{:?}", proposal.notes);
+    let impact = ecad_editor::change::preview(&before, &proposal, &Quiet).unwrap();
+    assert!(ecad_editor::change::check_confirmations(&proposal, &impact, Default::default()).is_err());
     ecad_editor::change::save_proposal(root, &proposal).unwrap();
+    let pending_files = files(root);
     let mut session = Session::open(root).unwrap();
     session.handle(UiEvent::ReviewProposal { id: proposal.id });
     let frame = session.frame(None, [0; 3]);
@@ -411,7 +551,7 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
         let record = generated.template_instances[&instance.id].generation.as_ref().unwrap();
         assert_eq!(record.wires.len(), count);
     }
-    assert_eq!(generated.netlist(), before.netlist());
+    assert_eq!(generated.netlist(), undrawn_netlist);
     assert_eq!(generated.cables.len(), original.cables.len() + 3);
     for address in retrofit::ADDRESSES {
         assert!(original.numbering.reserved.contains_key(&ecad_model::Identifier::Address { address: address.into() }));
@@ -447,6 +587,8 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     };
     assert_no_errors(&generated);
 
+    recover_retrofit(&pending_files, &files(root), &before, &generated);
+    let applied_bytes = canonical(root);
     let applied = rev(root);
     let history = ecad_editor::change::records(root).unwrap();
     session.handle(UiEvent::Key { key: KeyName::Undo });
@@ -455,12 +597,14 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     let undone = rev(root);
     assert!(undone.generation > applied.generation);
     assert_eq!(ecad_project::load(root).unwrap(), before);
+    assert_eq!(canonical(root), before_bytes);
     let after_undo = ecad_editor::change::records(root).unwrap();
     assert!(after_undo.len() > history.len() && history.iter().all(|record| after_undo.contains(record)));
     session.handle(UiEvent::Key { key: KeyName::Redo });
     assert_eq!(session.editor().project(), &generated);
     session.handle(UiEvent::Save);
     assert!(rev(root).generation > undone.generation);
+    assert_eq!(canonical(root), applied_bytes);
     let mut loaded = ecad_project::load(root).unwrap();
     assert_eq!(loaded.content_hash().unwrap(), generated.content_hash().unwrap());
     let canonical_before = files(root).into_iter().filter(|(path, _)| !path.starts_with(".ecad")).collect::<Vec<_>>();
@@ -475,7 +619,7 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     }
     let report = lifecycle::change_report_since(root, &as_built.id, Target::Working, &Quiet).unwrap();
     assert!(report.physical.iter().any(|entry| entry.change == "new wiring"));
-    assert!(!report.physical.iter().any(|entry| entry.change == "rewire" || entry.change == "relocate"));
+    assert!(!report.physical.iter().any(|entry| matches!(entry.change.as_str(), "rewire" | "relocate" | "relabel")));
     let reservations: BTreeSet<_> = report
         .connectivity
         .iter()

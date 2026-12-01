@@ -21,39 +21,18 @@ fn port(template: &mut Template, end: &End) -> End {
     End::Port { key }
 }
 
-fn original_drive_requirements(project: &mut Project) {
+#[path = "../support/conveyor_requirements.rs"]
+mod conveyor_requirements;
+
+fn original_requirements(project: &mut Project) {
     use ecad_model::product::{FunctionKind, ProductFunction, Spec, SpecValue};
     use ecad_model::requirements::{ParameterValue, Requirement, RequirementId};
-    let q = |value: f64, unit: &str| json!({"value":{"type":"quantity","value":value,"unit":unit}});
-    let c = |value: u32| json!({"value":{"type":"count","value":value}});
-    let t = |text: &str| json!({"value":{"type":"text","text":text}});
-    let b = |value: bool| json!({"value":{"type":"boolean","value":value}});
-    let r4 = RequirementId::from_u128(4);
-    let r5 = RequirementId::from_u128(5);
-    for (id, tag, kind, parameters) in [
-        (
-            r4,
-            "-M1",
-            "motor",
-            json!({
-                "power":q(0.55,"kW"),"rated_voltage":q(400.0,"V"),"current_type":t("AC"),
-                "phases":c(3),"rated_current":q(1.5,"A"),"poles":c(4),"reversing":b(true),
-                "starting":t("direct_on_line")
-            }),
-        ),
-        (
-            r5,
-            "-Q1",
-            "protectionDevice",
-            json!({
-                "motor_current":{"derived_from":{"requirement":r4,"parameter":"rated_current"}},
-                "auxiliary_contact":b(true)
-            }),
-        ),
-    ] {
+    for (number, tag, kind, parameters) in conveyor_requirements::engineering() {
+        let id = RequirementId::from_u128(number);
         let device = project.device_by_tag(tag).unwrap().clone();
+        let location = if number == 1 { project.location_by_designation("+CAB") } else { device.location };
         let requirement: Requirement = serde_json::from_value(json!({
-            "id":id,"kind":kind,"section":device.section.unwrap(),"location":device.location,
+            "id":id,"kind":kind,"section":device.section.unwrap(),"location":location,
             "description":tag,"quantity":1,"parameters":parameters
         }))
         .unwrap();
@@ -62,6 +41,9 @@ fn original_drive_requirements(project: &mut Project) {
             .parameters
             .iter()
             .filter_map(|(name, param)| {
+                if matches!(name.as_str(), "reserved_inputs" | "reserved_outputs") {
+                    return None;
+                }
                 let value = match param.value.as_ref()? {
                     ParameterValue::Quantity { value, unit } => {
                         SpecValue::Quantity { value: *value, unit: unit.clone() }
@@ -75,7 +57,21 @@ fn original_drive_requirements(project: &mut Project) {
                 Some(Spec { name: name.clone(), raw: String::new(), unknown: false, value: Some(value) })
             })
             .collect();
-        if id == r5 {
+        if number == 3 {
+            part.specs.retain(|entry| !matches!(entry.name.as_str(), "digital_inputs" | "digital_outputs"));
+            for (name, value) in [("digital_inputs", 13.0), ("digital_outputs", 8.0)] {
+                part.specs.push(Spec {
+                    name: name.into(),
+                    raw: String::new(),
+                    unknown: false,
+                    value: Some(SpecValue::Quantity { value, unit: "1".into() }),
+                });
+            }
+        }
+        if kind == "safetyEquipment" {
+            part.safety = true;
+        }
+        if number == 5 {
             for (name, value) in [("trip_min", 1.1), ("trip_max", 1.6)] {
                 part.specs.push(Spec {
                     name: name.into(),
@@ -85,12 +81,17 @@ fn original_drive_requirements(project: &mut Project) {
                 });
             }
         }
-        let terminals: std::collections::BTreeSet<_> = project
+        let mut terminals: std::collections::BTreeSet<_> = project
             .terminals
             .values()
             .filter(|terminal| terminal.device == device.id)
             .map(|terminal| terminal.designation.clone())
             .collect();
+        if number == 3 {
+            // The synthetic catalogue describes the full physical PLC, not just
+            // the channels currently drawn. Retain all original terminal names.
+            terminals.extend((0..21).map(|slot| slot.to_string()));
+        }
         part.functions = vec![ProductFunction {
             kind: FunctionKind::Other,
             terminals: terminals.into_iter().collect(),
@@ -104,6 +105,14 @@ fn original_drive_requirements(project: &mut Project) {
                 Command::UpdatePart(part),
             ]))
             .unwrap();
+        if number == 3 {
+            project
+                .apply(Command::ReserveRequirementIo {
+                    device: device.id,
+                    slots: Some(ecad_model::requirements::PlcReservations { digital_inputs: 4, digital_outputs: 2 }),
+                })
+                .unwrap();
+        }
         let product = device.parts[0].product;
         let plan = project.plan_replacement(device.id, Some(product), product, &Default::default()).unwrap();
         project.apply(Command::Batch(project.replacement_commands(&plan, false).unwrap())).unwrap();
@@ -204,7 +213,7 @@ pub fn build() -> Project {
         project.apply(commands).unwrap();
         instances.push(id);
     }
-    original_drive_requirements(&mut project);
+    original_requirements(&mut project);
     let normalized_nets = |project: &Project| {
         let mut nets: Vec<_> = project
             .netlist()

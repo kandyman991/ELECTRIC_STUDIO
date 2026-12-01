@@ -5,7 +5,7 @@ The original head passed six hosted checks; those results do not validate the co
 
 ## Findings
 
-- F01 (high, partially corrected): the original acceptance test began with a
+- F01 (high, corrected; final hosted verification pending): the original acceptance test began with a
   hand-drawn conveyor, not a generated original installation. It also changed
   the extension motor rather than original R4. The revised fixture uses the
   pinned M12 design, partitioned by its five authored sheet coordinate ranges.
@@ -25,19 +25,27 @@ The original head passed six hosted checks; those results do not validate the co
   metadata are borrowed from the existing reference fixture, not its schematic
   functions or connections. Product selections are synthetic test data.
 
-  **Remaining acceptance gate:** the complete extension (PLC/strip terminal
-  allocation, product selection and generation) is still not one reviewed
-  registry change set. The test persists engineering preparation separately
-  before the approved generation; undo/redo covers the latter, not all of
-  roadmap retrofit step 10. The registry has no engineering-only operation for
-  allocating the necessary terminal groups/channels on existing devices without
-  drawing. Do not circumvent the reviewed-operation boundary to make this test
-  pass. Complete the missing operations with stable identity, explicit
-  reservation consumption and permission/approval tests, then exercise the
-  entire addition as one change set, byte-exact undo/redo and crash recovery.
-  The generated baseline establishes R4/R5; full integration of the other
-  typed R1–R10 requirements with the generated baseline is also outstanding.
-  Plate-full placement remains M15, not M13.
+  **F01 follow-up:** the entire extension is now prepared from the untouched
+  working project as a single registry proposal and approved in the desktop
+  session. The new reviewed-only operations allocate two-sided feed-through
+  terminal groups and PLC channels without drawings, using explicit stable
+  UUIDs, model numbering and capacity checks, and explicit reservation
+  consumption. Tests reject invalid devices, wrong address kind, duplicate/nil
+  identities and unapproved automation. Existing PLC spare requirements and
+  reservations are reduced explicitly by two inputs and one output as part of
+  the reviewed change; the existing hardware is unchanged. The proposal also
+  includes section creation, template instances, requirements, synthetic
+  commercial product selection and generation. No engineering preparation
+  is saved separately. The original fixture now uses all fourteen typed records
+  covering R1–R10, with the original derived current and safety inputs verified
+  through desktop review. Undo/redo compare every canonical file by SHA-256,
+  with retained history and advancing revisions. The recovery regression
+  reconstructs the exact real approval transaction before journal publication
+  and after a partial rename, runs production recovery, and checks canonical
+  files, manifest, workflow history and approval bytes. This is interrupted-state
+  simulation, not an operating-system process kill; the project store's existing
+  fault-injection tests separately exercise actual interrupted saves. Unreferenced
+  immutable objects may remain after a crash. Plate-full placement remains M15.
 - F02 (high, corrected): restoring an undrawn standalone wire previously
   removed its provenance before reconstruction, invalidating a surviving
   generated continuation. Restoration is now part of the same scoped merge,
@@ -51,11 +59,11 @@ The original head passed six hosted checks; those results do not validate the co
 
 ## Gate
 
-Local model generation tests: 5 passed. Lifecycle suite: 14 passed including
-the revised generated retrofit and standalone regression. The corrective
-branch requires exact-head hosted CI and focused re-verification. M13 remains
-unaccepted until F01 is fully closed; do not merge on green CI alone.
-Existing production release gates #39/#51 are unchanged.
+F01/F02/F03 corrective implementation is complete. Focused local evidence:
+allocation 1/1, lifecycle 14/14, requirements 6/6; workspace formatting and
+Clippy passed. Full local workspace tests passed (524 passed, 3 ignored, zero failures). After adding an original hand-refined wire to the installed baseline and explicit requirement/relabel assertions, the focused retrofit and acceptance Clippy passed again. Exact-head hosted CI must pass before the authorized merge of PR #58. M13 is formally accepted only upon
+verified merge with these gates satisfied; M14 is the next authorized milestone
+once M13 is accepted. Existing production release gates #39/#51 are unchanged.
 
 ## Hosted CI follow-up
 
@@ -70,4 +78,4 @@ Both leak tests still require zero detached pipe threads and zero remaining
 children, and warm-up now also asserts zero detached threads. No production
 isolation code or cleanup bound changed. Both leak tests passed locally;
 the concurrent test passed five additional consecutive runs and targeted
-CLI clippy and formatting passed. Hosted confirmation remains required.
+CLI clippy and formatting passed. All six hosted jobs subsequently passed at 9a68589 (CI run 46686152065); that result does not cover the F01 follow-up.

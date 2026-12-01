@@ -1,14 +1,15 @@
-use ecad_model::connectivity::{Bridge, GroupId};
+use ecad_editor::change::OpCall;
+use ecad_editor::registry;
 use ecad_model::numbering::Record;
 use ecad_model::requirements::RequirementKind;
 use ecad_model::templates::{
     CableDefinition, Configuration, Drawing, End, Instance, LocalCore, Parameter, Port, PortKind, RequirementDraft,
-    Template, Value, instantiate, standard,
+    Template, Value, standard,
 };
 use ecad_model::{
-    ChannelData, Command, DeviceId, Endpoint, Identifier, IoKind, Point, Project, Rotation, SectionId, SymbolId,
-    TerminalEntry, TerminalId,
+    Command, DeviceId, Endpoint, Identifier, IoKind, Point, Project, Rotation, SectionId, SymbolId, TerminalId,
 };
+use serde_json::{Value as Json, json};
 
 pub const ADDRESSES: [&str; 3] = ["Q2.0", "I2.0", "I2.1"];
 
@@ -59,48 +60,40 @@ fn drawing(template: &mut Template, key: &str, symbol: &str, at: Point, rotation
     );
 }
 
-fn device(project: &Project, tag: &str) -> DeviceId {
-    ecad_editor::script::find_device(project, tag).unwrap()
+/// Assemble the exact registry call list using a disposable planning copy. Only
+/// the eventual prepared/approved change set writes the working project.
+pub fn operation(project: &mut Project, ops: &mut Vec<OpCall>, op: &str, args: Json) -> Json {
+    let lowered = registry::lower(project, op, &args).unwrap_or_else(|e| panic!("{op}: {e}"));
+    project.apply(Command::Batch(lowered.commands)).unwrap();
+    ops.push(OpCall { op: op.into(), args });
+    lowered.result
 }
 
-fn channel(project: &mut Project, address: &str, kind: IoKind, symbol: &str) -> TerminalId {
-    let card = device(project, "-A1");
-    let id = TerminalId(DeviceId::new().0);
-    let channel = TerminalEntry {
-        id,
-        device: card,
-        group: GroupId(id.0),
-        designation: project.allocate_channel(card).unwrap(),
-        point: "1".into(),
-        channel: Some(ChannelData { kind, address: address.into(), symbol: symbol.into(), comment: String::new() }),
-        unreconciled: false,
-    };
-    assert!(project.apply(Command::AddTerminal(channel.clone())).is_err());
-    project.apply(Command::Unreserve(vec![Identifier::Address { address: address.into() }])).unwrap();
-    project.apply(Command::AddTerminal(channel)).unwrap();
+fn channel(project: &mut Project, ops: &mut Vec<OpCall>, slot: usize, kind: IoKind, symbol: &str) -> TerminalId {
+    let id = TerminalId(DeviceId::from_u128(0x1400 + slot as u128).0);
+    let result = operation(
+        project,
+        ops,
+        "allocate_plc_channel",
+        json!({
+            "card":"-A1", "id":id, "kind":kind.short(), "address":ADDRESSES[slot],
+            "symbol":symbol, "consume_reserved":"yes"
+        }),
+    );
+    assert_eq!(result["terminals"], json!([id]));
     id
 }
 
-fn strip(project: &mut Project, tag: &str) -> [TerminalId; 2] {
-    let device = device(project, tag);
-    let designation = project.allocate_terminal_number(device).unwrap();
-    let ids = [TerminalId(DeviceId::new().0), TerminalId(DeviceId::new().0)];
-    let group = GroupId(ids[0].0);
-    for (id, point) in ids.into_iter().zip(["1", "2"]) {
-        project
-            .apply(Command::AddTerminal(TerminalEntry {
-                id,
-                device,
-                group,
-                designation: designation.clone(),
-                point: point.into(),
-                channel: None,
-                unreconciled: false,
-            }))
-            .unwrap();
-    }
-    project.apply(Command::AddBridge(Bridge::new(ids[0], ids[1]))).unwrap();
-    ids
+fn strip(project: &mut Project, ops: &mut Vec<OpCall>, tag: &str, slot: usize) -> [TerminalId; 2] {
+    let result = operation(
+        project,
+        ops,
+        "allocate_terminal_group",
+        json!({
+            "strip":tag, "id":TerminalId(DeviceId::from_u128(0x1500 + slot as u128).0), "consume_reserved":"no"
+        }),
+    );
+    serde_json::from_value(result["terminals"].clone()).unwrap()
 }
 
 fn cable(template: &mut Template, keys: &[&str]) {
@@ -119,13 +112,26 @@ fn cable(template: &mut Template, keys: &[&str]) {
     }
 }
 
-fn add(project: &mut Project, template: Template, configuration: Configuration, id: u128) -> Instance {
-    let (commands, instance) = instantiate(project, template, DeviceId::from_u128(id).0, configuration).unwrap();
-    project.apply(commands).unwrap();
-    instance
+fn add(
+    project: &mut Project,
+    ops: &mut Vec<OpCall>,
+    template: Template,
+    configuration: Configuration,
+    id: u128,
+) -> Instance {
+    let id = DeviceId::from_u128(id).0;
+    operation(
+        project,
+        ops,
+        "instantiate_circuit",
+        json!({
+            "record":{"id":id,"template":template,"configuration":configuration}
+        }),
+    );
+    project.template_instances[&id].clone()
 }
 
-pub fn equip(project: &mut Project, section: SectionId) -> [Instance; 3] {
+pub fn equip(project: &mut Project, ops: &mut Vec<OpCall>, section: SectionId) -> [Instance; 3] {
     let mut template = standard::get("iec.dol", 1).unwrap();
     template.name = "example.retrofit_drive".into();
     for (name, default) in [
@@ -145,10 +151,10 @@ pub fn equip(project: &mut Project, section: SectionId) -> [Instance; 3] {
     });
     let mut configuration =
         supply(project, &[("L1", "L1"), ("L2", "L2"), ("L3", "L3"), ("PE", "PE"), ("M", "M")], section);
-    let output = channel(project, ADDRESSES[0], IoKind::DigitalOut, "Conveyor2_Run");
+    let output = channel(project, ops, 0, IoKind::DigitalOut, "Conveyor2_Run");
     bind_terminal(&mut template, &mut configuration, "forward_command", output);
     drawing(&mut template, "output", "iec.plc_do", Point::new(72.0, 40.0), Rotation::R0, &[("1", "forward_command")]);
-    let [to_motor, to_bus] = strip(project, "-X2");
+    let [to_motor, to_bus] = strip(project, ops, "-X2", 0);
     bind_terminal(&mut template, &mut configuration, "pe_motor", to_motor);
     bind_terminal(&mut template, &mut configuration, "pe_bus", to_bus);
     drawing(
@@ -163,7 +169,7 @@ pub fn equip(project: &mut Project, section: SectionId) -> [Instance; 3] {
     template.wires.get_mut("w001").unwrap().to = port("pe_bus");
     template.wires.insert("w013".into(), ecad_model::templates::Conductor { from: port("pe_motor"), ..original });
     cable(&mut template, &["w006", "w009", "w012", "w013"]);
-    let drive = add(project, template, configuration, 130);
+    let drive = add(project, ops, template, configuration, 130);
 
     let mut sensor = |slot: usize, name: &str| {
         let mut template = standard::get("iec.sensor", 1).unwrap();
@@ -185,8 +191,8 @@ pub fn equip(project: &mut Project, section: SectionId) -> [Instance; 3] {
             parameters: template.parameters.keys().map(|name| (name.clone(), name.clone())).collect(),
         });
         let mut configuration = supply(project, &[("L_plus", "L+"), ("M", "M")], section);
-        let input = channel(project, ADDRESSES[slot], IoKind::DigitalIn, name);
-        let [field, cabinet] = strip(project, "-X3");
+        let input = channel(project, ops, slot, IoKind::DigitalIn, name);
+        let [field, cabinet] = strip(project, ops, "-X3", slot);
         bind_terminal(&mut template, &mut configuration, "signal", field);
         bind_terminal(&mut template, &mut configuration, "cabinet", cabinet);
         bind_terminal(&mut template, &mut configuration, "input", input);
@@ -205,7 +211,52 @@ pub fn equip(project: &mut Project, section: SectionId) -> [Instance; 3] {
             ecad_model::templates::Conductor { from: port("cabinet"), to: port("input"), ..signal },
         );
         cable(&mut template, &["w001", "w002", "w003"]);
-        add(project, template, configuration, 130 + slot as u128)
+        add(project, ops, template, configuration, 130 + slot as u128)
     };
     [drive, sensor(1, "Conveyor2_Infeed"), sensor(2, "Conveyor2_Outfeed")]
+}
+
+/// Select independently specified synthetic commercial parts through the same
+/// registry that the desktop, CLI and MCP expose, never raw replacement commands.
+pub fn select(project: &mut Project, ops: &mut Vec<OpCall>, device: DeviceId, number: &str, specs: &str, id: u128) {
+    use ecad_model::product::FunctionKind;
+    let d = &project.devices[&device];
+    let old = d.parts[0].product;
+    let definition = d.selection.as_ref().and_then(|selection| selection.definition).unwrap_or(old);
+    let old_part = &project.parts[&old];
+    let functions = old_part
+        .functions
+        .iter()
+        .map(|f| {
+            let kind = match f.kind {
+                FunctionKind::Coil => "coil",
+                FunctionKind::NormallyOpen => "no",
+                FunctionKind::NormallyClosed => "nc",
+                FunctionKind::Changeover => "co",
+                FunctionKind::MainPole => "main",
+                FunctionKind::Protection => "protection",
+                FunctionKind::PlcInput => "di",
+                FunctionKind::PlcOutput => "do",
+                FunctionKind::Supply => "supply",
+                FunctionKind::Other => "other",
+            };
+            format!("{kind}:{}", f.terminals.join("-"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let args = json!({
+        "kind":"commercial", "id":ecad_model::ProductId::from_u128(id),
+        "number":number,"manufacturer":"Example","description":old_part.description,
+        "class":old_part.class,"functions":functions,"specs":specs,
+        "realises":format!("id:{}", definition.0)
+    });
+    operation(project, ops, "create_product", args);
+    operation(
+        project,
+        ops,
+        "replace_product",
+        json!({
+            "device":format!("id:{}",device.0),"product":number,"from":format!("id:{}",old.0)
+        }),
+    );
 }
