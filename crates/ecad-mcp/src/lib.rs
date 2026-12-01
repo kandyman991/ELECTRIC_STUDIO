@@ -232,6 +232,7 @@ impl Server {
             "base": cs.base.to_string(),
             "status": "pending: a person reviews and approves it in the Electric Studio app",
             "impact": impact,
+            "notes": cs.notes,
         }))
     }
 

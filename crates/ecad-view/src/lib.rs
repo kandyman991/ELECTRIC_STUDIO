@@ -118,7 +118,8 @@ fn tag_side(leaving: &[Direction]) -> Side {
 /// Cross-reference text for a function: under a coil, one line per contact
 /// (`13-14 NO 2.4`); at a contact of a device that has a coil, where that coil is (`/1.3`).
 fn cross_reference_lines(project: &Project, f: ecad_model::FunctionId, role: Role) -> Result<Vec<String>> {
-    let device = project.function(f)?.device;
+    let drawing = project.function(f)?;
+    let device = drawing.device;
     Ok(match role {
         // Drawn as a contact table instead.
         Role::Main => Vec::new(),
@@ -126,14 +127,18 @@ fn cross_reference_lines(project: &Project, f: ecad_model::FunctionId, role: Rol
             Some(main) => vec![project.reference(main.id)?],
             None => Vec::new(),
         },
-        // An interruption point shows where its potential goes on: the next page that has a
-        // partner (or, from the last such page, the first), not every page that uses it.
-        Role::Interruption => {
+        // A continuation points to the next page that shows its node, wrapping at the end.
+        Role::Interruption | Role::Potential => {
+            let node = drawing.node;
+            if role == Role::Potential
+                && !node.is_some_and(|id| project.drawings_of_node(id).any(ecad_model::generation::is_continuation))
+            {
+                return Ok(Vec::new());
+            }
             let order: Vec<PageId> = project.pages_in_order().iter().map(|p| p.id).collect();
             let rank = |page: PageId| order.iter().position(|p| *p == page).unwrap_or(usize::MAX);
-            let here = rank(project.function(f)?.page);
+            let here = rank(drawing.page);
             // The other drawings of its node (D1): bound by id, never by name.
-            let node = project.function(f)?.node;
             let mut others: Vec<&ecad_model::Function> = node
                 .map(|n| project.drawings_of_node(n).filter(|g| g.id != f && rank(g.page) != here).collect())
                 .unwrap_or_default();
@@ -151,7 +156,7 @@ fn cross_reference_lines(project: &Project, f: ecad_model::FunctionId, role: Rol
                 .join(" ");
             if line.is_empty() { Vec::new() } else { vec![line] }
         }
-        Role::Single | Role::Potential | Role::Terminal => Vec::new(),
+        Role::Single | Role::Terminal => Vec::new(),
     })
 }
 
@@ -374,7 +379,9 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
             }
         }
         let side = tag_side(&leaving);
-        let lines = if sym.role == Role::Main { Vec::new() } else { cross_reference_lines(project, f.id, sym.role)? };
+        let mut lines =
+            if sym.role == Role::Main { Vec::new() } else { cross_reference_lines(project, f.id, sym.role)? };
+        lines.extend(ecad_model::generation::device_labels(f).map(str::to_owned));
         tagged.push(Tagged {
             id: f.id,
             symbol: block_name(&f.symbol, f.mirrored),
@@ -1094,6 +1101,38 @@ mod tests {
             _ => None,
         });
         assert_eq!(junction_tag, Some(("J1".to_owned(), true)));
+    }
+
+    #[test]
+    fn generated_potential_points_show_cross_references_in_both_directions() {
+        use ecad_model::generation::{is_continuation, plan_template_page};
+        use ecad_model::templates::{Configuration, instantiate, standard};
+        use ecad_model::{Command, Endpoint};
+
+        let mut project = ecad_model::sample::with_contacts().unwrap();
+        let original = project
+            .functions
+            .values()
+            .find(|f| f.page == PAGE_1 && f.node.is_some_and(|id| project.nodes[&id].name == "L+"))
+            .unwrap()
+            .clone();
+        let positive = original.node.unwrap();
+        let ground = project.nodes.values().find(|node| node.name == "M").unwrap().id;
+        let template = standard::get("iec.lamp", 1).unwrap();
+        let id = ecad_model::DeviceId::from_u128(700).0;
+        let configuration = Configuration {
+            ports: [("command".to_owned(), Endpoint::Node(positive)), ("M".to_owned(), Endpoint::Node(ground))].into(),
+            ..Default::default()
+        };
+        let (command, _) = instantiate(&project, template, id, configuration).unwrap();
+        project.apply(command).unwrap();
+        let plan = plan_template_page(&project, id, Some(PAGE_1)).unwrap();
+        project.apply(Command::Batch(plan.commands)).unwrap();
+        let generated = project.drawings_of_node(positive).find(|f| is_continuation(f)).unwrap();
+        let original_reference = project.reference(original.id).unwrap();
+        let generated_reference = project.reference(generated.id).unwrap();
+        assert!(texts_on(&project, original.page, LAYER_XREF).contains(&generated_reference));
+        assert!(texts_on(&project, generated.page, LAYER_XREF).contains(&original_reference));
     }
 
     #[test]

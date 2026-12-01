@@ -73,6 +73,28 @@ pub fn is_structure_operation(op: &str) -> bool {
 }
 
 impl Session {
+    pub(super) fn generate_schematic(&mut self, target: super::SchematicTarget, regenerate: bool) {
+        self.structure_change = None;
+        let operation = if regenerate { "regenerate_circuit_schematic" } else { "generate_circuit_schematic" };
+        let args = match target {
+            super::SchematicTarget::Instance(id) => serde_json::json!({ "instance": id }),
+            super::SchematicTarget::Device(id) => serde_json::json!({ "device": format!("id:{}", id.0) }),
+        };
+        let lowered = match registry::lower(self.editor.project(), operation, &args) {
+            Ok(lowered) => lowered,
+            Err(error) => {
+                self.message = Some(error);
+                return;
+            }
+        };
+        let notes = crate::change::operation_notes(&lowered.result);
+        if lowered.commands.is_empty() {
+            self.message = Some(if notes.is_empty() { "The schematic is up to date".into() } else { notes.join("\n") });
+            return;
+        }
+        self.stage_edit(&lowered.label, lowered.commands, notes, true);
+    }
+
     pub(super) fn structure_info(&self) -> StructureInfo {
         let p = self.editor.project();
         let devices = |pred: &dyn Fn(&ecad_model::Device) -> bool| {

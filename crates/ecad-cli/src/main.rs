@@ -701,13 +701,16 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             if a.json {
                 println!(
                     "{}",
-                    serde_json::json!({ "proposal": cs.id, "hash": cs.hash(), "base": cs.base.to_string(), "impact": impact })
+                    serde_json::json!({ "proposal": cs.id, "hash": cs.hash(), "base": cs.base.to_string(), "impact": impact, "notes": cs.notes })
                 );
             } else {
                 println!("proposal {} ({})", cs.id, cs.title);
                 println!("hash {}", cs.hash());
                 println!("base {}", cs.base);
                 println!("impact: {}", impact.summary());
+                for note in &cs.notes {
+                    println!("  {note}");
+                }
                 println!(
                     "next: review and approve it for the CLI in the app, then `ecad apply {dir} {} --expect {}`",
                     cs.id, cs.base
@@ -746,13 +749,16 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             if a.json {
                 println!(
                     "{}",
-                    serde_json::json!({ "proposal": cs.id, "hash": cs.hash(), "base": cs.base.to_string(), "impact": impact })
+                    serde_json::json!({ "proposal": cs.id, "hash": cs.hash(), "base": cs.base.to_string(), "impact": impact, "notes": cs.notes })
                 );
             } else {
                 println!("{} ({}), by {}", cs.title, cs.id, cs.actor.label());
                 for i in impact.devices.iter().chain(&impact.terminals).chain(&impact.wires).chain(&impact.requirements)
                 {
                     println!("  {} {}: {} -> {}", i.change, i.id, i.before, i.after);
+                }
+                for note in &cs.notes {
+                    println!("  {note}");
                 }
                 println!("impact: {}", impact.summary());
             }

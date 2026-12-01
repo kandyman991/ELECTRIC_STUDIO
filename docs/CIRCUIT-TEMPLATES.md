@@ -4,7 +4,7 @@ A circuit template is a revisioned JSON definition. It describes equipment, phys
 bridges, logical nodes, conductors and named ports. Its relative drawing carries symbols,
 point mappings and route hints. Instantiating it builds the engineering model, with wires
 available to the netlist, checks and reports immediately. Placing the relative drawing on
-schematic pages is part of M13.
+schematic pages is a separate, reviewed operation.
 
 ## Use a template
 
@@ -56,6 +56,38 @@ New equipment defaults to a generic M9 product with the specified class and term
 The configuration can name an existing generic product for a local device. Later product
 selection uses the normal replacement review. The checks list undrawn wires. Unresolved
 product selections block release.
+
+## Generate a schematic
+
+Open **Schematics** in the desktop app and choose a circuit instance or a standalone device.
+Standalone devices use their product's symbol mapping or its class default. Review the affected
+pages and findings, then apply. The session applies generation or regeneration as one undo
+step. The equivalent CLI operations use the same planners.
+
+```bash
+ecad run <project-dir> generate_circuit_schematic instance=<uuid> after=7
+ecad prepare <project-dir> generate_circuit_schematic section==CONV2
+ecad prepare <project-dir> regenerate_circuit_schematic page=7a
+ecad prepare <project-dir> generate_circuit_schematic device=-H1
+ecad prepare <project-dir> draw_undrawn_wires page=7a
+```
+
+`run` previews the operation. For `prepare`, approve the proposal in the desktop app before
+applying it. An explicit `after` names the page after which to insert the new sheets.
+By default, new sheets follow the section's last schematic or the project's last schematic.
+Generation preserves existing page files, equipment and wire identities. A connection to an
+existing potential or interruption can get a local drawing of the same node. The
+cross-reference text is derived from the pages that draw that node.
+
+Regenerate a circuit by instance, generated page or functional section. Regenerate a
+standalone device by its designation. Regeneration compares the current
+representations with the saved generated values. It retains hand-edited placement and wire
+numbers. Generated equipment drawings show the selected product and, for motors, the linked
+power requirement. If both a person and regeneration change the same label, the preview lists
+the conflict and affected wires. Deleting a generated representation keeps its electrical data and persists the
+deletion across reopening. Use `edit_schematic_override` in a reviewed proposal with the
+`instance` or `device`, `item`, `kind=drawing|wire` and `action=detach|restore` arguments to detach a
+live representation or restore a deleted one.
 
 ## Share a new revision
 

@@ -292,7 +292,7 @@ impl Session {
             operations: cs.operations.iter().map(|o| format!("{} {}", o.op, o.args)).collect(),
             affected: affected_items,
             pages,
-            other,
+            other: other.into_iter().chain(cs.notes.iter().cloned()).collect(),
             checks,
             new_checks,
             resolved_checks: resolved,

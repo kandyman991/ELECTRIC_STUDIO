@@ -13,6 +13,7 @@
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
+//!   device-schematics.json last-generated representations of standalone devices (optional)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
 //!                         when there are some: devices refer to them in `devices.json`, boxes
@@ -461,6 +462,12 @@ fn symbol_file_name(id: &str) -> Result<String> {
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
+    if !project.device_schematics.is_empty() {
+        let path = Path::new("device-schematics.json");
+        ecad_model::generation::validate_device_schematics(&project.device_schematics)
+            .map_err(|error| model(path)(error.into()))?;
+        files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
+    }
     let path = Path::new("circuit-templates.json");
     if format >= FORMAT_TEMPLATES {
         ecad_model::templates::validate_instances(&project.template_instances).map_err(|e| model(path)(e.into()))?;
@@ -1286,6 +1293,17 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
     } else if path.try_exists().map_err(io(&path))? {
         return Err(ProjectError::Canonical { path, reason: "circuit templates need format 6".into() });
     }
+    let name = "device-schematics.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if path.try_exists().map_err(io(&path))? {
+        let records: ecad_model::generation::DeviceSchematics = read_json(&path)?;
+        for (id, generated) in records {
+            project
+                .apply(Command::SetDeviceGeneration { id, generated: Some(Box::new(generated)) })
+                .map_err(model(&path))?;
+        }
+    }
     Ok((project, findings))
 }
 
@@ -1811,6 +1829,49 @@ mod tests {
             assert_eq!(load(dir.path()).unwrap(), new);
         }
         assert!(saw_old && saw_new, "failures before and after the journal were both tried");
+    }
+
+    #[test]
+    fn interrupted_generation_commits_its_drawings_wires_and_generation_record_together() {
+        use ecad_model::templates::{Configuration, instantiate, standard};
+        use ecad_model::{DeviceId, Endpoint, NodeId, NodeKind};
+        let mut before = ecad_model::sample::start_circuit().unwrap();
+        let template = standard::get("iec.lamp", 1).unwrap();
+        let mut config = Configuration::default();
+        for port in template.ports.keys() {
+            let id = NodeId::new();
+            before.apply(Command::AddNode(NodeEntry::new(id, NodeKind::Potential, port))).unwrap();
+            config.ports.insert(port.clone(), Endpoint::Node(id));
+        }
+        let id = DeviceId::from_u128(130).0;
+        let (cmd, _) = instantiate(&before, template, id, config).unwrap();
+        before.apply(cmd).unwrap();
+        let plan = ecad_model::generation::plan_template_page(&before, id, Some(ecad_model::sample::PAGE_1)).unwrap();
+        assert!(plan.undrawn_wires.is_empty());
+        let mut after = before.clone();
+        after.apply(Command::Batch(plan.commands)).unwrap();
+        let hashes = [before.content_hash().unwrap(), after.content_hash().unwrap()];
+        let mut observed = [false; 2];
+        for step in 0..200 {
+            let folder = tempfile::tempdir().unwrap();
+            save(&before, folder.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(step)));
+            let result = save(&after, folder.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            let loaded = load(folder.path()).unwrap_or_else(|error| panic!("step {step}: {error}"));
+            let hash = loaded.content_hash().unwrap();
+            let version = hashes
+                .iter()
+                .position(|known| *known == hash)
+                .unwrap_or_else(|| panic!("step {step}: mixed generation {hash}"));
+            assert!(state::verify(folder.path(), &state::Quiet).unwrap().clean(), "step {step}");
+            if result.is_ok() {
+                assert_eq!(version, 1);
+                break;
+            }
+            observed[version] = true;
+        }
+        assert_eq!(observed, [true, true]);
     }
 
     #[test]

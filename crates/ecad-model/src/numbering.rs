@@ -584,6 +584,15 @@ impl Project {
     /// next page number; inserted between pages, the previous page's number with the next
     /// suffix (`3a`, `3b`, or `3.1`, `3.2`). Never renames another page.
     pub fn new_page_name(&self, after: Option<PageId>) -> String {
+        self.page_name_after(after, false)
+    }
+
+    /// Generated additions after a named page use that page's suffix series, including at the end.
+    pub(crate) fn generated_page_name(&self, after: Option<PageId>) -> String {
+        self.page_name_after(after, true)
+    }
+
+    fn page_name_after(&self, after: Option<PageId>, suffix_at_end: bool) -> String {
         let order = self.pages_in_order();
         let last = order.last().map(|p| p.id);
         let taken = |n: &str| self.pages.values().any(|p| p.name == n);
@@ -591,7 +600,7 @@ impl Project {
         let names: Vec<String> = self.pages.values().map(|p| p.name.clone()).collect();
         let prev = after.and_then(|a| self.pages.get(&a));
         match prev {
-            Some(p) if Some(p.id) != last && !page_root(&p.name).is_empty() => {
+            Some(p) if (suffix_at_end || Some(p.id) != last) && !page_root(&p.name).is_empty() => {
                 let root = page_root(&p.name);
                 let retired: Vec<String> = self
                     .numbering

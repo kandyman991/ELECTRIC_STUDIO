@@ -9,6 +9,7 @@ pub mod connectivity;
 pub mod content_hash;
 pub mod conveyor;
 pub mod finite;
+pub mod generation;
 pub mod geometry;
 pub mod history;
 pub mod layout;

@@ -429,26 +429,35 @@ impl Editor {
         let mut cmds = Vec::new();
         let on_page: Vec<&Function> = self.project.functions_on(page).collect();
         for f in &on_page {
-            cmds.push(Command::Unplace(f.id));
+            cmds.push(if self.project.is_generated_drawing(f.id) {
+                Command::UnplaceRepresentation(f.id)
+            } else {
+                Command::Unplace(f.id)
+            });
         }
         for b in self.project.boxes_on(page) {
             cmds.push(Command::RemoveBox(b.id));
         }
         // Devices and nodes drawn only on this page go with it.
-        let mut nodes: Vec<ecad_model::NodeId> = on_page.iter().filter_map(|f| f.node).collect();
+        let manual = || on_page.iter().filter(|f| !self.project.is_generated_drawing(f.id));
+        let mut nodes: Vec<ecad_model::NodeId> = manual().filter_map(|f| f.node).collect();
         nodes.sort();
         nodes.dedup();
         let nodes_going: Vec<ecad_model::NodeId> = nodes
             .into_iter()
-            .filter(|n| self.project.functions.values().all(|f| f.node != Some(*n) || f.page == page))
+            .filter(|n| {
+                self.project.drawings_of_node(*n).all(|f| f.page == page && !self.project.is_generated_drawing(f.id))
+            })
             .filter(|n| !self.project.wire_uses(ecad_model::Endpoint::Node(*n)))
             .collect();
-        let mut devices: Vec<DeviceId> = on_page.iter().filter(|f| f.node.is_none()).map(|f| f.device).collect();
+        let mut devices: Vec<DeviceId> = manual().filter(|f| f.node.is_none()).map(|f| f.device).collect();
         devices.sort();
         devices.dedup();
         let going: Vec<DeviceId> = devices
             .into_iter()
-            .filter(|d| self.project.functions.values().all(|f| f.device != *d || f.page == page))
+            .filter(|d| {
+                self.project.functions_of(*d).all(|f| f.page == page && !self.project.is_generated_drawing(f.id))
+            })
             .collect();
         // The page's plate and items, and the footprints of the devices that go with it.
         cmds.extend(self.clear_panel_commands(page, &going));
@@ -1039,6 +1048,9 @@ impl Editor {
     /// footprint on a layout), undoably.
     pub(crate) fn delete_function(&mut self, f: FunctionId) -> Result<(), ModelError> {
         let label = format!("Delete {}", self.tag_of(f));
+        if self.project.is_generated_drawing(f) {
+            return self.execute_removal(&label, vec![Command::UnplaceRepresentation(f)]);
+        }
         let func = self.project.function(f)?;
         let device = func.device;
         let mut cmds = vec![Command::Unplace(f)];
@@ -1062,7 +1074,8 @@ impl Editor {
     /// Delete a wire, undoably.
     pub(crate) fn delete_wire(&mut self, c: ConnectionId) -> Result<(), ModelError> {
         let label = format!("Delete wire {}", self.wire_name(c));
-        self.execute_removal(&label, vec![Command::Disconnect(c)])
+        let command = if self.project.is_generated_wire(c) { Command::UndrawWire(c) } else { Command::Disconnect(c) };
+        self.execute_removal(&label, vec![command])
     }
 
     /// The project's potentials, computed once per change.
