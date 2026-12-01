@@ -2,8 +2,10 @@
 
 Owner authorized starting M11 on 30 November 2026. Branch `m11-equipment-requirements`
 starts at main `bcdd5c50482900a3a294aadce1bd7f86ff63689e` (merged S2 PR #55).
-This is development, not acceptance. Do not start M12 or merge this branch before the
-prerequisite acceptance and the M11 milestone review are complete.
+The owner [accepted M11 and authorized M12](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308)
+on 1 December 2026. All six hosted checks passed on corrective head `6b29610`.
+PR #56 merged as `e356802`, with the same tree as the reviewed head. The checkpoints
+below record the work leading to that acceptance.
 
 ## Prerequisite evidence
 
