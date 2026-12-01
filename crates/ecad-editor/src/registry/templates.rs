@@ -332,5 +332,10 @@ fn lower_schematic(project: &Project, args: &Value, regenerate: bool) -> Result<
 }
 
 fn last_schematic_page(project: &Project) -> Option<ecad_model::PageId> {
-    project.pages_in_order().into_iter().rev().find(|page| !project.panels.contains_key(&page.id)).map(|page| page.id)
+    project
+        .pages_in_order()
+        .into_iter()
+        .rev()
+        .find(|page| !project.panels.contains_key(&page.id) && !project.is_document_page(page.id))
+        .map(|page| page.id)
 }

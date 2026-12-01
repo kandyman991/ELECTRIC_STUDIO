@@ -554,6 +554,28 @@ pub struct ContactRef {
 /// One undoable change. [`Project::apply`] returns the command that reverses it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
+    /// Put or remove a documentation page's record (M14).
+    PutDocumentPage {
+        page: PageId,
+        document: Option<Box<crate::documentation::DocPage>>,
+    },
+    SetDocumentationSettings(Box<crate::documentation::Settings>),
+    /// A second-language text; only `documentation.json` changes.
+    SetTranslation {
+        key: crate::documentation::TranslationKey,
+        text: Option<String>,
+    },
+    /// A person's override of one generated cell (`row\tcolumn`), or its removal.
+    SetDocumentCell {
+        page: PageId,
+        cell: String,
+        text: Option<String>,
+    },
+    /// A document sheet a person deleted (not regenerated), or the override lifted.
+    SuppressDocument {
+        key: crate::documentation::DocKey,
+        suppressed: bool,
+    },
     /// Replace the requirement records and their device links as one validated edit.
     /// Only typed, authorized entry points may submit this command.
     #[serde(skip)]
@@ -918,6 +940,8 @@ pub enum ModelError {
     InvalidWireLengthSettings,
     #[error("the project name must not be empty")]
     EmptyProjectName,
+    #[error("documentation: {0}")]
+    Documentation(String),
     #[error("a sheet has 1 to 50 columns, numbered from 0 or 1, and up to 26 rows")]
     InvalidSheet,
     #[error("a wire's bend must be a finite number")]
@@ -1143,6 +1167,9 @@ pub struct Project {
     pub template_instances: crate::templates::Instances,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub device_schematics: crate::generation::DeviceSchematics,
+    /// The documentation set (M14): generated pages, settings, translations.
+    #[serde(default, skip_serializing_if = "crate::documentation::Documentation::is_empty")]
+    pub documentation: crate::documentation::Documentation,
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
@@ -1973,7 +2000,9 @@ impl Project {
             Some(Some(id)) => self.check_device_names(id),
             Some(None) => self.check_designations(),
             None => Ok(()),
-        };
+        }
+        // M14: a documentation page holds its document and nothing drawn.
+        .and_then(|()| self.check_document_pages_empty());
         if let Err(e) = checked {
             let _ = self.apply_step(inverse);
             return Err(e);
@@ -1983,6 +2012,11 @@ impl Project {
 
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
+            cmd @ (Command::PutDocumentPage { .. }
+            | Command::SetDocumentationSettings(_)
+            | Command::SetTranslation { .. }
+            | Command::SetDocumentCell { .. }
+            | Command::SuppressDocument { .. }) => self.apply_documentation(cmd),
             Command::SetTemplateInstances(instances) => {
                 crate::templates::validate_instances(&instances)?;
                 Ok(Command::SetTemplateInstances(std::mem::replace(&mut self.template_instances, instances)))
@@ -2348,6 +2382,7 @@ impl Project {
                     || self.boxes.values().any(|b| b.page == id)
                     || self.panels.contains_key(&id)
                     || self.underlays.contains_key(&id)
+                    || self.documentation.pages.contains_key(&id)
                 {
                     return Err(ModelError::PageNotEmpty(name));
                 }

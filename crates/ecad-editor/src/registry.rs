@@ -18,6 +18,7 @@ use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
 mod allocation;
+pub mod documentation;
 pub mod lifecycle;
 pub mod products;
 mod records;
@@ -418,6 +419,7 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(requirements::DEFS)
         .chain(templates::DEFS)
         .chain(lifecycle::DEFS)
+        .chain(documentation::DEFS)
 }
 
 pub fn requirement_operation(name: &str) -> bool {
@@ -527,6 +529,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
             .ok_or("this query reads the project folder's baselines and packages: open a project folder")?;
         return lifecycle::query(dir, p, name, args);
     }
+    if documentation::contains(name) {
+        return documentation::query(ctx.dir.as_deref(), p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -534,7 +539,7 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         "list_requirements" => list_requirements(p, s(args, "section"), s(args, "after")),
         "list_wires" => queries::list_wires(p, s(args, "device")),
         "run_checks" => Ok(queries::run_checks(p)),
-        "release_check" => Ok(queries::release(p)),
+        "release_check" => Ok(queries::release(p, ctx.dir.as_deref())),
         "report" => {
             let name = req(args, "name")?;
             let csv = ecad_reports::csv(p, name).map_err(|e| e.to_string())?;
@@ -599,6 +604,15 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
             | "draw_undrawn_wires"
     ) {
         return templates::lower(p, name, args);
+    }
+    if documentation::contains(name) {
+        let (commands, result) = documentation::lower(ctx.dir.as_deref(), p, name, args)?;
+        let mut scratch = p.clone();
+        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
+        if scratch == *p {
+            return Err(format!("{}: nothing to change", def.title));
+        }
+        return Ok(Lowered { label: def.title.to_owned(), commands, result });
     }
     if products::is_product(name) {
         let (commands, result) = products::command(ctx, p, name, args)?;
@@ -1028,8 +1042,8 @@ mod queries {
         json!({ "errors": errors, "warnings": checks.len() - errors, "checks": list })
     }
 
-    pub fn release(p: &Project) -> Value {
-        let r = ecad_rules::release::validate(p);
+    pub fn release(p: &Project, dir: Option<&std::path::Path>) -> Value {
+        let r = crate::documents::release(p, dir);
         json!({
             "releasable": r.releasable(),
             "blocking": r.blocking.iter().map(|b| json!({ "rule": b.rule, "message": b.message })).collect::<Vec<_>>(),

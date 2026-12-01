@@ -21,8 +21,10 @@ Baselines, modification packages and archives (S1):
   ecad baseline show <project> <baseline> [--json]
   ecad baseline verify <project> [<baseline>] [--json]
                                               Every object present and intact (exit 1 if not)
-  ecad baseline issued <project> <baseline> <dir>
-                                              Hand out the documents issued with it, as issued
+  ecad baseline issued <project> <baseline> [<dir>]
+                                              List the documents issued with it and their
+                                              SHA-256, or hand them out to <dir> byte for byte
+                                              as issued (all checked first; never regenerated)
   ecad change-report <project> --since <baseline> [--to <baseline>] [--json|--csv]
                                               The change report against a baseline
   ecad package open <project> --title T [--reason R]
@@ -174,20 +176,30 @@ pub fn run(args: &[String], all: &[String]) -> Result<ExitCode, String> {
             }
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        ["baseline", "issued", dir, which, out] => {
+        ["baseline", "issued", dir, which, rest @ ..] if rest.len() <= 1 => {
+            // M14: retrieved exactly as issued, every document checked against its record
+            // before anything is written; never regenerated.
             let dir = Path::new(dir);
-            let (b, _) = lc::find_baseline(dir, which).map_err(|e| e.to_string())?;
-            if b.issued.is_empty() {
-                return Err(format!("{} has no issued documents", b.label()));
+            let (label, listed) = ecad_editor::documents::issued(dir, which)?;
+            if listed.is_empty() {
+                return Err(format!("{label} has no issued documents"));
             }
-            for d in &b.issued {
-                let bytes = lc::issued_document(dir, &b, &d.name).map_err(|e| e.to_string())?;
-                let target = Path::new(out).join(&d.name);
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            match rest.first() {
+                Some(out) => {
+                    for f in ecad_editor::documents::retrieve_issued(dir, which, Path::new(out))? {
+                        println!(
+                            "wrote {} (as issued with {label}, sha256 {})",
+                            Path::new(out).join(&f.name).display(),
+                            f.sha256
+                        );
+                    }
                 }
-                std::fs::write(&target, bytes).map_err(|e| format!("{}: {e}", target.display()))?;
-                println!("wrote {} (as issued with {})", target.display(), b.label());
+                None => {
+                    println!("{label}");
+                    for f in &listed {
+                        println!("  {}  {:>9}  {}", f.sha256, f.size, f.name);
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

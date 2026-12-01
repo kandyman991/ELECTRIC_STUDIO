@@ -260,3 +260,65 @@ pub fn select(project: &mut Project, ops: &mut Vec<OpCall>, device: DeviceId, nu
         }),
     );
 }
+
+/// The second conveyor of the M13 retrofit, as reviewed operations: the section, the spare PLC
+/// counts, the reserved I/O, the drive and two sensors, the derived protection requirement and
+/// the product selections, then schematic generation for `=CONV2`. Shared by the M13 and M14
+/// acceptance tests so both exercise exactly the same extension.
+pub fn extension(project: &mut Project, ops: &mut Vec<OpCall>) -> [Instance; 3] {
+    use ecad_model::requirements::RequirementId;
+    let section = SectionId::from_u128(0x130);
+    operation(project, ops, "add_section", json!({"designation":"=CONV2","id":section}));
+    let plc_requirement = &project.requirements.items[&RequirementId::from_u128(3)];
+    let mut updated = serde_json::to_value(plc_requirement).unwrap();
+    // Only the remaining spare counts change; the original hardware stays untouched.
+    updated["parameters"]["reserved_inputs"]["value"] = json!({"type":"count","value":2});
+    updated["parameters"]["reserved_outputs"]["value"] = json!({"type":"count","value":1});
+    for parameter in updated["parameters"].as_object_mut().unwrap().values_mut() {
+        let p = parameter.as_object_mut().unwrap();
+        p.remove("provenance");
+        p.remove("verification");
+    }
+    operation(project, ops, "put_requirement", json!({"record":updated}));
+    operation(project, ops, "reserve_requirement_io", json!({"device":"-A1","digital_inputs":2,"digital_outputs":1}));
+    let [drive, first_sensor, second_sensor] = equip(project, ops, section);
+    let motor = drive.device_id("motor");
+    let protector = drive.device_id("protector");
+    let motor_requirement = project.requirements.device_links[&motor];
+    let protection_requirement = RequirementId::from_u128(112);
+    operation(
+        project,
+        ops,
+        "put_requirement",
+        json!({"record":{
+            "id":protection_requirement,"kind":"protectionDevice","section":section,
+            "description":"Second conveyor motor protection","quantity":1,
+            "parameters":{
+                "motor_current":{"derived_from":{"requirement":motor_requirement,"parameter":"rated_current"}},
+                "auxiliary_contact":{"value":{"type":"boolean","value":true}}
+            }
+        }}),
+    );
+    operation(
+        project,
+        ops,
+        "link_requirement",
+        json!({
+            "device":format!("id:{}",protector.0),"requirement":protection_requirement
+        }),
+    );
+    select(
+        project,
+        ops,
+        motor,
+        "EX-MOTOR-055",
+        "power=0.55 kW rated_voltage=400 V rated_current=1.5 A current_type=AC phases=3 poles=4 reversing=false starting=direct_on_line",
+        0x1600,
+    );
+    select(project, ops, protector, "EX-PROTECTOR-16", "trip_min=1.1 A trip_max=1.6 A auxiliary_contact=true", 0x1601);
+    select(project, ops, drive.device_id("forward"), "EX-CONTACTOR-R", "", 0x1602);
+    let sensor_specs = "sensing_method=photoelectric output_type=PNP contact=NO supply_voltage=24 V supply_current_type=DC connector=M12";
+    select(project, ops, first_sensor.device_id("sensor"), "EX-PHOTOELECTRIC-R", sensor_specs, 0x1603);
+    select(project, ops, second_sensor.device_id("sensor"), "EX-PHOTOELECTRIC-R2", sensor_specs, 0x1604);
+    [drive, first_sensor, second_sensor]
+}

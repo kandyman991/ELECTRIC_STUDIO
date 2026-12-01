@@ -22,6 +22,7 @@ pub use view::Viewport;
 
 pub mod archive;
 pub mod change;
+pub mod documents;
 pub mod library;
 pub mod lifecycle;
 /// The workbook worker (M9): a program that imports product lists starts copies of itself.

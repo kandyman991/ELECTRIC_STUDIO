@@ -154,3 +154,17 @@ pub const EXTENSIONS: &[Rule] = &[
 pub fn validate(project: &Project) -> Release {
     Release { blocking: EXTENSIONS.iter().flat_map(|rule| rule(project)).collect() }
 }
+
+/// Rules that need more than the model (M14): the project folder's issued documents and
+/// baselines, the documentation generator. Implemented outside this crate and added to the
+/// same gate, never run as a separate validator.
+pub trait Context {
+    fn blockers(&self, project: &Project) -> Vec<Blocker>;
+}
+
+/// [`validate`] plus the rules of `context`: the common release gate with every rule.
+pub fn validate_in(project: &Project, context: &dyn Context) -> Release {
+    let mut release = validate(project);
+    release.blocking.extend(context.blockers(project));
+    release
+}

@@ -62,6 +62,12 @@ Claude Desktop, in `claude_desktop_config.json`:
 The tools are generated from the engineering registry (`ecad_editor::registry`), which the
 editor and the CLI share. `ecad operations` lists the same registry.
 
+Use `prepare_generate_documentation` (optionally `kinds`, `strip`) to propose generating or
+regenerating the documentation set; it is a global operation, so the person approves it in the
+app with the global confirmation. Languages, translations and cell refinements
+(`prepare_set_documentation_language`, `prepare_set_translation`, `prepare_set_document_cell`)
+change texts only. See [Documentation set](DOCUMENTATION.md).
+
 Use `prepare_instantiate_circuit` to propose a circuit with explicit terminal or node port
 bindings. The ordinary desktop proposal review applies it in one step. See
 [Circuit templates](CIRCUIT-TEMPLATES.md) for the request format.
@@ -78,7 +84,10 @@ Queries:
 | `device_details` | One device's drawings, properties, and each point's wire |
 | `list_wires` | The wire list, optionally for one device |
 | `run_checks` | Errors and warnings with their locations |
-| `release_check` | The shared release-validation policy: whether the project can be released, and why not |
+| `documentation_status` | Every document sheet as current, stale, missing, orphaned or deleted, and the documentation findings (M14) |
+| `preview_document` | A documentation page's title, columns and rows as printed |
+| `issued_documents` | A baseline's issued documents with SHA-256 and size, as recorded (never regenerated) |
+| `release_check` | The shared release-validation policy: whether the project can be released, and why not (with the documentation rules and the issued-document checks, M14) |
 | `report` | A report as CSV |
 | `list_symbols` | Symbols that can be placed, with their points |
 | `numbering` | Numbering policies, capacities, reserved and retired identifiers |

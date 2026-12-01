@@ -581,7 +581,7 @@ impl Session {
     }
 
     pub(super) fn release_check(&mut self) {
-        let r = ecad_rules::release::validate(self.editor.project());
+        let r = crate::documents::release(self.editor.project(), Some(&self.dir));
         self.message = Some(format!("Release check at {}: {}", self.working_revision(), r.summary()));
         self.release = Some(r);
     }

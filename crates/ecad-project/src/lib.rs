@@ -13,6 +13,8 @@
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
+//!   documentation.json    the documentation set (format 7, M14): settings, languages,
+//!                         generated pages' last content, deletion overrides, translations
 //!   device-schematics.json last-generated representations of standalone devices (optional)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
@@ -57,8 +59,10 @@ use serde::{Deserialize, Serialize};
 pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
-/// The newest supported format. Format 6 adds circuit template instances.
-pub const FORMAT: u32 = 6;
+/// The newest supported format. Format 6 adds circuit template instances, format 7 the
+/// documentation set (M14).
+pub const FORMAT: u32 = 7;
+pub const FORMAT_DOCUMENTATION: u32 = 7;
 const FORMAT_TEMPLATES: u32 = 6;
 const FORMAT_REQUIREMENTS: u32 = 5;
 const FORMAT_SCOPED_TAGS: u32 = 4;
@@ -96,7 +100,9 @@ pub fn uses_m9(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.template_instances.is_empty() {
+    let minimum = if !project.documentation.is_empty() {
+        FORMAT_DOCUMENTATION
+    } else if !project.template_instances.is_empty() {
         FORMAT_TEMPLATES
     } else if !project.requirements.is_empty() {
         FORMAT_REQUIREMENTS
@@ -468,6 +474,16 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
             .map_err(|error| model(path)(error.into()))?;
         files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
     }
+    let path = Path::new("documentation.json");
+    if format >= FORMAT_DOCUMENTATION {
+        project.validate_documentation().map_err(model(path))?;
+        files.push(("documentation.json".into(), render_json(path, &project.documentation)?));
+    } else if !project.documentation.is_empty() {
+        return Err(ProjectError::Canonical {
+            path: path.into(),
+            reason: "the documentation set needs format 7".into(),
+        });
+    }
     let path = Path::new("circuit-templates.json");
     if format >= FORMAT_TEMPLATES {
         ecad_model::templates::validate_instances(&project.template_instances).map_err(|e| model(path)(e.into()))?;
@@ -753,6 +769,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_DOCUMENTATION => ".ecad/backup-before-format-7",
         FORMAT_TEMPLATES => ".ecad/backup-before-format-6",
         FORMAT_REQUIREMENTS => ".ecad/backup-before-format-5",
         FORMAT_SCOPED_TAGS => ".ecad/backup-before-format-4",
@@ -836,6 +853,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_DOCUMENTATION => "the documentation set",
         FORMAT_TEMPLATES => "circuit templates",
         FORMAT_REQUIREMENTS => "equipment requirements",
         FORMAT_SCOPED_TAGS => "section-scoped numbering",
@@ -1303,6 +1321,23 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
                 .apply(Command::SetDeviceGeneration { id, generated: Some(Box::new(generated)) })
                 .map_err(model(&path))?;
         }
+    }
+    let name = "documentation.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if head.format >= FORMAT_DOCUMENTATION {
+        let doc: ecad_model::documentation::Documentation = read_json(&path)?;
+        // Replayed through the commands, so a hand-edited record that breaks a rule (a
+        // documentation page with drawings, a sheet on two pages) is refused with the file.
+        project.apply(Command::SetDocumentationSettings(Box::new(doc.settings))).map_err(model(&path))?;
+        for (page, record) in doc.pages {
+            project.apply(Command::PutDocumentPage { page, document: Some(Box::new(record)) }).map_err(model(&path))?;
+        }
+        project.documentation.suppressed = doc.suppressed;
+        // A translation of something since removed is kept (and reported), never dropped.
+        project.documentation.translations = doc.translations;
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "the documentation set needs format 7".into() });
     }
     Ok((project, findings))
 }

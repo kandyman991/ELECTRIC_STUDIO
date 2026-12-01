@@ -247,6 +247,9 @@ mod retrofit;
 #[path = "lifecycle/generated_original.rs"]
 mod generated_original;
 
+#[path = "lifecycle/documentation.rs"]
+mod documentation;
+
 /// Reconstruct both interruption states from the exact real approval transaction
 /// (engineering files, revision manifest, approval and history). This exercises
 /// the production recovery path rather than just saving an equivalent project.
@@ -321,16 +324,19 @@ fn recover_retrofit(
     }
 }
 
-#[test]
-fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements() {
-    use ecad_editor::session::{KeyName, Session, UiEvent};
-    use ecad_model::generation::{device_labels, plan_regeneration};
-    use ecad_model::product::{ProductKind, Spec, SpecValue};
-    use ecad_model::requirements::{ParameterValue, RequirementId};
-    use ecad_model::{Command, Point, ProductId};
+/// The M13 generated conveyor, hand-refined, verified, its retrofit spare I/O reserved,
+/// released and installed: the installed state both retrofit acceptance tests start from.
+fn installed_retrofit_original(root: &Path) -> (lc::BaselineRef, lc::BaselineRef) {
+    prepared_retrofit_original(root);
+    initial_as_built(root)
+}
 
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+/// The M13 generated conveyor, hand-refined, verified and its retrofit spare I/O reserved,
+/// saved and releasable, before its first release.
+fn prepared_retrofit_original(root: &Path) {
+    use ecad_editor::session::{Session, UiEvent};
+    use ecad_model::Command;
+    use ecad_model::requirements::RequirementId;
     let mut original = generated_original::build();
     assert_eq!(original.requirements.items.len(), 14);
     for id in [1, 2, 3, 4, 5, 6, 7, 81, 82, 83, 91, 92, 101, 102] {
@@ -381,7 +387,19 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     let mut reserved = ecad_project::load(root).unwrap();
     reserved.apply(Command::Reserve(retrofit::reservations())).unwrap();
     ecad_project::save(&reserved, root).unwrap();
-    let (release, as_built) = initial_as_built(root);
+}
+
+#[test]
+fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements() {
+    use ecad_editor::session::{KeyName, Session, UiEvent};
+    use ecad_model::generation::{device_labels, plan_regeneration};
+    use ecad_model::product::{ProductKind, Spec, SpecValue};
+    use ecad_model::requirements::{ParameterValue, RequirementId};
+    use ecad_model::{Command, Point, ProductId};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (release, as_built) = installed_retrofit_original(root);
     let original = ecad_project::load(root).unwrap();
     let (baseline, _) = lc::read_baseline(root, &as_built.id).unwrap();
     assert!(lc::verify_baseline(root, &baseline, false).unwrap().complete());
@@ -402,51 +420,9 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
     let before_bytes = canonical(root);
     let mut project = before.clone();
     let mut ops = Vec::new();
-    let section = ecad_model::SectionId::from_u128(0x130);
-    retrofit::operation(&mut project, &mut ops, "add_section", json!({"designation":"=CONV2","id":section}));
-    let plc_requirement = &project.requirements.items[&RequirementId::from_u128(3)];
-    let mut updated = serde_json::to_value(plc_requirement).unwrap();
-    // Only the remaining spare counts change; the original hardware stays untouched.
-    updated["parameters"]["reserved_inputs"]["value"] = json!({"type":"count","value":2});
-    updated["parameters"]["reserved_outputs"]["value"] = json!({"type":"count","value":1});
-    for parameter in updated["parameters"].as_object_mut().unwrap().values_mut() {
-        let p = parameter.as_object_mut().unwrap();
-        p.remove("provenance");
-        p.remove("verification");
-    }
-    retrofit::operation(&mut project, &mut ops, "put_requirement", json!({"record":updated}));
-    retrofit::operation(
-        &mut project,
-        &mut ops,
-        "reserve_requirement_io",
-        json!({"device":"-A1","digital_inputs":2,"digital_outputs":1}),
-    );
-    let [drive, first_sensor, second_sensor] = retrofit::equip(&mut project, &mut ops, section);
+    let [drive, first_sensor, second_sensor] = retrofit::extension(&mut project, &mut ops);
     let motor = drive.device_id("motor");
     let protector = drive.device_id("protector");
-    let motor_requirement = project.requirements.device_links[&motor];
-    let protection_requirement = RequirementId::from_u128(112);
-    retrofit::operation(
-        &mut project,
-        &mut ops,
-        "put_requirement",
-        json!({"record":{
-            "id":protection_requirement,"kind":"protectionDevice","section":section,
-            "description":"Second conveyor motor protection","quantity":1,
-            "parameters":{
-                "motor_current":{"derived_from":{"requirement":motor_requirement,"parameter":"rated_current"}},
-                "auxiliary_contact":{"value":{"type":"boolean","value":true}}
-            }
-        }}),
-    );
-    retrofit::operation(
-        &mut project,
-        &mut ops,
-        "link_requirement",
-        json!({
-            "device":format!("id:{}",protector.0),"requirement":protection_requirement
-        }),
-    );
     let select = |project: &mut Project, device, number: &str, specs: &[(&str, f64, &str)]| {
         let old = project.devices[&device].parts[0].product;
         let mut part = project.parts[&old].clone();
@@ -491,40 +467,6 @@ fn the_generated_retrofit_preserves_installed_equipment_and_manual_refinements()
         let commands = project.replacement_commands(&plan, false).unwrap();
         project.apply(Command::Batch(commands)).unwrap();
     };
-    retrofit::select(
-        &mut project,
-        &mut ops,
-        motor,
-        "EX-MOTOR-055",
-        "power=0.55 kW rated_voltage=400 V rated_current=1.5 A current_type=AC phases=3 poles=4 reversing=false starting=direct_on_line",
-        0x1600,
-    );
-    retrofit::select(
-        &mut project,
-        &mut ops,
-        protector,
-        "EX-PROTECTOR-16",
-        "trip_min=1.1 A trip_max=1.6 A auxiliary_contact=true",
-        0x1601,
-    );
-    retrofit::select(&mut project, &mut ops, drive.device_id("forward"), "EX-CONTACTOR-R", "", 0x1602);
-    let sensor_specs = "sensing_method=photoelectric output_type=PNP contact=NO supply_voltage=24 V supply_current_type=DC connector=M12";
-    retrofit::select(
-        &mut project,
-        &mut ops,
-        first_sensor.device_id("sensor"),
-        "EX-PHOTOELECTRIC-R",
-        sensor_specs,
-        0x1603,
-    );
-    retrofit::select(
-        &mut project,
-        &mut ops,
-        second_sensor.device_id("sensor"),
-        "EX-PHOTOELECTRIC-R2",
-        sensor_specs,
-        0x1604,
-    );
     let undrawn_netlist = project.netlist();
     ops.push(OpCall { op: "generate_circuit_schematic".into(), args: json!({"section":"=CONV2"}) });
     let proposal =

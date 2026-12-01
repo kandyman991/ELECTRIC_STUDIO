@@ -137,7 +137,7 @@ Six layers, each with one owner of its facts. Arrows mean "refers to".
 | | **Wire graphics**: how a wire is drawn on a page | Bend, which drawings it joins | Wire, functions, node drawings |
 | | **Layout item** (exists): rail, duct, device footprint, cut-out | Position, length | Device, product, page |
 | | **CAD geometry**: lines, arcs, polylines, text, dimensions, hatches, blocks, on layers (section 8) | The geometry | Page, symbol, product, or block |
-| | **Generated page** | Nothing stored but its settings: content is regenerated | Report kind |
+| | **Generated page** | Its settings, and (M14, proposed amendment pending owner decision) its last generated content and a person's refinements, for the three-way merge (D10); content is regenerated from the model | Report kind |
 
 Rules:
 
@@ -1722,6 +1722,37 @@ milestone review:
   and issued documents. Packages, approvals and change records name baselines (which are
   roots); the last committed generation's retained contents are a separate store
   (`.ecad/objects`), as in AI0.
+
+### M14 implementation notes (1 Dec 2026)
+
+Implemented within D10, D26–D29, D36, D38, D40 and the common release policy (§11.4). One point
+needs the owner's decision before acceptance (see [M14_REVIEW.md](M14_REVIEW.md)):
+
+- **Stored generated content.** Section 3 said a generated page stores only its settings. A
+  documentation page stores its last generated content and the person's refinements
+  separately (`documentation.json`, format 7): without it, D10's three-way rule (refinements
+  kept, conflicts reported, deletions respected), byte-identical unaffected pages and the
+  issued index can't hold. Recommended: amend §3 accordingly.
+- **Identity.** A document sheet is (kind, scope, sheet); scope is a terminal strip's device
+  id. The page id is a UUID v5 of it, so ids are stable across regeneration, save/load,
+  undo/redo, and a deleted document is suppressed by key.
+- **Placement.** Front matter before the first page, other documents after the last
+  non-documentation page; later documents take suffix names after their predecessor. New
+  schematic pages (M13) are inserted before the documentation. Nothing is drawn on a
+  documentation page.
+- **One renderer.** Documentation pages are drawn by `ecad-view::page_drawing` in the sheet
+  frame; PDF, DXF, DWG and PNG follow. No parallel engine.
+- **One release policy.** `ecad_rules::release::Context` adds rules that need more than the
+  model (the generator, the project folder's baselines); `validate_in` is the gate every
+  release path calls through `ecad_editor::documents::release`. Without a documentation set
+  the gate is exactly the previous one.
+- **Change report.** Computed against the latest release (or a named baseline) with the
+  documentation pages removed from both sides, so it never reports itself; it lists the
+  documents to reissue. Contents, consistency and cover depend on the final page set and are
+  computed to a fixed point on a scratch copy.
+- **Issued documents.** With a documentation set, releases also issue
+  `documentation/index.json` and `documentation/tia-tags.csv` (deterministic, CSV rather than
+  the export's `.xlsx`). Retrieval checks every document against its record before writing.
 
 ## Decision record
 
