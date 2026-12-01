@@ -675,76 +675,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         ["layout", dir] => {
             flags(&["--json"])?;
-            let d = Path::new(dir);
-            let project = load(d)?;
-            let status = ecad_editor::registry::query(&project, "layout_status", &serde_json::json!({}))?;
-            let lengths = ecad_editor::registry::query(&project, "cable_lengths", &serde_json::json!({}))?;
-            let blocking = status["blocking"].as_u64().unwrap_or(0);
-            if a.json {
-                println!("{}", serde_json::json!({ "layouts": status, "cables": lengths["cables"] }));
-            } else {
-                for l in status["layouts"].as_array().into_iter().flatten() {
-                    println!(
-                        "{:<6} {:<8} {} x {} mm  {}",
-                        l["page"].as_str().unwrap_or(""),
-                        l["kind"].as_str().unwrap_or(""),
-                        l["width"],
-                        l["height"],
-                        l["location"].as_str().unwrap_or("(no location)")
-                    );
-                }
-                for n in status["not_placed"].as_array().into_iter().flatten() {
-                    println!(
-                        "not placed: {} → {}",
-                        n["device"].as_str().unwrap_or(""),
-                        n["layout"].as_str().unwrap_or("no layout")
-                    );
-                }
-                for f in status["findings"].as_array().into_iter().flatten() {
-                    let sev = if f["blocking"] == true { "error" } else { "warning" };
-                    println!(
-                        "{sev}: {}: {}: {}",
-                        f["page"].as_str().unwrap_or(""),
-                        f["rule"].as_str().unwrap_or(""),
-                        f["message"].as_str().unwrap_or("")
-                    );
-                }
-                for c in lengths["cables"].as_array().into_iter().flatten().filter(|c| c["state"] != "not routed") {
-                    let m = |v: &serde_json::Value| {
-                        v.as_f64().map(|v| format!("{:.2} m", v / 1000.0)).unwrap_or_else(|| "unknown".into())
-                    };
-                    println!(
-                        "cable {} {}: route {}, total {}, installed {}",
-                        c["cable"].as_str().unwrap_or(""),
-                        c["state"].as_str().unwrap_or(""),
-                        m(&c["route_mm"]),
-                        m(&c["total_mm"]),
-                        m(&c["installed_mm"])
-                    );
-                }
-            }
-            Ok(if blocking == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
+            layout_status(Path::new(dir), a.json)
         }
         ["docs", dir] => {
             flags(&["--json"])?;
-            let d = Path::new(dir);
-            let project = load(d)?;
-            let s = ecad_editor::documents::status(&project, Some(d), &ecad_project::state::Quiet)?;
-            if a.json {
-                println!("{}", serde_json::to_value(&s).map_err(|e| e.to_string())?);
-            } else {
-                for sheet in &s.sheets {
-                    println!("{:<8} {:<10} {}", sheet.page.as_deref().unwrap_or("-"), sheet.state, sheet.key);
-                }
-                for f in &s.findings {
-                    println!("{}: {}: {}", if f.blocking { "error" } else { "warning" }, f.rule, f.message);
-                }
-                for n in &s.notes {
-                    println!("note: {n}");
-                }
-                println!("{}", if s.consistent { "documentation consistent" } else { "documentation not consistent" });
-            }
-            Ok(if s.consistent { ExitCode::SUCCESS } else { ExitCode::from(1) })
+            docs_status(Path::new(dir), a.json)
         }
         ["operations"] => {
             flags(&["--json"])?;
@@ -955,4 +890,80 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// `ecad layout`: the layouts, the not-placed equipment, the findings and the cable lengths
+/// (kept out of the dispatch so its frame stays small on Windows' 1 MB main stack).
+#[inline(never)]
+fn layout_status(d: &Path, json: bool) -> Result<ExitCode, String> {
+    let project = load(d)?;
+    let status = ecad_editor::registry::query(&project, "layout_status", &serde_json::json!({}))?;
+    let lengths = ecad_editor::registry::query(&project, "cable_lengths", &serde_json::json!({}))?;
+    let blocking = status["blocking"].as_u64().unwrap_or(0);
+    if json {
+        println!("{}", serde_json::json!({ "layouts": status, "cables": lengths["cables"] }));
+    } else {
+        for l in status["layouts"].as_array().into_iter().flatten() {
+            println!(
+                "{:<6} {:<8} {} x {} mm  {}",
+                l["page"].as_str().unwrap_or(""),
+                l["kind"].as_str().unwrap_or(""),
+                l["width"],
+                l["height"],
+                l["location"].as_str().unwrap_or("(no location)")
+            );
+        }
+        for n in status["not_placed"].as_array().into_iter().flatten() {
+            println!(
+                "not placed: {} → {}",
+                n["device"].as_str().unwrap_or(""),
+                n["layout"].as_str().unwrap_or("no layout")
+            );
+        }
+        for f in status["findings"].as_array().into_iter().flatten() {
+            let sev = if f["blocking"] == true { "error" } else { "warning" };
+            println!(
+                "{sev}: {}: {}: {}",
+                f["page"].as_str().unwrap_or(""),
+                f["rule"].as_str().unwrap_or(""),
+                f["message"].as_str().unwrap_or("")
+            );
+        }
+        for c in lengths["cables"].as_array().into_iter().flatten().filter(|c| c["state"] != "not routed") {
+            let m = |v: &serde_json::Value| {
+                v.as_f64().map(|v| format!("{:.2} m", v / 1000.0)).unwrap_or_else(|| "unknown".into())
+            };
+            println!(
+                "cable {} {}: route {}, total {}, installed {}",
+                c["cable"].as_str().unwrap_or(""),
+                c["state"].as_str().unwrap_or(""),
+                m(&c["route_mm"]),
+                m(&c["total_mm"]),
+                m(&c["installed_mm"])
+            );
+        }
+    }
+    Ok(if blocking == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// `ecad docs`: the documentation set's state (out of the dispatch, as `ecad layout`).
+#[inline(never)]
+fn docs_status(d: &Path, json: bool) -> Result<ExitCode, String> {
+    let project = load(d)?;
+    let s = ecad_editor::documents::status(&project, Some(d), &ecad_project::state::Quiet)?;
+    if json {
+        println!("{}", serde_json::to_value(&s).map_err(|e| e.to_string())?);
+    } else {
+        for sheet in &s.sheets {
+            println!("{:<8} {:<10} {}", sheet.page.as_deref().unwrap_or("-"), sheet.state, sheet.key);
+        }
+        for f in &s.findings {
+            println!("{}: {}: {}", if f.blocking { "error" } else { "warning" }, f.rule, f.message);
+        }
+        for n in &s.notes {
+            println!("note: {n}");
+        }
+        println!("{}", if s.consistent { "documentation consistent" } else { "documentation not consistent" });
+    }
+    Ok(if s.consistent { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
