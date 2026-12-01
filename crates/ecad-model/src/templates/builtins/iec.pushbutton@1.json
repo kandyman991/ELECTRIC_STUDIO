@@ -1,0 +1,22 @@
+{
+  "name": "iec.pushbutton",
+  "revision": 1,
+  "title": "Normally open pushbutton",
+  "devices": {
+    "button": {"role": "button", "tag_prefix": "-S", "product_class": "operator_device", "description": "button", "safety_related": false, "terminals": {"t13": {"designation": "13"}, "t14": {"designation": "14"}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "feed": {"kind": "either", "option": null},
+    "signal": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "feed"}, "to": {"type": "terminal", "device": "button", "terminal": "t13"}, "option": null, "cross_section": "", "colour": ""},
+    "w002": {"from": {"type": "port", "key": "signal"}, "to": {"type": "terminal", "device": "button", "terminal": "t14"}, "option": null, "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "button": {"symbol": "iec.pushbutton_no", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"13": {"type": "terminal", "device": "button", "terminal": "t13"}, "14": {"type": "terminal", "device": "button", "terminal": "t14"}}, "option": null}
+  },
+  "symbols": {
+    "iec.pushbutton_no": {"id": "iec.pushbutton_no", "description": "Pushbutton, normally open", "tag_prefix": "-SB", "role": {"type": "Contact", "kind": "NormallyOpen"}, "category": "Operator devices", "graphics": [{"Line": {"a": {"x": 0.0, "y": 8.0}, "b": {"x": 0.0, "y": 3.0}}}, {"Line": {"a": {"x": 0.0, "y": 3.0}, "b": {"x": -3.0, "y": -3.0}}}, {"Line": {"a": {"x": 0.0, "y": -3.0}, "b": {"x": 0.0, "y": -8.0}}}, {"Dashed": {"a": {"x": -6.0, "y": 0.0}, "b": {"x": -1.5, "y": 0.0}}}, {"Line": {"a": {"x": -6.0, "y": -1.5}, "b": {"x": -6.0, "y": 1.5}}}, {"Line": {"a": {"x": -6.0, "y": 1.5}, "b": {"x": -7.0, "y": 1.5}}}, {"Line": {"a": {"x": -6.0, "y": -1.5}, "b": {"x": -7.0, "y": -1.5}}}], "connection_points": [{"name": "13", "at": {"x": 0.0, "y": 8.0}, "leaves": "Up"}, {"name": "14", "at": {"x": 0.0, "y": -8.0}, "leaves": "Down"}]}
+  }
+}

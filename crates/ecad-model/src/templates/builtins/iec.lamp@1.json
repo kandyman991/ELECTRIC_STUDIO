@@ -1,0 +1,22 @@
+{
+  "name": "iec.lamp",
+  "revision": 1,
+  "title": "Indicator lamp",
+  "devices": {
+    "lamp": {"role": "lamp", "tag_prefix": "-H", "product_class": "indicator", "description": "lamp", "safety_related": false, "terminals": {"tX1": {"designation": "X1"}, "tX2": {"designation": "X2"}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "M": {"kind": "either", "option": null},
+    "command": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "command"}, "to": {"type": "terminal", "device": "lamp", "terminal": "tX1"}, "option": null, "cross_section": "", "colour": ""},
+    "w002": {"from": {"type": "port", "key": "M"}, "to": {"type": "terminal", "device": "lamp", "terminal": "tX2"}, "option": null, "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "lamp": {"symbol": "iec.lamp", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"X1": {"type": "terminal", "device": "lamp", "terminal": "tX1"}, "X2": {"type": "terminal", "device": "lamp", "terminal": "tX2"}}, "option": null}
+  },
+  "symbols": {
+    "iec.lamp": {"id": "iec.lamp", "description": "Signal lamp", "tag_prefix": "-HL", "role": {"type": "Single"}, "category": "Signalling", "graphics": [{"Circle": {"center": {"x": 0.0, "y": 0.0}, "radius": 2.5}}, {"Line": {"a": {"x": -1.7677669529663689, "y": -1.7677669529663689}, "b": {"x": 1.7677669529663689, "y": 1.7677669529663689}}}, {"Line": {"a": {"x": -1.7677669529663689, "y": 1.7677669529663689}, "b": {"x": 1.7677669529663689, "y": -1.7677669529663689}}}, {"Line": {"a": {"x": 0.0, "y": 2.5}, "b": {"x": 0.0, "y": 8.0}}}, {"Line": {"a": {"x": 0.0, "y": -2.5}, "b": {"x": 0.0, "y": -8.0}}}], "connection_points": [{"name": "X1", "at": {"x": 0.0, "y": 8.0}, "leaves": "Up"}, {"name": "X2", "at": {"x": 0.0, "y": -8.0}, "leaves": "Down"}]}
+  }
+}

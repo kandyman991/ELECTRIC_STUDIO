@@ -12,6 +12,7 @@
 //!   cables.json           cables, sorted by tag
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
+//!   circuit-templates.json  circuit instances and pinned definitions (format 6)
 //!                         (S0); optional: a project saved before S0 has the defaults
 //!   structure.json        sections, locations and the designation convention (M8); only
 //!                         when there are some: devices refer to them in `devices.json`, boxes
@@ -45,6 +46,7 @@ use ecad_model::{
     TerminalEntry,
 };
 
+pub mod circuit_library;
 pub mod library;
 pub mod lifecycle;
 pub mod objects;
@@ -54,8 +56,9 @@ use serde::{Deserialize, Serialize};
 pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
-/// The newest supported format. Format 5 makes equipment requirements canonical.
-pub const FORMAT: u32 = 5;
+/// The newest supported format. Format 6 adds circuit template instances.
+pub const FORMAT: u32 = 6;
+const FORMAT_TEMPLATES: u32 = 6;
 const FORMAT_REQUIREMENTS: u32 = 5;
 const FORMAT_SCOPED_TAGS: u32 = 4;
 const FORMAT_LIBRARY: u32 = 3;
@@ -92,7 +95,9 @@ pub fn uses_m9(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.requirements.is_empty() {
+    let minimum = if !project.template_instances.is_empty() {
+        FORMAT_TEMPLATES
+    } else if !project.requirements.is_empty() {
         FORMAT_REQUIREMENTS
     } else if !project.tag_scope.is_project() || project.devices.values().any(|d| d.qualified_label) {
         FORMAT_SCOPED_TAGS
@@ -456,6 +461,13 @@ fn symbol_file_name(id: &str) -> Result<String> {
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
+    let path = Path::new("circuit-templates.json");
+    if format >= FORMAT_TEMPLATES {
+        ecad_model::templates::validate_instances(&project.template_instances).map_err(|e| model(path)(e.into()))?;
+        files.push(("circuit-templates.json".into(), render_json(path, &project.template_instances)?));
+    } else if !project.template_instances.is_empty() {
+        return Err(ProjectError::Canonical { path: path.into(), reason: "circuit templates need format 6".into() });
+    }
     let path = Path::new("requirements.json");
     if format >= FORMAT_REQUIREMENTS {
         project.requirements.validate(project).map_err(|e| model(path)(e.into()))?;
@@ -734,6 +746,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_TEMPLATES => ".ecad/backup-before-format-6",
         FORMAT_REQUIREMENTS => ".ecad/backup-before-format-5",
         FORMAT_SCOPED_TAGS => ".ecad/backup-before-format-4",
         _ => BACKUP,
@@ -816,6 +829,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_TEMPLATES => "circuit templates",
         FORMAT_REQUIREMENTS => "equipment requirements",
         FORMAT_SCOPED_TAGS => "section-scoped numbering",
         _ => "component-library data",
@@ -1262,6 +1276,15 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         project.apply(Command::SetRequirements(requirements)).map_err(model(&path))?;
     } else if path.try_exists().map_err(io(&path))? {
         return Err(ProjectError::Canonical { path, reason: "equipment requirements need format 5".into() });
+    }
+    let name = "circuit-templates.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if head.format >= FORMAT_TEMPLATES {
+        let instances = read_json(&path)?;
+        project.apply(Command::SetTemplateInstances(instances)).map_err(model(&path))?;
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "circuit templates need format 6".into() });
     }
     Ok((project, findings))
 }

@@ -535,3 +535,51 @@ fn requirements_cli_cannot_verify_or_release_an_unresolved_draft() {
     assert!(!release.exists());
     assert_eq!(ecad_project::state::committed(dir).unwrap(), revision);
 }
+
+#[test]
+fn circuit_template_catalogue_publishes_and_prepares_a_bound_revision() {
+    use ecad_model::{Command as Edit, Endpoint, NodeEntry, NodeId, NodeKind, Project};
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("circuits");
+    let path = dir.path().join("lamp.json");
+    let list = ecad(&["template", "list"]);
+    assert!(list.status.success(), "{}", text(&list));
+    assert!(text(&list).contains("iec.lamp@1"));
+    let template = ecad(&["template", "show", "iec.lamp", "1"]);
+    assert!(template.status.success(), "{}", text(&template));
+    std::fs::write(&path, &template.stdout).unwrap();
+    let publish = ["template", "publish", library.to_str().unwrap(), path.to_str().unwrap()];
+    assert!(ecad(&publish).status.success());
+    assert!(!ecad(&publish).status.success());
+    let saved = ecad(&["template", "show", "iec.lamp", "1", library.to_str().unwrap()]);
+    assert_eq!(saved.stdout, template.stdout);
+
+    let project_dir = dir.path().join("project");
+    let mut project = Project::new("Lamp circuit");
+    let command = NodeId::new();
+    let common = NodeId::new();
+    project.apply(Edit::AddNode(NodeEntry::new(command, NodeKind::Potential, "Command"))).unwrap();
+    project.apply(Edit::AddNode(NodeEntry::new(common, NodeKind::Potential, "Common"))).unwrap();
+    ecad_project::save(&project, &project_dir).unwrap();
+    let before = ecad_project::load(&project_dir).unwrap();
+    let template: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let args = json!({
+        "template": template,
+        "configuration": {"ports": {"command": Endpoint::Node(command), "M": Endpoint::Node(common)}}
+    });
+    let args = format!("record={args}");
+    let name = project_dir.to_str().unwrap();
+    let dry_run = ecad(&["run", name, "instantiate_circuit", &args, "--json"]);
+    assert!(dry_run.status.success(), "{}", text(&dry_run));
+    let out: Value = serde_json::from_slice(&dry_run.stdout).unwrap();
+    assert_eq!(out["applied"], false);
+    assert_eq!(out["result"]["template"], "iec.lamp");
+    let prepared = ecad(&["prepare", name, "instantiate_circuit", &args, "--json"]);
+    assert!(prepared.status.success(), "{}", text(&prepared));
+    let proposal: Value = serde_json::from_slice(&prepared.stdout).unwrap();
+    assert_eq!(proposal["impact"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(proposal["impact"]["wires"].as_array().unwrap().len(), 2);
+    assert_eq!(ecad_project::load(&project_dir).unwrap(), before);
+}

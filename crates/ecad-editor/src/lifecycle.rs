@@ -933,6 +933,7 @@ fn to_value(p: &Project) -> Result<Value, String> {
         "device_links": p.requirements.device_links,
         "plc_reservations": p.requirements.plc_reservations,
     });
+    value["template_instances"] = serde_json::to_value(&p.template_instances).map_err(|e| e.to_string())?;
     Ok(value)
 }
 

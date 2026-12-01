@@ -1,0 +1,20 @@
+{
+  "name": "iec.plc_di",
+  "revision": 1,
+  "title": "PLC digital input",
+  "devices": {
+    "plc": {"role": "plc", "tag_prefix": "-A", "product_class": "plc", "description": "plc", "safety_related": false, "terminals": {"t0": {"designation": "0", "channel": {"kind": "DigitalIn"}}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "signal": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "signal"}, "to": {"type": "terminal", "device": "plc", "terminal": "t0"}, "option": null, "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "channel": {"symbol": "iec.plc_di", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"1": {"type": "terminal", "device": "plc", "terminal": "t0"}}, "option": null}
+  },
+  "symbols": {
+    "iec.plc_di": {"id": "iec.plc_di", "description": "PLC digital input", "tag_prefix": "-KF", "role": {"type": "PlcChannel", "kind": "DigitalIn"}, "hide_point_labels": true, "category": "PLC", "graphics": [{"Line": {"a": {"x": -4.0, "y": -3.0}, "b": {"x": 4.0, "y": -3.0}}}, {"Line": {"a": {"x": 4.0, "y": -3.0}, "b": {"x": 4.0, "y": 3.0}}}, {"Line": {"a": {"x": 4.0, "y": 3.0}, "b": {"x": -4.0, "y": 3.0}}}, {"Line": {"a": {"x": -4.0, "y": 3.0}, "b": {"x": -4.0, "y": -3.0}}}, {"Line": {"a": {"x": 0.0, "y": 3.0}, "b": {"x": 0.0, "y": 6.0}}}, {"Text": {"at": {"x": -1.8, "y": -1.25}, "height": 2.5, "value": "DI"}}], "connection_points": [{"name": "1", "at": {"x": 0.0, "y": 6.0}, "leaves": "Up"}]}
+  }
+}

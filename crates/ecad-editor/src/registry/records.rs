@@ -72,6 +72,9 @@ pub(super) fn schema(kind: &str) -> Value {
 /// Check structured input recursively before domain deserialization. In particular, do
 /// not silently accept unknown properties that a reviewer might think were applied.
 pub(super) fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+    if schema.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok(());
+    }
     let bad = || format!("invalid structured argument at {path}");
     if let Some(alternatives) = schema["anyOf"].as_array() {
         return if alternatives.iter().any(|s| validate(s, value, path).is_ok()) { Ok(()) } else { Err(bad()) };

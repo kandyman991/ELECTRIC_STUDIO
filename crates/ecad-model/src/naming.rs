@@ -157,7 +157,31 @@ impl Project {
             Ok(s) => (s.tag_prefix.clone(), s.role),
             Err(_) => ("-".to_owned(), Role::Single),
         };
-        let is_device = prefix.starts_with('-') && !role.joins_drawings();
+        if self.node_kind_of(symbol).is_some() && (!prefix.starts_with('-') || role.joins_drawings()) {
+            return self.next_tag(if prefix.is_empty() { "-" } else { &prefix });
+        }
+        self.tag_from_prefix(&prefix, page, section, None, !role.joins_drawings())
+    }
+
+    pub(crate) fn new_device_tag(
+        &self,
+        prefix: &str,
+        page: PageId,
+        section: Option<crate::SectionId>,
+        location: Option<crate::LocationId>,
+    ) -> String {
+        self.tag_from_prefix(prefix, page, section, location, true)
+    }
+
+    fn tag_from_prefix(
+        &self,
+        prefix: &str,
+        page: PageId,
+        section: Option<crate::SectionId>,
+        location: Option<crate::LocationId>,
+        device: bool,
+    ) -> String {
+        let is_device = prefix.starts_with('-') && device;
         let page = self.page(page).map(|p| p.name.clone()).unwrap_or_default();
         let parts = if is_device { split(&self.naming.tag_format, &page, &prefix[1..]) } else { None };
         match parts {
@@ -166,7 +190,7 @@ impl Project {
                 crate::numbering::Kind::Tag,
                 (&before, width, &after),
                 |t| {
-                    self.tag_name_conflict(t, section, None, None).is_some()
+                    self.tag_name_conflict(t, section, location, None).is_some()
                         || self.nodes.values().any(|n| n.name == t)
                         || !self.available(&crate::Identifier::Tag { tag: t.to_owned() })
                 },
@@ -176,13 +200,12 @@ impl Project {
                     .map(|d| d.tag.clone()),
                 |tag| self.tag_key(section, tag),
             ),
-            None if self.node_kind_of(symbol).is_some() => self.next_tag(if prefix.is_empty() { "-" } else { &prefix }),
             None => {
-                let prefix = if prefix.is_empty() { "-" } else { &prefix };
+                let prefix = if prefix.is_empty() { "-" } else { prefix };
                 (1..)
                     .map(|n| format!("{prefix}{n}"))
                     .find(|t| {
-                        self.tag_name_conflict(t, section, None, None).is_none()
+                        self.tag_name_conflict(t, section, location, None).is_none()
                             && !self.nodes.values().any(|n| n.name == *t)
                             && self.check_tag_available(section, t).is_ok()
                     })
@@ -267,6 +290,55 @@ impl Project {
         let existing =
             sides.iter().find_map(|p| p.connections.iter().find_map(|c| self.wire_number(*c).map(str::to_owned)));
         name.or(existing).unwrap_or_else(|| self.next_wire_number(page))
+    }
+
+    /// Number a wire whose endpoints exist independently of any drawing.
+    pub(crate) fn number_for_undrawn_wire(&self, page: PageId, from: crate::Endpoint, to: crate::Endpoint) -> String {
+        use crate::Endpoint;
+        let plc_number = |end: Endpoint| {
+            let Endpoint::Terminal(id) = end else { return None };
+            let channel = self.terminals.get(&id)?.channel.as_ref()?;
+            self.naming.plc_wire_number(&channel.address)
+        };
+        if self.naming.wire_numbering == WireNumbering::PerWire {
+            return [from, to]
+                .into_iter()
+                .find_map(plc_number)
+                .filter(|n| !self.wire_number_taken(n))
+                .unwrap_or_else(|| self.next_wire_number(page));
+        }
+        let netlist = self.netlist();
+        let find = |end| netlist.nets.iter().find(|net| net.endpoints.contains(&end));
+        let sides = [find(from), find(to)];
+        let number = |net: &crate::connectivity::Net| net.wires.iter().find_map(|&id| self.wire_number(id));
+        if let [Some(a), Some(b)] = sides
+            && !std::ptr::eq(a, b)
+            && let (Some(first), Some(_)) = (number(a), number(b))
+        {
+            return first.to_owned();
+        }
+        let potential = |end| match end {
+            Endpoint::Node(id) => {
+                self.nodes.get(&id).filter(|node| node.kind == crate::NodeKind::Potential).map(|node| node.name.clone())
+            }
+            Endpoint::Terminal(_) => None,
+        };
+        let name = sides
+            .iter()
+            .flatten()
+            .find_map(|net| net.names.first().cloned())
+            .or_else(|| [from, to].into_iter().find_map(potential))
+            .or_else(|| {
+                sides
+                    .iter()
+                    .flatten()
+                    .flat_map(|net| net.endpoints.iter().copied())
+                    .chain([from, to])
+                    .find_map(plc_number)
+            })
+            .filter(|name| self.available(&crate::Identifier::Wire { number: name.clone() }));
+        name.or_else(|| sides.into_iter().flatten().find_map(number).map(str::to_owned))
+            .unwrap_or_else(|| self.next_wire_number(page))
     }
 
     /// Commands that give wire `c` the number `number`: per potential, every wire of its

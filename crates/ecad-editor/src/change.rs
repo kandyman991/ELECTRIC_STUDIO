@@ -723,6 +723,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
     for (what, differs) in [
         ("device numbering scope", before.tag_scope != after.tag_scope),
         ("nodes", before.nodes != after.nodes),
+        ("circuit template instances", before.template_instances != after.template_instances),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),
         ("numbering (reserved, retired, policies)", before.numbering != after.numbering),

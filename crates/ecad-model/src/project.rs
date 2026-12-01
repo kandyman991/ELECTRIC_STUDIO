@@ -550,6 +550,11 @@ pub enum Command {
     /// Only typed, authorized entry points may submit this command.
     #[serde(skip)]
     SetRequirements(crate::requirements::Requirements),
+    /// Admit a file's template history after validating the whole set.
+    #[serde(skip)]
+    SetTemplateInstances(crate::templates::Instances),
+    AddTemplateInstance(Box<crate::templates::Instance>),
+    RemoveTemplateInstance(uuid::Uuid),
     PutRequirement(crate::requirements::Requirement),
     RemoveRequirement(crate::requirements::RequirementId),
     LinkRequirement {
@@ -833,6 +838,8 @@ pub enum Command {
 pub enum ModelError {
     #[error(transparent)]
     Requirements(#[from] crate::requirements::RequirementError),
+    #[error(transparent)]
+    Template(#[from] crate::templates::TemplateError),
     #[error("{0} is reserved: unreserve it first")]
     IdentifierReserved(String),
     #[error("{0} is retired: reclaim it first")]
@@ -1110,6 +1117,8 @@ pub struct Project {
     /// Equipment requirements and their explicit links to devices (M11).
     #[serde(default, skip_serializing_if = "crate::requirements::Requirements::is_empty")]
     pub requirements: crate::requirements::Requirements,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub template_instances: crate::templates::Instances,
     /// Drawings shown behind pages to redraw over (saved in files of their own).
     #[serde(skip)]
     pub underlays: BTreeMap<PageId, crate::underlay::Underlay>,
@@ -1950,6 +1959,26 @@ impl Project {
 
     fn apply_step(&mut self, cmd: Command) -> Result<Command> {
         match cmd {
+            Command::SetTemplateInstances(instances) => {
+                crate::templates::validate_instances(&instances)?;
+                Ok(Command::SetTemplateInstances(std::mem::replace(&mut self.template_instances, instances)))
+            }
+            Command::AddTemplateInstance(instance) => {
+                instance.validate()?;
+                instance.check_revision(&self.template_instances)?;
+                let id = instance.id;
+                if self.template_instances.contains_key(&id) {
+                    return Err(ModelError::DuplicateId(id));
+                }
+                self.template_instances.insert(id, *instance);
+                Ok(Command::RemoveTemplateInstance(id))
+            }
+            Command::RemoveTemplateInstance(id) => {
+                let instance = self.template_instances.remove(&id).ok_or_else(|| {
+                    ModelError::Template(crate::templates::invalid(format!("unknown template instance {id}")))
+                })?;
+                Ok(Command::AddTemplateInstance(Box::new(instance)))
+            }
             Command::SetRequirements(requirements) => {
                 requirements.validate(self)?;
                 Ok(Command::SetRequirements(std::mem::replace(&mut self.requirements, requirements)))

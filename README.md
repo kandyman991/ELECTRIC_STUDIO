@@ -6,7 +6,7 @@ truth; schematics, panel layouts and manufacturing reports are generated from it
 Drawing, DXF/DWG/PDF output and rendering come from the Rust crates of
 [CADCraft](https://github.com/storytold/cadcraft) (MIT OR Apache-2.0), used as libraries.
 
-> Status: **M9 accepted (30 Nov 2026); S1 authorized, not started.** Electrical CAD foundations, canonical connectivity, stable numbering, engineering approvals, machine structure and the shared component library are implemented. The first production release still requires the qualified Legion benchmark and other pre-release validation. See [roadmap](docs/ROADMAP.md) and [handover](docs/HANDOVER.md).
+> Status: **M11 accepted (1 Dec 2026). M12 circuit templates is in development.** The first production release still requires the qualified Legion benchmark and other pre-release validation. See the [roadmap](docs/ROADMAP.md) and [handover](docs/HANDOVER.md).
 
 ## Try it
 
@@ -95,7 +95,7 @@ Planned: `ecad-symbols`, `ecad-parts`, `ecad-mcp`. See [docs/ARCHITECTURE.md](do
 | **M5 Panel layout** | M5a layout pages: mounting plate at scale, DIN rails, ducts, device footprints from part sizes, checks, cut list, reference layout L7 · M5b editing the layout: place unplaced devices, snap to rails, draw rails and ducts, layout pages in the app · M5c wire lengths through the ducts in the wire list, wire totals, cut list in the exports |
 | M6 Integrations | M6a TIA Portal PLC tag table: export, symbols and comments back by address · M6b MCP server · M6c DXF/DWG underlay to redraw over. No HMI tag exchange: HMI tags come in from TIA Portal |
 | M7 Model foundations | M7a terminals, nodes and bridges derived from the drawings, netlist, ambiguity checks, typed PLC data, stable content hash · M7b conveyor acceptance project (`ecad new-sample <dir> conveyor`, `tests/acceptance`), benchmark harness (`crates/ecad-bench`, `bench/`) — accepted with owner-approved deferred Legion benchmark, mandatory before first production release |
-| Machine-centric platform | M7, M10, S0, AI0, M8 and M9 accepted; **S1 authorized** (baselines, states and change impact). S2 section-scoped numbering, M11 requirements, M12 templates, M13 incremental generation, M14 documentation, M15 layouts, M16 modules, C0–C2 native CAD and AI1–AI5 remain planned. See [docs/PLATFORM-ARCHITECTURE.md](docs/PLATFORM-ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for dependencies and acceptance criteria. |
+| Machine-centric platform | M7, M10, S0, AI0, M8, M9, S1, S2 and M11 accepted. [M12 circuit templates](docs/CIRCUIT-TEMPLATES.md) is in development. See the [roadmap](docs/ROADMAP.md) for subsequent milestones, dependencies and acceptance criteria. |
 
 ## Contributing
 
