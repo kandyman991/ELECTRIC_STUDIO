@@ -1,0 +1,24 @@
+{
+  "name": "iec.sensor",
+  "revision": 1,
+  "title": "Three-wire DC sensor",
+  "devices": {
+    "sensor": {"role": "sensor", "tag_prefix": "-B", "product_class": "sensor", "description": "sensor", "safety_related": false, "terminals": {"t1": {"designation": "1"}, "t3": {"designation": "3"}, "t4": {"designation": "4"}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "L_plus": {"kind": "either", "option": null},
+    "M": {"kind": "either", "option": null},
+    "signal": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "L_plus"}, "to": {"type": "terminal", "device": "sensor", "terminal": "t1"}, "option": null, "cross_section": "", "colour": ""},
+    "w002": {"from": {"type": "port", "key": "M"}, "to": {"type": "terminal", "device": "sensor", "terminal": "t3"}, "option": null, "cross_section": "", "colour": ""},
+    "w003": {"from": {"type": "port", "key": "signal"}, "to": {"type": "terminal", "device": "sensor", "terminal": "t4"}, "option": null, "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "sensor": {"symbol": "iec.template_sensor", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"1": {"type": "terminal", "device": "sensor", "terminal": "t1"}, "3": {"type": "terminal", "device": "sensor", "terminal": "t3"}, "4": {"type": "terminal", "device": "sensor", "terminal": "t4"}}, "option": null}
+  },
+  "symbols": {
+    "iec.template_sensor": {"id": "iec.template_sensor", "description": "Three-wire sensor", "tag_prefix": "-B", "role": {"type": "Main"}, "hide_point_labels": true, "category": "Black boxes", "graphics": [{"Line": {"a": {"x": 0.0, "y": -24.0}, "b": {"x": 24.0, "y": -24.0}}}, {"Line": {"a": {"x": 24.0, "y": -24.0}, "b": {"x": 24.0, "y": 0.0}}}, {"Line": {"a": {"x": 24.0, "y": 0.0}, "b": {"x": 0.0, "y": 0.0}}}, {"Line": {"a": {"x": 0.0, "y": 0.0}, "b": {"x": 0.0, "y": -24.0}}}, {"Line": {"a": {"x": 8.0, "y": 0.0}, "b": {"x": 8.0, "y": 4.0}}}, {"Text": {"at": {"x": 7.1, "y": -2.8}, "height": 1.8, "value": "1"}}, {"Line": {"a": {"x": 8.0, "y": -24.0}, "b": {"x": 8.0, "y": -28.0}}}, {"Text": {"at": {"x": 7.1, "y": -23.0}, "height": 1.8, "value": "3"}}, {"Line": {"a": {"x": 16.0, "y": -24.0}, "b": {"x": 16.0, "y": -28.0}}}, {"Text": {"at": {"x": 15.1, "y": -23.0}, "height": 1.8, "value": "4"}}, {"Text": {"at": {"x": 2.2222222222222214, "y": -12.718954248366012}, "height": 1.4379084967320261, "value": "Three-wire sensor"}}], "connection_points": [{"name": "1", "at": {"x": 8.0, "y": 4.0}, "leaves": "Up"}, {"name": "3", "at": {"x": 8.0, "y": -28.0}, "leaves": "Down"}, {"name": "4", "at": {"x": 16.0, "y": -28.0}, "leaves": "Down"}]}
+  }
+}

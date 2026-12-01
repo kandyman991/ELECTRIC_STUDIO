@@ -15,6 +15,9 @@ const USAGE: &str = "\
 ecad: Electric Studio from the command line
 
 usage:
+  ecad template list
+  ecad template show <name> <revision> [library-dir]
+  ecad template publish <library-dir> <template.json>
   ecad check <project-dir> [--json] [--strict] [--release]
       Summarise the project and list its errors and warnings.
       --json    print the result as JSON instead
@@ -486,6 +489,31 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     let p: Vec<&str> = a.positional.iter().map(String::as_str).collect();
     match p.as_slice() {
+        ["template", "list"] => {
+            flags(&[])?;
+            for name in ecad_model::templates::standard::NAMES {
+                let t = ecad_model::templates::standard::get(name, 1).map_err(|e| e.to_string())?;
+                println!("{}@{}  {}", t.name, t.revision, t.title);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["template", "show", name, revision] | ["template", "show", name, revision, _] => {
+            flags(&[])?;
+            let revision = revision.parse::<u32>().map_err(|e| e.to_string())?;
+            let t = if let Some(root) = p.get(4) {
+                ecad_project::circuit_library::load(Path::new(root), name, revision)?
+            } else {
+                ecad_model::templates::standard::get(name, revision).map_err(|e| e.to_string())?
+            };
+            println!("{}", serde_json::to_string_pretty(&t).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["template", "publish", root, file] => {
+            flags(&[])?;
+            let t = ecad_project::circuit_library::read(Path::new(file))?;
+            println!("{}", ecad_project::circuit_library::publish(Path::new(root), &t)?.display());
+            Ok(ExitCode::SUCCESS)
+        }
         ["check", dir] => {
             flags(&["--json", "--strict", "--release"])?;
             if a.release {

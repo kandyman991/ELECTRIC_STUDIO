@@ -22,6 +22,7 @@ pub mod products;
 mod records;
 mod requirements;
 mod structure;
+mod templates;
 
 /// What an entry does, for authority (who may apply it) and for clients' hints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -409,7 +410,12 @@ const CORE: &[Def] = &[
 
 /// Every query and operation.
 pub fn defs() -> impl Iterator<Item = &'static Def> {
-    CORE.iter().chain(structure::DEFS).chain(products::DEFS).chain(requirements::DEFS).chain(lifecycle::DEFS)
+    CORE.iter()
+        .chain(structure::DEFS)
+        .chain(products::DEFS)
+        .chain(requirements::DEFS)
+        .chain(templates::DEFS)
+        .chain(lifecycle::DEFS)
 }
 
 pub fn requirement_operation(name: &str) -> bool {
@@ -509,6 +515,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if products::is_product(name) {
         return products::query(ctx, p, name, args);
     }
+    if templates::DEFS.iter().any(|d| d.name == name) {
+        return templates::query(p, name, args);
+    }
     if lifecycle::is_lifecycle(name) {
         let dir = ctx
             .dir
@@ -576,6 +585,9 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
         ));
     }
     validate(def, args)?;
+    if name == "instantiate_circuit" {
+        return templates::lower(p, args);
+    }
     if products::is_product(name) {
         let (commands, result) = products::command(ctx, p, name, args)?;
         let mut scratch = p.clone();

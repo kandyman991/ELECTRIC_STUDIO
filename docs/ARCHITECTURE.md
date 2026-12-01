@@ -51,7 +51,7 @@ Dependencies point downward only. The core never depends on the UI or on CADCraf
 | Nodes (M10c) | Junctions, potentials and interruptions are nodes (D1) in `nodes.json`, not devices: id, kind, display name, naming scope (D33), description. Their drawings bind to a node by id (`Function.node`); a lookup by name gives kind and scope and refuses ambiguity, so independent networks may share labels; only an explicit `Rebind` joins a drawing to another network. Converting format 1 keeps ambiguous mappings apart and reports them (`ecad_project::ConversionFinding`); a person saves such a conversion knowingly |
 | Wires (M10d) | Every wire is in `wires.json`: id, two ends (a terminal or a node), number, cross-section, colour, cable core. Page files keep only how a wire is drawn (the drawn points and the bend). A wire can exist without a drawing (`Project.undrawn`): it is in the netlist, the wire list ("not drawn") and the checks; `DrawWire` draws it later with the same id. Renumbering, moving drawings and re-routing never change a wire's id or ends |
 | PLC channels (M10b′) | A channel is a terminal of the card: its kind, address as written, symbol and comment are typed `ChannelData` on the channel terminal (`terminals.json`); `Project::property` reads them |
-| Project format | Format 2 is written for projects without M9 data (M10); format 3 for projects with component-library data (D45: upgraded explicitly on the first save of M9 data, the format 2 files kept in `.ecad/backup-before-format-3`, never downgraded, untouched format 2 projects not rewritten); format 1 is read and converted on load. `ecad_project::upgrade_note` and `format_3_note` tell the editor and the CLI to say so first. Pages are ordered by sparse sort keys (`PAGE_STEP` apart; a reorder re-keys only the pages that move) |
+| Project format | Format 2 is written for projects without M9 data (M10); format 3 for projects with component-library data (D45: upgraded explicitly on the first save of M9 data, the format 2 files kept in `.ecad/backup-before-format-3`, never downgraded, untouched format 2 projects not rewritten); format 4 adds section-scoped numbering, format 5 adds equipment requirements, and format 6 adds circuit template instances. Older formats remain in use until their content needs an upgrade. Format 1 is read and converted on load. `ecad_project::upgrade_note` and `format_3_note` tell the editor and the CLI to say so first. Pages are ordered by sparse sort keys (`PAGE_STEP` apart; a reorder re-keys only the pages that move) |
 | Terminal strip | A device (`-X2`) whose drawings are its terminals, each with a number unique on the strip (`-X2:3`); ordinary bridged sides are one potential; multi-level terminals retain explicit independent bridge groups, reported separately with symbol point identities; parts count once per physical terminal |
 | PLC card | A device (`-KF1`) whose drawings are its channels: digital or analog input or output (DI, DO, AI, AO), numbered per card from 0 (`-KF1:3`). Each channel has an address (`I0.0`, `Q1.3`, `IW256`; new channels get the next free one), a PLC symbol and a comment. Addresses and symbols are unique in the project. The PLC I/O list reports them with what each channel is wired to |
 | Wire details | Each wire can carry its cross-section (`2,5`) and colour (`BK`, upper case), shown under its number, and the cable core it is |
@@ -249,6 +249,17 @@ macOS deferred); library commits bound to the library's
 id, generation and manifest digest, with every managed path guarded; exact, reported direct
 imports (D47); the content hash over the canonical object closure; desktop library authoring
 and an explicit layout-item migration to product ids. Details: [LIBRARY.md](LIBRARY.md).
+
+## Circuit templates (M12)
+
+`ecad_model::templates` validates revisioned, declarative definitions and plans one batch
+of existing model commands. Each instance pins the complete definition and its digest,
+effective parameters, and explicit terminal or node port bindings. UUID v5 derives the
+generated identities from the instance and local keys. The live engineering entities are
+saved in the project's ordinary device, terminal, node, wire and cable files. The instance
+record and its relative drawing are kept in `circuit-templates.json` (format 6). Template
+instantiation uses the existing registry, change preview, safety review and lifecycle gate.
+See [Circuit templates](CIRCUIT-TEMPLATES.md).
 
 ## Baselines, engineering states and change impact (S1)
 

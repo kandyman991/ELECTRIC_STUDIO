@@ -1,0 +1,36 @@
+{
+  "name": "iec.supply",
+  "revision": 1,
+  "title": "Three-phase supply disconnect",
+  "parameters": {
+    "neutral": {"default": {"type": "boolean", "value": false}}
+  },
+  "devices": {
+    "switch": {"role": "switch", "tag_prefix": "-Q", "product_class": "main_switch", "description": "switch", "safety_related": false, "terminals": {"t1": {"designation": "1"}, "t2": {"designation": "2"}, "t3": {"designation": "3"}, "t4": {"designation": "4"}, "t5": {"designation": "5"}, "t6": {"designation": "6"}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "L1": {"kind": "either", "option": null},
+    "L2": {"kind": "either", "option": null},
+    "L3": {"kind": "either", "option": null},
+    "N_load": {"kind": "either", "option": "neutral"},
+    "N_source": {"kind": "either", "option": "neutral"},
+    "T1": {"kind": "either", "option": null},
+    "T2": {"kind": "either", "option": null},
+    "T3": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "L1"}, "to": {"type": "terminal", "device": "switch", "terminal": "t1"}, "option": null, "cross_section": "", "colour": ""},
+    "w002": {"from": {"type": "port", "key": "T1"}, "to": {"type": "terminal", "device": "switch", "terminal": "t2"}, "option": null, "cross_section": "", "colour": ""},
+    "w003": {"from": {"type": "port", "key": "L2"}, "to": {"type": "terminal", "device": "switch", "terminal": "t3"}, "option": null, "cross_section": "", "colour": ""},
+    "w004": {"from": {"type": "port", "key": "T2"}, "to": {"type": "terminal", "device": "switch", "terminal": "t4"}, "option": null, "cross_section": "", "colour": ""},
+    "w005": {"from": {"type": "port", "key": "L3"}, "to": {"type": "terminal", "device": "switch", "terminal": "t5"}, "option": null, "cross_section": "", "colour": ""},
+    "w006": {"from": {"type": "port", "key": "T3"}, "to": {"type": "terminal", "device": "switch", "terminal": "t6"}, "option": null, "cross_section": "", "colour": ""},
+    "w007": {"from": {"type": "port", "key": "N_source"}, "to": {"type": "port", "key": "N_load"}, "option": "neutral", "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "switch": {"symbol": "iec.breaker_3", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"1": {"type": "terminal", "device": "switch", "terminal": "t1"}, "2": {"type": "terminal", "device": "switch", "terminal": "t2"}, "3": {"type": "terminal", "device": "switch", "terminal": "t3"}, "4": {"type": "terminal", "device": "switch", "terminal": "t4"}, "5": {"type": "terminal", "device": "switch", "terminal": "t5"}, "6": {"type": "terminal", "device": "switch", "terminal": "t6"}}, "option": null}
+  },
+  "symbols": {
+    "iec.breaker_3": {"id": "iec.breaker_3", "description": "Circuit breaker, 3 poles", "tag_prefix": "-QF", "role": {"type": "Main"}, "category": "Protection", "graphics": [{"Line": {"a": {"x": 0.0, "y": 10.0}, "b": {"x": 0.0, "y": 3.0}}}, {"Line": {"a": {"x": 0.0, "y": -3.0}, "b": {"x": -3.0, "y": 3.0}}}, {"Line": {"a": {"x": 0.0, "y": -3.0}, "b": {"x": 0.0, "y": -10.0}}}, {"Line": {"a": {"x": -0.8, "y": 2.2}, "b": {"x": 0.8, "y": 3.8}}}, {"Line": {"a": {"x": -0.8, "y": 3.8}, "b": {"x": 0.8, "y": 2.2}}}, {"Line": {"a": {"x": 8.0, "y": 10.0}, "b": {"x": 8.0, "y": 3.0}}}, {"Line": {"a": {"x": 8.0, "y": -3.0}, "b": {"x": 5.0, "y": 3.0}}}, {"Line": {"a": {"x": 8.0, "y": -3.0}, "b": {"x": 8.0, "y": -10.0}}}, {"Line": {"a": {"x": 7.2, "y": 2.2}, "b": {"x": 8.8, "y": 3.8}}}, {"Line": {"a": {"x": 7.2, "y": 3.8}, "b": {"x": 8.8, "y": 2.2}}}, {"Line": {"a": {"x": 16.0, "y": 10.0}, "b": {"x": 16.0, "y": 3.0}}}, {"Line": {"a": {"x": 16.0, "y": -3.0}, "b": {"x": 13.0, "y": 3.0}}}, {"Line": {"a": {"x": 16.0, "y": -3.0}, "b": {"x": 16.0, "y": -10.0}}}, {"Line": {"a": {"x": 15.2, "y": 2.2}, "b": {"x": 16.8, "y": 3.8}}}, {"Line": {"a": {"x": 15.2, "y": 3.8}, "b": {"x": 16.8, "y": 2.2}}}, {"Dashed": {"a": {"x": -6.0, "y": 0.0}, "b": {"x": 14.5, "y": 0.0}}}], "connection_points": [{"name": "1", "at": {"x": 0.0, "y": 10.0}, "leaves": "Up"}, {"name": "2", "at": {"x": 0.0, "y": -10.0}, "leaves": "Down"}, {"name": "3", "at": {"x": 8.0, "y": 10.0}, "leaves": "Up"}, {"name": "4", "at": {"x": 8.0, "y": -10.0}, "leaves": "Down"}, {"name": "5", "at": {"x": 16.0, "y": 10.0}, "leaves": "Up"}, {"name": "6", "at": {"x": 16.0, "y": -10.0}, "leaves": "Down"}]}
+  }
+}

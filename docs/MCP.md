@@ -62,6 +62,10 @@ Claude Desktop, in `claude_desktop_config.json`:
 The tools are generated from the engineering registry (`ecad_editor::registry`), which the
 editor and the CLI share. `ecad operations` lists the same registry.
 
+Use `prepare_instantiate_circuit` to propose a circuit with explicit terminal or node port
+bindings. The ordinary desktop proposal review applies it in one step. See
+[Circuit templates](CIRCUIT-TEMPLATES.md) for the request format.
+
 Queries:
 
 | Tool | What it gives |
@@ -69,6 +73,8 @@ Queries:
 | `project_overview` | Name, pages, counts, errors and warnings |
 | `list_devices` | Every device with description, products and drawings; optionally one page |
 | `list_requirements` | Draft equipment requirements with typed parameters and linked device IDs, optionally filtered by section. Pass the returned `next` UUID as `after` to read another page |
+| `list_circuit_templates`, `get_circuit_template` | Discover the built-in circuit revisions and read their typed parameters and port contracts |
+| `list_circuit_instances` | Instance UUIDs, names, pinned revisions and digests. Pass the returned `next` UUID as `after` to read another page |
 | `device_details` | One device's drawings, properties, and each point's wire |
 | `list_wires` | The wire list, optionally for one device |
 | `run_checks` | Errors and warnings with their locations |

@@ -1,0 +1,30 @@
+{
+  "name": "iec.supply_24v",
+  "revision": 1,
+  "title": "Protected 24 V DC supply",
+  "devices": {
+    "fuse": {"role": "fuse", "tag_prefix": "-F", "product_class": "fuse", "description": "fuse", "safety_related": false, "terminals": {"t1": {"designation": "1"}, "t2": {"designation": "2"}}, "bridges": [], "option": null},
+    "supply": {"role": "supply", "tag_prefix": "-T", "product_class": "power_supply", "description": "supply", "safety_related": false, "terminals": {"negative": {"designation": "-"}, "positive": {"designation": "+"}, "tL": {"designation": "L"}, "tN": {"designation": "N"}}, "bridges": [], "option": null}
+  },
+  "ports": {
+    "L": {"kind": "either", "option": null},
+    "L_plus": {"kind": "either", "option": null},
+    "M": {"kind": "either", "option": null},
+    "N": {"kind": "either", "option": null}
+  },
+  "wires": {
+    "w001": {"from": {"type": "port", "key": "L"}, "to": {"type": "terminal", "device": "supply", "terminal": "tL"}, "option": null, "cross_section": "", "colour": ""},
+    "w002": {"from": {"type": "port", "key": "N"}, "to": {"type": "terminal", "device": "supply", "terminal": "tN"}, "option": null, "cross_section": "", "colour": ""},
+    "w003": {"from": {"type": "port", "key": "M"}, "to": {"type": "terminal", "device": "supply", "terminal": "negative"}, "option": null, "cross_section": "", "colour": ""},
+    "w004": {"from": {"type": "port", "key": "L_plus"}, "to": {"type": "terminal", "device": "fuse", "terminal": "t2"}, "option": null, "cross_section": "", "colour": ""},
+    "w005": {"from": {"type": "terminal", "device": "supply", "terminal": "positive"}, "to": {"type": "terminal", "device": "fuse", "terminal": "t1"}, "option": null, "cross_section": "", "colour": ""}
+  },
+  "drawings": {
+    "fuse": {"symbol": "iec.fuse", "at": {"x": -4.0, "y": -28.0}, "rotation": "R0", "points": {"1": {"type": "terminal", "device": "fuse", "terminal": "t1"}, "2": {"type": "terminal", "device": "fuse", "terminal": "t2"}}, "option": null},
+    "supply": {"symbol": "iec.power_supply", "at": {"x": 0.0, "y": 0.0}, "rotation": "R0", "points": {"+": {"type": "terminal", "device": "supply", "terminal": "positive"}, "-": {"type": "terminal", "device": "supply", "terminal": "negative"}, "L": {"type": "terminal", "device": "supply", "terminal": "tL"}, "N": {"type": "terminal", "device": "supply", "terminal": "tN"}}, "option": null}
+  },
+  "symbols": {
+    "iec.fuse": {"id": "iec.fuse", "description": "Fuse", "tag_prefix": "-FU", "role": {"type": "Single"}, "category": "Protection", "graphics": [{"Line": {"a": {"x": -1.0, "y": -3.5}, "b": {"x": 1.0, "y": -3.5}}}, {"Line": {"a": {"x": 1.0, "y": -3.5}, "b": {"x": 1.0, "y": 3.5}}}, {"Line": {"a": {"x": 1.0, "y": 3.5}, "b": {"x": -1.0, "y": 3.5}}}, {"Line": {"a": {"x": -1.0, "y": 3.5}, "b": {"x": -1.0, "y": -3.5}}}, {"Line": {"a": {"x": 0.0, "y": 10.0}, "b": {"x": 0.0, "y": -10.0}}}], "connection_points": [{"name": "1", "at": {"x": 0.0, "y": 10.0}, "leaves": "Up"}, {"name": "2", "at": {"x": 0.0, "y": -10.0}, "leaves": "Down"}]},
+    "iec.power_supply": {"id": "iec.power_supply", "description": "Power supply AC/DC", "tag_prefix": "-GD", "role": {"type": "Single"}, "category": "Loads and supplies", "graphics": [{"Line": {"a": {"x": -10.0, "y": -6.0}, "b": {"x": 10.0, "y": -6.0}}}, {"Line": {"a": {"x": 10.0, "y": -6.0}, "b": {"x": 10.0, "y": 6.0}}}, {"Line": {"a": {"x": 10.0, "y": 6.0}, "b": {"x": -10.0, "y": 6.0}}}, {"Line": {"a": {"x": -10.0, "y": 6.0}, "b": {"x": -10.0, "y": -6.0}}}, {"Line": {"a": {"x": -10.0, "y": -6.0}, "b": {"x": 10.0, "y": 6.0}}}, {"Text": {"at": {"x": -8.5, "y": 2.5}, "height": 2.0, "value": "AC"}}, {"Text": {"at": {"x": 4.5, "y": -4.5}, "height": 2.0, "value": "DC"}}, {"Line": {"a": {"x": -4.0, "y": 6.0}, "b": {"x": -4.0, "y": 10.0}}}, {"Line": {"a": {"x": 4.0, "y": 6.0}, "b": {"x": 4.0, "y": 10.0}}}, {"Line": {"a": {"x": -4.0, "y": -6.0}, "b": {"x": -4.0, "y": -10.0}}}, {"Line": {"a": {"x": 4.0, "y": -6.0}, "b": {"x": 4.0, "y": -10.0}}}], "connection_points": [{"name": "L", "at": {"x": -4.0, "y": 10.0}, "leaves": "Up"}, {"name": "N", "at": {"x": 4.0, "y": 10.0}, "leaves": "Up"}, {"name": "+", "at": {"x": -4.0, "y": -10.0}, "leaves": "Down"}, {"name": "-", "at": {"x": 4.0, "y": -10.0}, "leaves": "Down"}]}
+  }
+}

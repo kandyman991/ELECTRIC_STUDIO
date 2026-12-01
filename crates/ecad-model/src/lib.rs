@@ -31,6 +31,7 @@ pub mod sample;
 pub mod sheet;
 pub mod structure;
 pub mod symbol;
+pub mod templates;
 pub mod underlay;
 
 pub use connectivity::{Connectivity, Endpoint, Net, Netlist, NodeId, NodeKind, TerminalId};
