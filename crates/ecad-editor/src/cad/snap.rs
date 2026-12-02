@@ -3,9 +3,9 @@
 //!
 //! The page's visible annotations are indexed once per change (a uniform grid of their
 //! boxes); a pointer movement only looks at the cells around the pointer, at most
-//! [`MAX_ENTRIES`] annotations and [`MAX_CURVES`] curves, so its work is bounded however large
-//! the drawing. The tolerance is in screen pixels, converted to millimetres by the zoom, so
-//! snapping feels the same at every zoom level.
+//! [`MAX_ENTRIES`] annotations and [`MAX_CURVES`] curves for geometric evaluation.
+//! Candidate discovery still depends on occupied cells and their density. The tolerance is in
+//! screen pixels, converted to millimetres by the zoom, so snapping feels the same at every zoom.
 //!
 //! Choosing between candidates is deterministic: the nearest wins; at the same distance the
 //! kind's priority decides (connection point, endpoint, intersection, centre, quadrant,
@@ -57,6 +57,18 @@ impl Default for Modes {
 }
 
 impl Modes {
+    /// Whether any object snap is enabled (independent of the grid).
+    pub fn any_object(self) -> bool {
+        self.endpoint
+            || self.midpoint
+            || self.center
+            || self.quadrant
+            || self.insertion
+            || self.intersection
+            || self.perpendicular
+            || self.connection
+    }
+
     /// Every object snap off (the grid may stay).
     pub fn objects_off(self) -> Modes {
         Modes { grid: self.grid, ..NONE }
@@ -97,7 +109,7 @@ pub enum Kind {
 pub struct Snap {
     pub at: Point,
     pub kind: Kind,
-    /// The annotation it belongs to (one of them, for an intersection).
+    /// The annotation it belongs to; a cross-annotation intersection has no unique source.
     pub source: Option<AnnotationId>,
 }
 
@@ -179,15 +191,17 @@ impl Index {
     }
 
     /// The entries whose boxes come within `tol` of `p`, nearest first, at most `limit`.
-    fn near(&self, p: Point, tol: f64, limit: usize) -> Vec<usize> {
+    fn near(&self, p: Point, tol: f64, limit: usize, exclude: &BTreeSet<AnnotationId>) -> Vec<usize> {
+        if self.entries.is_empty() || !p.x.is_finite() || !p.y.is_finite() || !tol.is_finite() || tol < 0.0 {
+            return Vec::new();
+        }
         let (a, b) =
             (key(Point::new(p.x - tol, p.y - tol), self.cell), key(Point::new(p.x + tol, p.y + tol), self.cell));
         let mut found = BTreeSet::new();
-        // A tolerance wider than the index is unusual (zoomed far out): cap the cells scanned.
-        let span = ((b.0 - a.0 + 1) * (b.1 - a.1 + 1)).min(1_024);
-        let width = (b.0 - a.0 + 1).max(1);
-        for n in 0..span {
-            if let Some(list) = self.cells.get(&(a.0 + n % width, a.1 + n / width)) {
+        // Visit occupied cells only, including the entire aperture at low zoom. An arbitrary
+        // prefix of the rectangle can omit even the cell containing the pointer.
+        for (&(_, y), list) in self.cells.range((a.0, i64::MIN)..=(b.0, i64::MAX)) {
+            if y >= a.1 && y <= b.1 {
                 found.extend(list.iter().copied());
             }
         }
@@ -198,21 +212,35 @@ impl Index {
             .into_iter()
             .filter_map(|i| {
                 let e = &self.entries[i];
+                if exclude.contains(&e.id) {
+                    return None;
+                }
                 let dx = (e.lo.x - p.x).max(p.x - e.hi.x).max(0.0);
                 let dy = (e.lo.y - p.y).max(p.y - e.hi.y).max(0.0);
                 let d = dx.hypot(dy);
                 (d <= tol).then_some((d, i))
             })
             .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        near.into_iter().take(limit).map(|(_, i)| i).collect()
+        let cmp = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        if limit == 0 {
+            return Vec::new();
+        }
+        if near.len() > limit {
+            near.select_nth_unstable_by(limit, cmp);
+            near.truncate(limit);
+        }
+        near.sort_by(cmp);
+        near.into_iter().map(|(_, i)| i).collect()
     }
 
     /// The annotations under `p` (within `tol` of their geometry), topmost first; locked ones
     /// left out unless `locked`.
     pub fn hits(&self, p: Point, tol: f64, locked: bool) -> Vec<AnnotationId> {
-        let mut v: Vec<usize> =
-            self.near(p, tol, usize::MAX).into_iter().filter(|i| self.entries[*i].geometry.hit(p, tol)).collect();
+        let mut v: Vec<usize> = self
+            .near(p, tol, usize::MAX, &BTreeSet::new())
+            .into_iter()
+            .filter(|i| self.entries[*i].geometry.hit(p, tol))
+            .collect();
         v.retain(|i| locked || !self.entries[*i].locked);
         // Rendering order is the entries' order: the last drawn is on top.
         v.sort_unstable_by(|a, b| b.cmp(a));
@@ -303,11 +331,7 @@ pub fn snap(index: &Index, q: &Query) -> (Snap, Work) {
     if q.modes.connection {
         cands.extend(q.connections.iter().filter(|c| near(**c)).map(|c| (Kind::Connection, *c, None)));
     }
-    let entries: Vec<usize> = index
-        .near(q.at, q.tolerance, MAX_ENTRIES)
-        .into_iter()
-        .filter(|i| !q.exclude.contains(&index.entries[*i].id))
-        .collect();
+    let entries: Vec<usize> = index.near(q.at, q.tolerance, MAX_ENTRIES, q.exclude);
     work.entries = entries.len();
     let mut curves: Vec<(f64, Curve, AnnotationId)> = Vec::new();
     for i in &entries {
@@ -334,7 +358,7 @@ pub fn snap(index: &Index, q: &Query) -> (Snap, Work) {
                 work.pairs += 1;
                 for p in geometry::intersections(&curves[i].1, &curves[j].1) {
                     if near(p) {
-                        cands.push((Kind::Intersection, p, Some(curves[i].2)));
+                        cands.push((Kind::Intersection, p, (curves[i].2 == curves[j].2).then_some(curves[i].2)));
                     }
                 }
             }
@@ -351,35 +375,99 @@ pub fn snap(index: &Index, q: &Query) -> (Snap, Work) {
             }
         }
     }
-    // Coincident candidates count once, as their highest-priority kind.
-    cands.sort_by(|a, b| {
-        geometry::distance(a.1, q.at)
-            .total_cmp(&geometry::distance(b.1, q.at))
-            .then(a.0.cmp(&b.0))
-            .then(a.1.x.total_cmp(&b.1.x))
-            .then(a.1.y.total_cmp(&b.1.y))
-    });
-    let best = cands.iter().min_by(|a, b| {
-        let (da, db) = (geometry::distance(a.1, q.at), geometry::distance(b.1, q.at));
-        // Within a hair of each other the kind decides.
-        if (da - db).abs() <= geometry::EPSILON {
-            a.0.cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)).then(a.1.y.total_cmp(&b.1.y))
-        } else {
-            da.total_cmp(&db)
-        }
-    });
-    if let Some((kind, at, source)) = best {
-        // The best kind at that very spot (an endpoint that is also an intersection).
-        let kind = cands
-            .iter()
-            .filter(|c| geometry::distance(c.1, *at) <= geometry::EPSILON)
-            .map(|c| c.0)
-            .min()
-            .unwrap_or(*kind);
-        return (Snap { at: *at, kind, source: *source }, work);
+    // Compare every candidate against the actual nearest distance. Pairwise fuzzy comparisons
+    // are non-transitive; selecting a kind separately from its source can invent associations.
+    let nearest = cands.iter().map(|c| geometry::distance(c.1, q.at)).min_by(f64::total_cmp);
+    if let Some(nearest) = nearest
+        && let Some((kind, at, source)) =
+            cands.iter().filter(|c| geometry::distance(c.1, q.at) <= nearest + geometry::EPSILON).min_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(geometry::distance(a.1, q.at).total_cmp(&geometry::distance(b.1, q.at)))
+                    .then(a.1.x.total_cmp(&b.1.x))
+                    .then(a.1.y.total_cmp(&b.1.y))
+                    .then(a.2.cmp(&b.2))
+            })
+    {
+        return (Snap { at: *at, kind: *kind, source: *source }, work);
     }
     if q.modes.grid && q.grid > 0.0 {
         return (Snap { at: to_grid(q.at, q.grid), kind: Kind::Grid, source: None }, work);
     }
     (Snap { at: q.at, kind: Kind::Free, source: None }, work)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use ecad_model::cad::{Annotation, Shape, Style};
+
+    #[test]
+    fn wide_aperture_and_excluded_entries_do_not_hide_eligible_snaps() {
+        let mut p = ecad_model::sample::with_cad().unwrap();
+        p.annotations.clear();
+        let page = ecad_model::sample::PAGE_1;
+        let target = AnnotationId::from_u128(10_000);
+        for i in 0..=MAX_ENTRIES {
+            let id = if i == MAX_ENTRIES { target } else { AnnotationId::from_u128(i as u128 + 1) };
+            p.annotations.insert(
+                id,
+                Annotation {
+                    id,
+                    page,
+                    shape: Shape::Line { a: Point::new(100., 100.), b: Point::new(110., 100.) },
+                    style: Style::default(),
+                    order: i as u64,
+                },
+            );
+        }
+        let index = Index::build(&p, page, 0);
+        let exclude = p.annotations.keys().copied().filter(|id| *id != target).collect();
+        for tolerance in [1., 10_000.] {
+            let (s, work) = snap(
+                &index,
+                &Query {
+                    at: Point::new(100., 100.),
+                    tolerance,
+                    modes: Modes { endpoint: true, ..NONE },
+                    grid: 1.,
+                    base: None,
+                    connections: &[],
+                    exclude: &exclude,
+                },
+            );
+            assert_eq!((s.kind, s.source), (Kind::Endpoint, Some(target)));
+            assert_eq!(work.entries, 1);
+        }
+    }
+
+    #[test]
+    fn cross_annotation_intersection_does_not_invent_unique_identity() {
+        let mut p = ecad_model::sample::with_cad().unwrap();
+        p.annotations.clear();
+        let page = ecad_model::sample::PAGE_1;
+        for (i, (a, b)) in [(Point::new(-10., 0.), Point::new(10., 0.)), (Point::new(0., -10.), Point::new(0., 10.))]
+            .into_iter()
+            .enumerate()
+        {
+            let id = AnnotationId::from_u128(i as u128 + 1);
+            p.annotations.insert(
+                id,
+                Annotation { id, page, shape: Shape::Line { a, b }, style: Style::default(), order: i as u64 },
+            );
+        }
+        let index = Index::build(&p, page, 0);
+        let (s, _) = snap(
+            &index,
+            &Query {
+                at: Point::ZERO,
+                tolerance: 1.,
+                modes: Modes { intersection: true, ..NONE },
+                grid: 1.,
+                base: None,
+                connections: &[],
+                exclude: &BTreeSet::new(),
+            },
+        );
+        assert_eq!((s.kind, s.source), (Kind::Intersection, None));
+    }
 }

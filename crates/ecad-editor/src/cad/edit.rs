@@ -6,7 +6,7 @@
 use ecad_model::cad::geometry::{self, follow};
 use ecad_model::cad::{Annotation, AnnotationId, Dimension, Shape, Transform};
 use ecad_model::{Command, PageId, Point, Project};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// What an edit does: its commands, and how many dimensions measuring the edited geometry
 /// could not follow it (they stay where they are and show as stale).
@@ -28,26 +28,40 @@ fn annotation(p: &Project, id: AnnotationId) -> Result<&Annotation, String> {
 /// New shapes for some annotations, with the dimensions measuring them carried along (when
 /// they aren't edited themselves). `how` gives each one's transform, if it is one.
 fn with_followers(p: &Project, changed: Vec<(Annotation, Option<Transform>)>) -> Edit {
-    let edited: BTreeSet<AnnotationId> = changed.iter().map(|(a, _)| a.id).collect();
+    let edited: BTreeMap<AnnotationId, _> = changed.iter().map(|entry| (entry.0.id, entry)).collect();
     let mut edit = Edit::default();
-    let mut follows: BTreeMap<AnnotationId, Annotation> = BTreeMap::new();
-    for (after, t) in &changed {
+    let mut follows = Vec::new();
+    // Scan dimensions once, not every annotation once per selected object (quadratic on
+    // a large multi-object move). Each dimension references at most one non-dimension.
+    for dim in p.annotations.values() {
+        let Shape::Dimension(d) = &dim.shape else { continue };
+        if edited.contains_key(&dim.id) {
+            continue;
+        }
+        let Some((after, t)) = d.measures.and_then(|m| edited.get(&m).copied()) else { continue };
         let Some(before) = p.annotations.get(&after.id) else { continue };
-        for dim in p.dimensions_of(after.id) {
-            if edited.contains(&dim.id) || follows.contains_key(&dim.id) {
-                continue;
-            }
-            let Shape::Dimension(d) = &dim.shape else { continue };
-            match follow(&p.cad, d, &before.shape, &after.shape, t.as_ref()) {
-                Some(nd) => {
-                    follows.insert(dim.id, Annotation { shape: Shape::Dimension(nd), ..dim.clone() });
+        match follow(&p.cad, d, &before.shape, &after.shape, t.as_ref()) {
+            Some(nd) => {
+                if nd != *d {
+                    follows.push(Annotation { shape: Shape::Dimension(nd.clone()), ..dim.clone() });
                 }
-                None => edit.stale += 1,
+                if matches!(
+                    geometry::dimension_status(&p.cad, &nd, Some(after)),
+                    geometry::DimensionStatus::Stale { .. }
+                ) {
+                    edit.stale += 1;
+                }
+            }
+            None => {
+                if matches!(geometry::dimension_status(&p.cad, d, Some(after)), geometry::DimensionStatus::Stale { .. })
+                {
+                    edit.stale += 1;
+                }
             }
         }
     }
     edit.commands = changed.into_iter().map(|(a, _)| Command::UpdateAnnotation(Box::new(a))).collect();
-    edit.commands.extend(follows.into_values().map(|a| Command::UpdateAnnotation(Box::new(a))));
+    edit.commands.extend(follows.into_iter().map(|a| Command::UpdateAnnotation(Box::new(a))));
     edit
 }
 
@@ -130,11 +144,22 @@ fn bounds(p: &Project, a: &Annotation) -> Result<(Point, Point), String> {
     p.cad.bounds(&a.shape, &Transform::IDENTITY).ok_or_else(|| format!("annotation {} has no extent", a.id.0))
 }
 
+fn same_page(p: &Project, ids: &[AnnotationId]) -> Result<(), String> {
+    let first = annotation(p, ids[0])?.page;
+    for id in &ids[1..] {
+        if annotation(p, *id)?.page != first {
+            return Err("alignment and distribution require annotations on one page".into());
+        }
+    }
+    Ok(())
+}
+
 /// Align annotations' bounding boxes on the selection's left, right or top… edge or centre.
 pub fn align(p: &Project, ids: &[AnnotationId], mode: AlignMode) -> Result<Edit, String> {
     if ids.len() < 2 {
         return Err("align needs two or more annotations".into());
     }
+    same_page(p, ids)?;
     let boxes: Vec<(AnnotationId, (Point, Point))> =
         ids.iter().map(|id| Ok((*id, bounds(p, annotation(p, *id)?)?))).collect::<Result<_, String>>()?;
     let lo = boxes
@@ -167,6 +192,7 @@ pub fn distribute(p: &Project, ids: &[AnnotationId], vertical: bool) -> Result<E
     if ids.len() < 3 {
         return Err("distribute needs three or more annotations".into());
     }
+    same_page(p, ids)?;
     let mut centres: Vec<(f64, AnnotationId)> = ids
         .iter()
         .map(|id| {

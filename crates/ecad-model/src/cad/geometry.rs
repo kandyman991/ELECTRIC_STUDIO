@@ -699,6 +699,10 @@ pub fn with_grip(shape: &Shape, index: usize, to: Point) -> Result<Shape> {
         (Shape::Rectangle { min, max }, GripKind::Corner) => {
             let corners = [*min, Point::new(max.x, min.y), *max, Point::new(min.x, max.y)];
             let fixed = corners[(index + 2) % 4];
+            let original = corners[index];
+            if (to.x - fixed.x) * (original.x - fixed.x) <= 0.0 || (to.y - fixed.y) * (original.y - fixed.y) <= 0.0 {
+                return Err(invalid("a rectangle grip cannot cross its opposite corner"));
+            }
             let (lo, hi) = extent([fixed, to].into_iter());
             Shape::Rectangle { min: lo, max: hi }
         }
@@ -739,6 +743,18 @@ pub fn with_grip(shape: &Shape, index: usize, to: Point) -> Result<Shape> {
         }
         _ => return Err(invalid("this grip can't be dragged")),
     };
+    // C0 accepts zero-length line records for compatibility, but an interactive grip
+    // must not collapse a non-degenerate line or a neighbouring polyline segment.
+    match &out {
+        Shape::Line { a, b } if distance(*a, *b) <= EPSILON => return Err(invalid("degenerate line")),
+        Shape::Polyline { points, closed }
+            if points.windows(2).any(|w| distance(w[0], w[1]) <= EPSILON)
+                || (*closed && distance(points[0], points[points.len() - 1]) <= EPSILON) =>
+        {
+            return Err(invalid("degenerate polyline segment"));
+        }
+        _ => {}
+    }
     out.validate()?;
     Ok(out)
 }

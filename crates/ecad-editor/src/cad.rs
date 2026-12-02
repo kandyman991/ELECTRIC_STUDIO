@@ -168,11 +168,14 @@ enum Drag {
     Grip {
         id: AnnotationId,
         index: usize,
+        start: Point,
+        origin: Point,
         to: Point,
         moved: bool,
     },
     /// Moving (or with the command key, copying) the selection.
     Body {
+        start: Point,
         grab: Point,
         to: Point,
         copy: bool,
@@ -517,7 +520,7 @@ impl Editor {
         let pts: Vec<Point> = self.cad.points.iter().map(|(p, _)| *p).chain([cursor]).collect();
         let s = &self.cad.settings;
         let shape = match (tool, pts.as_slice()) {
-            (CadTool::Line, [a, b]) => Shape::Line { a: *a, b: *b },
+            (CadTool::Line, [a, b]) if geometry::distance(*a, *b) > geometry::EPSILON => Shape::Line { a: *a, b: *b },
             (CadTool::Polyline, v) if v.len() >= 2 => Shape::Polyline { points: v.to_vec(), closed: false },
             (CadTool::Hatch, v) if v.len() >= 3 => Shape::Hatch { boundary: v.to_vec(), fill: s.hatch },
             (CadTool::Hatch, [a, b]) => Shape::Line { a: *a, b: *b },
@@ -527,7 +530,7 @@ impl Editor {
             }
             (CadTool::Circle, [c, p]) => Shape::Circle { center: *c, radius: geometry::distance(*c, *p) },
             (CadTool::Arc, [c, p]) => Shape::Circle { center: *c, radius: geometry::distance(*c, *p) },
-            (CadTool::Arc, [c, a, b]) => Shape::Arc {
+            (CadTool::Arc, [c, a, b]) if geometry::distance(*c, *b) > geometry::EPSILON => Shape::Arc {
                 center: *c,
                 radius: geometry::distance(*c, *a),
                 start: geometry::direction(*c, *a),
@@ -688,6 +691,12 @@ impl Editor {
             }
         };
         if !complete {
+            if matches!(tool, CadTool::Polyline | CadTool::Hatch | CadTool::Arc)
+                && self.cad.points.last().is_some_and(|(p, _)| geometry::distance(*p, at) <= geometry::EPSILON)
+            {
+                self.status = "Pick a distinct point".into();
+                return;
+            }
             self.cad.points.push((at, source));
             return;
         }
@@ -831,7 +840,7 @@ impl Editor {
                             .map(|g| (*id, g.index, g.at))
                     });
                     if let Some((id, index, at)) = grip {
-                        self.cad.drag = Some(Drag::Grip { id, index, to: at, moved: false });
+                        self.cad.drag = Some(Drag::Grip { id, index, start: p, origin: at, to: at, moved: false });
                         return true;
                     }
                 }
@@ -860,7 +869,7 @@ impl Editor {
                         self.cad.selection = BTreeSet::from([id]);
                     }
                     let grab = self.snap_point(p, None, &BTreeSet::new()).at;
-                    self.cad.drag = Some(Drag::Body { grab, to: grab, copy: self.cad.command, moved: false });
+                    self.cad.drag = Some(Drag::Body { start: p, grab, to: grab, copy: self.cad.command, moved: false });
                 }
                 self.cad.last_click = Some((p, hits, k));
                 true
@@ -873,24 +882,33 @@ impl Editor {
     pub(crate) fn cad_pointer_move(&mut self, p: Point) -> bool {
         let tol = self.tolerance();
         match self.cad.drag {
-            Some(Drag::Grip { id, index, to: _, moved }) => {
-                let s = self.snap_point(p, None, &BTreeSet::from([id]));
-                self.cad.snap = Some(s);
-                let start = self
-                    .project
-                    .annotations
-                    .get(&id)
-                    .and_then(|a| geometry::grips(&a.shape).into_iter().find(|g| g.index == index).map(|g| g.at));
-                let moved = moved || start.is_some_and(|g| geometry::distance(g, s.at) > geometry::EPSILON);
-                self.cad.drag = Some(Drag::Grip { id, index, to: s.at, moved });
+            Some(Drag::Grip { id, index, start, origin, .. }) => {
+                let moved = geometry::distance(p, start) > geometry::EPSILON;
+                let wanted = Point::new(origin.x + p.x - start.x, origin.y + p.y - start.y);
+                let to = if moved {
+                    let s = self.snap_point(wanted, None, &BTreeSet::from([id]));
+                    self.cad.snap = Some(s);
+                    s.at
+                } else {
+                    self.cad.snap = None;
+                    origin
+                };
+                self.cad.drag = Some(Drag::Grip { id, index, start, origin, to, moved: to != origin });
                 true
             }
-            Some(Drag::Body { grab, copy, moved, .. }) => {
-                let exclude = self.cad.selection.clone();
-                let s = self.snap_point(p, Some(grab), &exclude);
-                self.cad.snap = Some(s);
-                let moved = moved || geometry::distance(p, grab) > tol / 2.0;
-                self.cad.drag = Some(Drag::Body { grab, to: s.at, copy, moved });
+            Some(Drag::Body { start, grab, copy, .. }) => {
+                let moved = geometry::distance(p, start) > tol / 2.0;
+                let wanted = Point::new(grab.x + p.x - start.x, grab.y + p.y - start.y);
+                let to = if moved {
+                    let exclude = self.cad.selection.clone();
+                    let s = self.snap_point(wanted, Some(grab), &exclude);
+                    self.cad.snap = Some(s);
+                    s.at
+                } else {
+                    self.cad.snap = None;
+                    grab
+                };
+                self.cad.drag = Some(Drag::Body { start, grab, to, copy, moved });
                 true
             }
             Some(Drag::Window { start, .. }) => {
@@ -917,16 +935,21 @@ impl Editor {
 
     /// Pointer up: finish a grip edit, a move or copy, or a window selection.
     pub(crate) fn cad_pointer_up(&mut self, p: Point) -> bool {
+        if self.cad.drag.is_none() {
+            return false;
+        }
+        // Release coordinates are authoritative even if the shell coalesced the last move.
+        self.cad_pointer_move(p);
         let Some(drag) = self.cad.drag.take() else { return false };
         match drag {
-            Drag::Grip { id, index, to, moved } => {
+            Drag::Grip { id, index, to, moved, .. } => {
                 if moved {
                     let kind = self.project.annotations.get(&id).map_or("annotation", |a| a.shape.kind_name());
                     let e = edit::grip(&self.project, id, index, to);
                     self.commit_edit(&format!("Edit {kind}"), e);
                 }
             }
-            Drag::Body { grab, to, copy, moved } => {
+            Drag::Body { grab, to, copy, moved, .. } => {
                 if moved && geometry::distance(grab, to) > 0.0 {
                     let by = Point::new(to.x - grab.x, to.y - grab.y);
                     let ids = self.selected_ids();
@@ -1100,7 +1123,11 @@ impl Editor {
         let page = self.page;
         let project = &self.project;
         self.cad.selection.retain(|id| {
-            project.annotations.get(id).is_some_and(|a| a.page == page && project.cad.resolve(&a.style).visible)
+            project.annotations.get(id).is_some_and(|a| {
+                a.page == page
+                    && project.cad.resolve(&a.style).visible
+                    && !a.style.layer.and_then(|l| project.cad.layers.get(&l)).is_some_and(|l| l.locked)
+            })
         });
         if self.cad.settings.layer.is_some_and(|l| !project.cad.layers.contains_key(&l)) {
             self.cad.settings.layer = None;

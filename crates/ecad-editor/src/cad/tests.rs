@@ -547,3 +547,57 @@ fn rotating_a_symbol_or_scaling_geometry_over_it_never_changes_a_wire() {
     assert_eq!(e.project().annotations[&r].shape, Shape::Rectangle { min: pt(-12.0, -30.0), max: pt(12.0, 105.0) });
     assert_eq!((e.project().connections.clone(), e.project().netlist()), wires);
 }
+
+#[test]
+fn grip_release_without_intermediate_move_uses_release_position_and_click_is_noop() {
+    let mut e = editor();
+    tool(&mut e, "cad:line");
+    e.cad_input("100;-100");
+    e.cad_input("120;-100");
+    e.key(Key::Enter);
+    let id = newest(&e).id;
+    e.set_tool(Tool::Select);
+    let mut settings = e.cad_settings().clone();
+    settings.snap = snap::NONE;
+    e.set_cad_settings(settings).unwrap();
+    e.select_annotations(&[id]);
+    let before = e.project().clone();
+    e.pointer_down(pt(120.5, -100.));
+    e.pointer_up(pt(120.5, -100.));
+    assert_eq!(*e.project(), before);
+    e.pointer_down(pt(120.5, -100.));
+    e.pointer_up(pt(130.5, -100.));
+    assert_eq!(e.project().annotations[&id].shape, Shape::Line { a: pt(100., -100.), b: pt(130., -100.) });
+    e.key(Key::Undo);
+    assert_eq!(*e.project(), before);
+    // A grip cannot collapse the line.
+    e.pointer_down(pt(120., -100.));
+    e.pointer_up(pt(100., -100.));
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
+fn degenerate_interactive_lines_and_duplicate_registry_ids_are_refused() {
+    let mut e = editor();
+    let before = e.project().clone();
+    tool(&mut e, "cad:line");
+    e.cad_input("100;-100");
+    e.cad_input("100;-100");
+    assert_eq!(*e.project(), before);
+    assert!(e.status().contains("degenerate"));
+    let ids = format!("{} {}", CAD_FRAME.0, CAD_FRAME.0);
+    for (operation, args) in [
+        ("copy_annotations", serde_json::json!({"ids": ids})),
+        ("transform_annotations", serde_json::json!({"ids": ids})),
+        ("align_annotations", serde_json::json!({"ids": ids, "mode": "left"})),
+        ("distribute_annotations", serde_json::json!({"ids": ids, "axis": "horizontal"})),
+    ] {
+        let Err(err) = crate::registry::lower(e.project(), operation, &args) else {
+            panic!("duplicate IDs accepted by {operation}")
+        };
+        assert!(err.contains("unique"), "{operation}: {err}");
+    }
+    let modes = snap::Modes { midpoint: true, ..snap::NONE };
+    assert!(modes.any_object());
+    assert!(!modes.objects_off().any_object());
+}

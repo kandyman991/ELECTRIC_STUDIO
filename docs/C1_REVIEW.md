@@ -226,3 +226,41 @@ cad` for a quick start):
 - The cumulative scenario is `tests/acceptance/tests/lifecycle/cad_tools.rs`; it drives the
   session with screen pixels at two zoom levels and saves through the S1 commit path.
 - Run §6 on Windows before acceptance, or record it as an accepted gap.
+
+## 9. Independent review corrections (PR #66)
+
+Reviewed original head `2fcf4ba` with all six hosted jobs green. Corrections:
+- Wide apertures now visit all occupied cells within range instead of an arbitrary prefix;
+  moving annotations are excluded before the 64-entry budget. Ranking is anchored to the
+  actual nearest distance and the selected candidate retains its own source. A crossing
+  between distinct annotations does not invent a unique measured identity.
+- Grips and body drags preserve the original pointer-to-handle offset; release coordinates
+  are authoritative even if no intermediate movement arrives. Clicking or returning to the
+  starting point does not move geometry. Newly locked annotations leave the selection.
+- Interactive creation and grip edits reject collapsed lines, and grip edits refuse collapsed
+  polyline segments. Repeated registry IDs are refused, and align/distribute require a
+  single page. F3 and SNAP OFF now reflect all object modes, not just endpoint mode.
+
+The 64-annotation/48-curve limits bound the geometric work, **not** total pointer latency
+or candidate-discovery work. Dense cells, electrical connection candidates and overlapping
+large shapes remain data-dependent; the capped geometric search can omit candidates in
+dense drawings. A production scalability claim still requires #51 and the qualified Legion
+benchmark #39. No project-format change or approval of D-C1-1/D-C1-2 is implied by these fixes.
+Windows manual acceptance remains outstanding.
+- The desktop M shortcut moves CAD selections (electrical mirror remains unchanged). Image
+  textures are evicted when they leave the displayed page; oversized GPU previews are
+  downsampled to the renderer's limit without altering the source or exports.
+- Dimension follower discovery scans the annotations once instead of once for every
+  transformed object. Its stale count follows the actual status after the edit. Rectangle
+  corner grips refuse crossing the opposite corner rather than silently remapping the
+  definition points of a measuring dimension. This is a conservative interaction decision;
+  full persistent feature associativity remains outside C1.
+
+Corrected-source local validation on mircea-gitmachine (Legion, Linux), 2026-12-02:
+- `cargo fmt --all --check` and `git diff --check`: passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: passed.
+- `cargo test --workspace --locked --no-fail-fast`: 634 passed, 0 failed, 3 ignored
+  across 58 suites, including the cumulative installed-conveyor interactive CAD acceptance,
+  geometry/transaction regressions and raster preview test.
+- Original hosted CI applies to the original head only; corrected-head hosted checks,
+  owner decisions and manual Windows acceptance remain pending.

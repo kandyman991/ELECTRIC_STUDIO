@@ -316,6 +316,7 @@ impl App {
             events.push(UiEvent::Modifiers { shift: held.0, command: held.1 });
         }
         let settings = self.session.editor().cad_settings().clone();
+        let cad_selected = !self.session.editor().cad_selection().is_empty();
         ctx.input(|i| {
             let cmd = i.modifiers.command;
             cad::keys(i, cmd, &settings, &mut events);
@@ -329,7 +330,11 @@ impl App {
                 events.push(UiEvent::Key { key: KeyName::Rotate });
             }
             if i.key_pressed(egui::Key::M) && !cmd {
-                events.push(UiEvent::Key { key: KeyName::Mirror });
+                events.push(if cad_selected {
+                    UiEvent::Tool { tool: "cad:move".into() }
+                } else {
+                    UiEvent::Key { key: KeyName::Mirror }
+                });
             }
             if i.key_pressed(egui::Key::F) && !cmd {
                 events.push(UiEvent::Fit);
@@ -2954,12 +2959,15 @@ fn paint(painter: &egui::Painter, rect: Rect, view: &Viewport, base: &[Primitive
 impl App {
     /// Textures for the page's images, decoded once per image object.
     fn textures(&mut self, ctx: &egui::Context) -> std::collections::BTreeMap<String, egui::TextureId> {
+        let visible: std::collections::BTreeSet<_> = self.images.iter().map(|i| i.object.as_str()).collect();
+        self.textures.retain(|object, _| visible.contains(object.as_str()));
         let mut out = std::collections::BTreeMap::new();
+        let max_side = ctx.input(|i| i.max_texture_side).max(1);
         for image in &self.images {
             if !self.textures.contains_key(&image.object)
                 && let Some((w, h, rgba)) = self.session.image_rgba(&image.object, image.pixels)
             {
-                let pixels = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let pixels = preview_image(w as usize, h as usize, &rgba, max_side);
                 let handle = ctx.load_texture(&image.object, pixels, egui::TextureOptions::NEAREST);
                 self.textures.insert(image.object.clone(), handle);
             }
@@ -2968,6 +2976,37 @@ impl App {
             }
         }
         out
+    }
+}
+
+/// Preserve the original image object and export fidelity; only the GPU preview is resized
+/// when the renderer cannot upload an image at its native dimensions.
+fn preview_image(w: usize, h: usize, rgba: &[u8], max_side: usize) -> egui::ColorImage {
+    let side = w.max(h);
+    if side <= max_side {
+        return egui::ColorImage::from_rgba_unmultiplied([w, h], rgba);
+    }
+    let dw = (w * max_side / side).max(1);
+    let dh = (h * max_side / side).max(1);
+    let mut preview = Vec::with_capacity(dw * dh * 4);
+    for y in 0..dh {
+        for x in 0..dw {
+            let at = ((y * h / dh) * w + x * w / dw) * 4;
+            preview.extend_from_slice(&rgba[at..at + 4]);
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([dw, dh], &preview)
+}
+
+#[cfg(test)]
+mod cad_preview_tests {
+    use super::*;
+    #[test]
+    fn raster_preview_respects_renderer_limit_and_keeps_aspect_ratio() {
+        let rgba = [255; 4 * 4 * 2];
+        assert_eq!(preview_image(4, 2, &rgba, 8).size, [4, 2]);
+        assert_eq!(preview_image(4, 2, &rgba, 2).size, [2, 1]);
+        assert_eq!(preview_image(4, 2, &rgba, 1).size, [1, 1]);
     }
 }
 

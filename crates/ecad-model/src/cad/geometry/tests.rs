@@ -75,6 +75,7 @@ fn grips_keep_the_kind_and_refuse_degenerate_results() {
     assert_eq!(with_grip(&rect, 4, p(7.0, -5.0)).unwrap(), Shape::Rectangle { min: p(0.0, -5.0), max: p(40.0, 20.0) });
     assert_eq!(with_grip(&rect, 8, p(30.0, 10.0)).unwrap(), Shape::Rectangle { min: p(10.0, 0.0), max: p(50.0, 20.0) });
     assert!(with_grip(&rect, 4, p(0.0, 20.0)).is_err(), "an empty rectangle");
+    assert!(with_grip(&rect, 2, p(-10.0, 30.0)).is_err(), "crossing would reassign corner identities");
     let circle = Shape::Circle { center: p(0.0, 0.0), radius: 5.0 };
     assert_eq!(with_grip(&circle, 1, p(8.0, 0.0)).unwrap(), Shape::Circle { center: p(0.0, 0.0), radius: 8.0 });
     assert!(with_grip(&circle, 1, p(0.0, 0.0)).is_err(), "zero radius");

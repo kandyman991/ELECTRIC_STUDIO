@@ -71,7 +71,7 @@ pub(super) fn keys(i: &egui::InputState, cmd: bool, settings: &ecad_editor::cad:
     }
     if i.key_pressed(egui::Key::F3) {
         let mut s = settings.clone();
-        s.snap = if s.snap.endpoint {
+        s.snap = if s.snap.any_object() {
             s.snap.objects_off()
         } else {
             ecad_editor::cad::snap::Modes { grid: s.snap.grid, ..Default::default() }
@@ -113,7 +113,7 @@ pub(super) fn status(ui: &mut egui::Ui, frame: &Frame) {
     if s.ortho {
         ui.label(egui::RichText::new("ORTHO").color(ACCENT));
     }
-    if !s.snap.endpoint {
+    if !s.snap.any_object() {
         ui.label(egui::RichText::new("SNAP OFF").color(QUIET));
     }
 }

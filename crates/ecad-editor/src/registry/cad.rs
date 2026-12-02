@@ -247,6 +247,9 @@ fn ids(args: &Value) -> Result<Vec<AnnotationId>, String> {
     if list.is_empty() {
         return Err("name at least one annotation".into());
     }
+    if list.iter().copied().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("annotation IDs must be unique".into());
+    }
     Ok(list)
 }
 
