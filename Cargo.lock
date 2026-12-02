@@ -1315,6 +1315,7 @@ name = "ecad-editor"
 version = "0.0.1"
 dependencies = [
  "ecad-exchange",
+ "ecad-isolation",
  "ecad-model",
  "ecad-project",
  "ecad-reports",
@@ -1413,10 +1414,13 @@ dependencies = [
  "cadcraft-doc",
  "cadcraft-io",
  "cadcraft-render",
+ "ecad-isolation",
  "ecad-model",
  "png",
+ "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

@@ -199,7 +199,7 @@ fn dimension(d: &cad::Dimension) -> EntityKind {
 }
 
 /// The CADCraft entities of a shape (not inserts or attributes: those need the block names).
-fn kinds(shape: &Shape) -> Vec<EntityKind> {
+pub(crate) fn kinds(shape: &Shape) -> Vec<EntityKind> {
     match shape {
         Shape::Line { a, b } => vec![EntityKind::Line(Line { a: v(*a), b: v(*b) })],
         Shape::Polyline { points, closed } => vec![polyline(points, *closed)],

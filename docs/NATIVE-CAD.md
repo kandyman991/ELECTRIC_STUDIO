@@ -1,4 +1,4 @@
-# Native CAD geometry (C0) and interactive CAD tools (C1)
+# Native CAD geometry (C0), interactive CAD tools (C1) and geometry editors (C2)
 
 Electric Studio's pages can carry native 2D CAD geometry next to the electrical drawing:
 notes, frames, hatched areas, dimensions, a company logo, a picture. This is the shared
@@ -206,6 +206,55 @@ is refused. These are development-stage safeguards, not a qualified performance 
 `objects/`. A project gets format 10 with its first CAD layer, block or annotation (the previous
 files are kept in `.ecad/backup-before-format-10`); every other project keeps its format. A
 format 9 or older folder with CAD data is refused rather than read partially.
+
+## Symbol and component geometry editors (C2)
+
+*Implemented, awaiting independent review ([evidence](C2_REVIEW.md)).*
+
+**Symbols** (the **Symbols** button): *Edit* an existing symbol, *Copy* one under a new id, or
+type an id and press *New*. The editor opens on a scratch page with the CAD window: draw with
+the ordinary tools on the **Graphics** layer; write `{tag}`, `{description}` or `{product}` as
+text on the **Fields** layer where a drawing should print that field; add **connection points**
+with a name and the direction their wire leaves (up, down, left, right). *Set origin* moves
+everything so a point becomes the insertion point. Description, tag prefix, category, role and
+the hide and bridge options are the symbol's properties; the role is chosen by you, never
+guessed from the drawing. Errors (empty symbol, duplicate or coincident unbridged points, a role
+without enough points) block saving; warnings don't. **Save** adds or changes the symbol in one
+undo step; **Cancel** changes nothing. While the editor is open the project itself can't be
+edited or saved.
+
+**Changing a symbol drawings use.** Graphics, text and display options save directly. Moving,
+adding or renaming connection points is previewed first: **Preview** lists every drawing and
+page, how far each point moves, the terminal mappings, wires and nodes involved, safety-related
+devices and anything unresolved. Tick *I reviewed this impact* and save; the confirmation is
+bound to exactly that impact. Renamed points are given as `old=new`; nothing is renamed or
+reassigned by guess. Removing a point a drawing uses, or changing the role or bridges of a used
+symbol, is refused: draw a new symbol and replace the devices instead.
+
+**Component geometry** (*Geometry…* next to a product): the **Footprint** page holds the body
+(**Body**), the DIN rail's axis (**Mounting**, one horizontal line), screw holes (**Drilling**,
+circles) and the free space it needs (**Clearance**, one rectangle); the **Front** page the
+front view, door cut-outs (**Cut-out**) and door holes (**Door drilling**). All in mm around the
+component's origin. Mounting kind, depth and allowed rotations are properties. Anything not
+drawn stays *unresolved*, never invented. **Save** attaches it to the product as its geometry
+(an immutable, versioned asset); tick *Also set the product's size…* to copy the sizes,
+clearances, cut-out and mounting it states into the product fields. Layouts then draw it at
+each placed device, which keeps its position.
+
+**Importing DXF and SVG** (in either editor): *Choose file…*, then **Read and report** shows the
+file's digest, units, extent, layers, what was converted, left out, converted with a loss and
+disabled (scripts, event handlers, external and `file:` references are never run or fetched).
+Map source layers to the editor's layers (`BODY=Body; DRILL=Drilling`), give a **scale** when
+the units are unknown (unitless DXF is read as mm, SVG pixels at 96 per inch, and either needs
+your scale factor before placing), then **Place it**. The shapes land in the editor only — adapt
+them before saving. Files are read in a separate contained worker; a file it can't read safely
+is refused. See [C2_REVIEW.md §5](C2_REVIEW.md) for what each format keeps and loses.
+
+From the command line, `ecad import-geometry <file> [--scale f] [--json]` prints the same report;
+`ecad query <dir> symbol_impact record=@new.json` previews a change and `ecad run <dir>
+update_symbol record=@new.json confirm=<digest>` prepares it (a person reviews it). Assistants
+(MCP) can read symbols, impacts and product geometry and propose changes; they never import
+files.
 
 ## For developers
 

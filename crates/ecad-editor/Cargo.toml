@@ -12,6 +12,7 @@ ecad-view = { workspace = true }
 ecad-project = { workspace = true }
 ecad-reports = { workspace = true }
 ecad-exchange = { workspace = true }
+ecad-isolation = { workspace = true }
 ecad-rules = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

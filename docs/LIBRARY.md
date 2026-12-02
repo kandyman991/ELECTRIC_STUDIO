@@ -359,8 +359,11 @@ and matching its hash. History and recovery are unchanged.
 
 ## Known limitations
 
-- BMEcat, ETIM xChange, ECLASS, AASX, DXF/SVG/DWG/STEP geometry imports are follow-on milestones
-  (manufacturer-data track, C2); geometry is neutral metadata only.
+- BMEcat, ETIM xChange, ECLASS, AASX and STEP imports are follow-on milestones (manufacturer-data
+  track). DXF and SVG drawings can be imported into a product's component geometry in the C2
+  editor (awaiting review), which stores it as the product's `geometry` asset (schema
+  `ecad.component-geometry/1`, an immutable object): published, taken, pinned and refreshed with
+  the product like any other asset. DWG is refused there (convert to DXF).
 - A list imported straight into a project's catalogue (the Parts window) has no last-import
   base: every difference from an existing product is a conflict. Repeated imports belong in a
   library.

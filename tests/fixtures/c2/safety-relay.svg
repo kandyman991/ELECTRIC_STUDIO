@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A synthetic safety relay outline: 40 x 60 mm, two terminal stubs each side. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="60mm" viewBox="0 0 40 60">
+  <g id="body" transform="translate(5,5)">
+    <rect x="0" y="0" width="30" height="50" fill="none" stroke="black"/>
+    <circle cx="15" cy="10" r="3" fill="none" stroke="black"/>
+  </g>
+  <g id="stubs">
+    <line x1="0" y1="15" x2="5" y2="15" stroke="black"/>
+    <line x1="0" y1="45" x2="5" y2="45" stroke="black"/>
+    <line x1="35" y1="15" x2="40" y2="15" stroke="black"/>
+    <polyline points="35,45 40,45" fill="none" stroke="black"/>
+  </g>
+</svg>

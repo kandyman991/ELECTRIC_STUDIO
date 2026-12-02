@@ -28,6 +28,8 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # Stable content hashes (revisions, generation, manifests).
 sha2 = "0.10"
 png = "0.18"
+# The SVG import's security pre-scan (C2.5): the XML parser already in the locked graph.
+roxmltree = "0.21"
 # The TIA Portal tag table is an Excel file: written and read without Excel.
 rust_xlsxwriter = { version = "0.104", default-features = false }
 calamine = { version = "0.38", default-features = false }

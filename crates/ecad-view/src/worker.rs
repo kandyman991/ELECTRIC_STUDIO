@@ -46,7 +46,87 @@ pub fn serve_if_asked() -> Option<i32> {
     if let Some(code) = cadcraft_io::dwg_worker::serve_if_asked() {
         return Some(code);
     }
-    (std::env::args_os().nth(1)? == WORKER_ARG).then(|| serve(std::io::stdin().lock(), std::io::stdout().lock()))
+    let first = std::env::args_os().nth(1)?;
+    if first == GEOMETRY_ARG {
+        return Some(serve_geometry());
+    }
+    (first == WORKER_ARG).then(|| serve(std::io::stdin().lock(), std::io::stdout().lock()))
+}
+
+/// The argument that makes the program a contained geometry import worker (C2.4, C2.5).
+pub const GEOMETRY_ARG: &str = "--geometry-worker";
+
+/// The program started as the geometry worker, if one is set ([`use_own_worker`],
+/// [`use_worker`]).
+pub fn program() -> Option<PathBuf> {
+    worker()
+}
+
+/// A geometry import request: a JSON header line (`{"name":…,"scale":…}`), then the file.
+pub fn geometry_request(bytes: &[u8], name: &str, scale: Option<f64>) -> Vec<u8> {
+    // Control characters are dropped from a file's name; the test marker passes as it is.
+    let name: String = if name == CRASH_FOR_TEST {
+        name.to_owned()
+    } else {
+        name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect()
+    };
+    let mut r = serde_json::to_vec(&serde_json::json!({ "name": name, "scale": scale })).unwrap_or_default();
+    r.push(b'\n');
+    r.extend_from_slice(bytes);
+    r
+}
+
+/// The geometry worker: contained first (resource limits, no files, no network, a system-call
+/// allowlist on Linux; an AppContainer and job on Windows), before a byte of input is read; then
+/// one import, one JSON reply (`{"ok": Imported}` or `{"error": …}`).
+fn serve_geometry() -> i32 {
+    let rest: Vec<String> = std::env::args_os().skip(2).filter_map(|a| a.into_string().ok()).collect();
+    let limits = ecad_isolation::Limits::parse(
+        rest.iter().find(|a| a.starts_with(ecad_isolation::LIMITS_ARG)).map(String::as_str),
+    );
+    let mut out = std::io::stdout().lock();
+    if let Err(why) = ecad_isolation::contain_self(&limits) {
+        let reply = serde_json::json!({ "error": format!("the geometry import worker can't be contained here ({why}): import refused") });
+        let _ = serde_json::to_writer(&mut out, &reply);
+        let _ = out.flush();
+        return 3;
+    }
+    let mut request = Vec::new();
+    let max = crate::import::MAX_FILE + MAX_NAME + 1024;
+    if std::io::stdin().lock().take(max as u64 + 1).read_to_end(&mut request).is_err() {
+        return 2;
+    }
+    let reply = match split_geometry(&request) {
+        Ok((name, scale, bytes)) if name == CRASH_FOR_TEST => {
+            let _ = (scale, bytes);
+            std::process::abort()
+        }
+        Ok((name, scale, bytes)) => match crate::import::import(bytes, &name, scale) {
+            Ok(imported) => serde_json::json!({ "ok": imported }),
+            Err(e) => serde_json::json!({ "error": e }),
+        },
+        Err(e) => serde_json::json!({ "error": e }),
+    };
+    match serde_json::to_writer(&mut out, &reply).and_then(|()| out.flush().map_err(serde_json::Error::io)) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}
+
+/// Split a geometry request into the name, the scale and the file.
+pub fn split_geometry(r: &[u8]) -> std::result::Result<(String, Option<f64>, &[u8]), String> {
+    if r.len() > crate::import::MAX_FILE + MAX_NAME + 1024 {
+        return Err(format!("over {} MB", crate::import::MAX_FILE >> 20));
+    }
+    let end = r.iter().take(MAX_NAME + 1024).position(|b| *b == b'\n').ok_or("no request header")?;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Header {
+        name: String,
+        scale: Option<f64>,
+    }
+    let h: Header = serde_json::from_slice(&r[..end]).map_err(|e| format!("a bad request header: {e}"))?;
+    Ok((h.name, h.scale, &r[end + 1..]))
 }
 
 /// Start copies of this program as workers from now on, for underlays and DWG files. The

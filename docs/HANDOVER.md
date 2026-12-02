@@ -15,7 +15,7 @@ merged PR.
 - **Previously accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
 - **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
 - **Previously accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
-- **Latest accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **Next authorized milestone: C2 — symbol and component geometry editors.** Start from updated main. PR #65 remains separate; coordinate before shared library/geometry interface changes; MD4 remains deferred until C2 acceptance. Production gates #39/#51/#61 remain mandatory.
+- **Latest accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **C2 — symbol and component geometry editors: implemented on branch `c2-geometry-editors`, awaiting independent review** ([evidence](C2_REVIEW.md)); not accepted, no later milestone authorized. Built from main `6efd0f7`. PR #65 remains separate; coordinate before shared library/geometry interface changes; MD4 remains deferred until C2 acceptance. Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51). M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
@@ -59,6 +59,29 @@ merged PR.
   M13 retrofit; shares `prepared_retrofit_original` and `retrofit::extension` with the M13
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
+
+## C2 symbol and component geometry editors (implemented, awaiting independent review)
+
+- **Model:** `symbol::Graphic` gains `Arc`, `Polyline`, `Rectangle`, `Filled`, `Field` (D-C2-1,
+  no format change); `symbol_edit` (lossless `Graphic` ↔ `cad::Shape`, `SymbolDef::check`,
+  `with_origin`, `impact()` → `SymbolImpact` with digest, `Project::update_symbol`);
+  `Command::UpdateSymbol { symbol, remap }`; `component::ComponentGeometry`
+  (`ecad.component-geometry/1`, product asset role `geometry`, D-C2-2), `product_fields()`,
+  `Project::product_geometry/device_geometry`.
+- **View:** `import` (DXF/SVG → shapes + `Report`; limits; SVG pre-scan), `worker` serves
+  `--geometry-worker` contained by `ecad_isolation`; `panel` draws component geometry in layouts.
+- **Editor:** `geometry_import` (parent side, worker required), `workspace` (symbol and component
+  workspaces over a scratch `Project` + C1 `Editor`), `registry::geometry` (`symbol_details`,
+  `symbol_impact`, `product_geometry`, `preview_geometry_import`; `duplicate_symbol`,
+  `update_symbol` (Replace, digest confirmation), `set_product_geometry`), session
+  `UiEvent::{OpenSymbolEditor, OpenComponentEditor, Workspace*}`, `Frame.workspace`.
+- **App:** `apps/ecad-app/src/geometry.rs` (Symbols window, editor panel). **CLI:** `ecad
+  import-geometry`.
+- **Tests:** `tests/acceptance/tests/lifecycle/geometry.rs` (22-item cumulative scenario, MCP),
+  `crates/ecad-cli/tests/geometry_worker.rs`, unit tests in each module. Fixtures in
+  `tests/fixtures/c2/` are synthetic.
+- **Owner decisions requested:** D-C2-1…6 ([C2_REVIEW.md §8](C2_REVIEW.md)). Windows manual
+  checklist §10 unverified. #39/#51/#61/#63 open.
 
 ## C1 interactive CAD tools (accepted)
 
