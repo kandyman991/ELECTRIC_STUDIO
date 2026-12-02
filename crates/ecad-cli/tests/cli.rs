@@ -658,3 +658,65 @@ fn layout_status_from_the_command_line() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("dry run"), "{}", text(&o));
 }
+
+#[test]
+fn functional_module_library_and_instantiation_from_the_command_line() {
+    use ecad_model::modules::TemplateRef;
+    use ecad_model::{Command as Edit, NodeEntry, NodeId, NodeKind, Project};
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let lamp = ecad_model::templates::standard::get("iec.lamp", 1).unwrap();
+    // A bare definition pinning the built-in lamp: publish resolves it, then refuses a second
+    // publication of the same revision.
+    let definition = json!({
+        "name": "example.signal", "revision": 1, "title": "Signal lamp unit",
+        "parameters": {}, "interfaces": {"command": {"kind": "either"}, "m": {"kind": "either"}},
+        "sections": {}, "requirements": {},
+        "circuits": {"lamp": {"template": TemplateRef::to(&lamp).unwrap(), "ports": {
+            "command": {"type": "interface", "name": "command"}, "M": {"type": "interface", "name": "m"}}}}
+    });
+    let file = dir.path().join("signal.json");
+    std::fs::write(&file, definition.to_string()).unwrap();
+    let library = dir.path().join("modules");
+    let circuits = dir.path().join("circuits");
+    let (lib, f, c) = (library.to_str().unwrap(), file.to_str().unwrap(), circuits.to_str().unwrap());
+    let o = ecad(&["module", "publish", lib, f]);
+    assert_eq!(o.status.code(), Some(2), "a bare definition needs a circuit library: {}", text(&o));
+    let o = ecad(&["module", "publish", lib, f, c]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(ecad(&["module", "publish", lib, f, c]).status.code(), Some(2), "immutable revision");
+    let o = ecad(&["module", "list", lib, "--json"]);
+    let listed: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(listed["modules"][0]["name"], "example.signal");
+    let o = ecad(&["module", "show", "example.signal", "1", lib]);
+    assert!(o.status.success(), "{}", text(&o));
+    let module: Value = serde_json::from_slice(&o.stdout).unwrap();
+    // Instantiation through the registry: a dry run changes nothing; global module changes are
+    // never applied with --apply.
+    let project_dir = dir.path().join("project");
+    let mut project = Project::new("Signal");
+    project.apply(Edit::AddPage(ecad_model::Page::new("1", 0))).unwrap();
+    for name in ["Command", "Common"] {
+        project.apply(Edit::AddNode(NodeEntry::new(NodeId::new(), NodeKind::Potential, name))).unwrap();
+    }
+    ecad_project::save(&project, &project_dir).unwrap();
+    let before = ecad_project::load(&project_dir).unwrap();
+    let record = dir.path().join("record.json");
+    let id = "00000000-0000-0000-0000-000000001601";
+    std::fs::write(
+        &record,
+        json!({"module": module, "id": id, "configuration": {"designation": "S1",
+            "bindings": {"command": "node:Command", "m": "node:Common"}}})
+        .to_string(),
+    )
+    .unwrap();
+    let name = project_dir.to_str().unwrap();
+    let arg = format!("record=@{}", record.display());
+    let o = ecad(&["run", name, "instantiate_module", &arg, "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((out["applied"].clone(), out["result"]["designation"].clone()), (json!(false), json!("S1")));
+    assert_eq!(ecad_project::load(&project_dir).unwrap(), before);
+    let o = ecad(&["run", name, "remove_module", &format!("id={id}"), "--apply"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+}

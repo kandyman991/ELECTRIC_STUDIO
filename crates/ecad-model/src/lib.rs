@@ -17,6 +17,7 @@ pub mod layout;
 pub mod layouts;
 pub mod lengths;
 pub mod library;
+pub mod modules;
 pub mod naming;
 pub mod numbering;
 pub mod panel;

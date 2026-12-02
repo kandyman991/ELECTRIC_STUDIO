@@ -18,6 +18,14 @@ usage:
   ecad template list
   ecad template show <name> <revision> [library-dir]
   ecad template publish <library-dir> <template.json>
+  ecad module list <module-library-dir>
+  ecad module show <name> <revision> <module-library-dir>
+  ecad module publish <module-library-dir> <module.json> [circuit-library-dir]
+      Functional module libraries (M16): each revision is one immutable file holding the
+      definition and the circuit templates it pins. `publish` admits a complete module, or
+      resolves a bare definition's pinned templates from a circuit library (missing or
+      different digests are refused). Instantiate with `ecad run <dir> instantiate_module
+      record=@<record.json>` (a structured argument may be read from a file with @).
   ecad check <project-dir> [--json] [--strict] [--release]
       Summarise the project and list its errors and warnings.
       --json    print the result as JSON instead
@@ -253,7 +261,11 @@ fn op_args(op: &str, kv: &[&str]) -> Result<serde_json::Value, String> {
                 serde_json::json!(v.parse::<f64>().map_err(|_| format!("`{k}` must be a number"))?)
             }
             ecad_editor::registry::Kind::Structured(_) => {
-                serde_json::from_str(v).map_err(|e| format!("`{k}` must be a JSON record: {e}"))?
+                let text = match v.strip_prefix('@') {
+                    Some(file) => std::fs::read_to_string(file).map_err(|e| format!("`{k}`: {file}: {e}"))?,
+                    None => v.to_owned(),
+                };
+                serde_json::from_str(&text).map_err(|e| format!("`{k}` must be a JSON record: {e}"))?
             }
             _ => serde_json::json!(v),
         };
@@ -526,6 +538,47 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&[])?;
             let t = ecad_project::circuit_library::read(Path::new(file))?;
             println!("{}", ecad_project::circuit_library::publish(Path::new(root), &t)?.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        ["module", "list", root] => {
+            flags(&["--json"])?;
+            let (entries, rejected) = ecad_project::module_library::list(Path::new(root))?;
+            if a.json {
+                println!("{}", serde_json::json!({"modules": entries, "rejected": rejected}));
+            } else {
+                for e in &entries {
+                    println!("{}@{}  {}  ({} templates, {})", e.name, e.revision, e.title, e.templates.len(), e.digest);
+                }
+                for r in &rejected {
+                    println!("rejected: {r}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["module", "show", name, revision, root] => {
+            flags(&[])?;
+            let revision = revision.parse::<u32>().map_err(|e| e.to_string())?;
+            let m = ecad_project::module_library::load(Path::new(root), name, revision)?;
+            println!("{}", serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["module", "publish", root, file] | ["module", "publish", root, file, _] => {
+            flags(&[])?;
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            let resolved = match (serde_json::from_str::<ecad_model::modules::Resolved>(&text), p.get(4)) {
+                (Ok(resolved), _) => resolved,
+                (Err(_), Some(circuits)) => {
+                    let definition: ecad_model::modules::Definition =
+                        serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
+                    ecad_project::module_library::assemble(definition, Path::new(circuits))?
+                }
+                (Err(e), None) => {
+                    return Err(format!(
+                        "{file}: not a complete module ({e}); give a circuit library to resolve a bare definition"
+                    ));
+                }
+            };
+            println!("{}", ecad_project::module_library::publish(Path::new(root), &resolved)?.display());
             Ok(ExitCode::SUCCESS)
         }
         ["check", dir] => {

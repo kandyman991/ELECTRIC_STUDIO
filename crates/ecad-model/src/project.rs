@@ -585,6 +585,12 @@ pub enum Command {
     SetTemplateInstances(crate::templates::Instances),
     AddTemplateInstance(Box<crate::templates::Instance>),
     RemoveTemplateInstance(uuid::Uuid),
+    /// Functional module instances (M16): loading, adding (last in an instantiation batch,
+    /// after what the module created), removing, and an explicit parameter or revision update.
+    SetModuleInstances(crate::modules::Instances),
+    AddModuleInstance(Box<crate::modules::Instance>),
+    RemoveModuleInstance(uuid::Uuid),
+    UpdateModuleInstance(Box<crate::modules::Instance>),
     SetInstanceGeneration {
         id: uuid::Uuid,
         generated: Option<Box<crate::generation::GeneratedPage>>,
@@ -890,6 +896,8 @@ pub enum ModelError {
     Requirements(#[from] crate::requirements::RequirementError),
     #[error(transparent)]
     Template(#[from] crate::templates::TemplateError),
+    #[error(transparent)]
+    Module(#[from] crate::modules::ModuleError),
     #[error("{0} is reserved: unreserve it first")]
     IdentifierReserved(String),
     #[error("{0} is retired: reclaim it first")]
@@ -1177,6 +1185,9 @@ pub struct Project {
     pub requirements: crate::requirements::Requirements,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub template_instances: crate::templates::Instances,
+    /// Functional module instances with their pinned definitions (M16, `modules.json`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub module_instances: crate::modules::Instances,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub device_schematics: crate::generation::DeviceSchematics,
     /// The documentation set (M14): generated pages, settings, translations.
@@ -2062,6 +2073,10 @@ impl Project {
                 crate::templates::validate_instances(&instances)?;
                 Ok(Command::SetTemplateInstances(std::mem::replace(&mut self.template_instances, instances)))
             }
+            cmd @ (Command::SetModuleInstances(_)
+            | Command::AddModuleInstance(_)
+            | Command::RemoveModuleInstance(_)
+            | Command::UpdateModuleInstance(_)) => self.apply_modules(cmd),
             Command::AddTemplateInstance(instance) => {
                 instance.validate()?;
                 instance.check_revision(&self.template_instances)?;
@@ -2073,6 +2088,16 @@ impl Project {
                 Ok(Command::RemoveTemplateInstance(id))
             }
             Command::RemoveTemplateInstance(id) => {
+                if self
+                    .module_instances
+                    .values()
+                    .any(|module| module.definition.circuits.keys().any(|key| module.circuit_id(key) == id))
+                {
+                    return Err(crate::templates::invalid(
+                        "the circuit belongs to a functional module; remove the module instead",
+                    )
+                    .into());
+                }
                 let instance = self.template_instances.remove(&id).ok_or_else(|| {
                     ModelError::Template(crate::templates::invalid(format!("unknown template instance {id}")))
                 })?;

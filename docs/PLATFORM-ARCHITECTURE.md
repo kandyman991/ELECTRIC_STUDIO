@@ -301,6 +301,8 @@ my-machine/
   products.json       the project's product copies (today's parts.json, read as such)
   templates/<id>.json copies of templates used                                  new
   instances.json      template and module instances, parameters, generation state, deletion overrides   new
+                      (as built: circuit-templates.json for template instances (M12, format 6) and
+                      modules.json for module instances with their definitions by digest (M16, format 9))
   numbering.json      numbering policy, reserved and retired identifiers        new
   changes/<id>.json   engineering change and approval records (append-only)     new
   modifications/<id>.json  modification packages and their states (section 12.7)  new (S1: one record per package)
@@ -526,6 +528,18 @@ Drawing them is generation's job (section 6).
 A module is a machine unit: sections, requirements and the templates that realise them, for
 example "conveyor zone with drive and two photoelectric sensors". It is built only after
 the conveyor acceptance project has been done with templates alone.
+
+As implemented in M16 (`ecad_model::modules`, [FUNCTIONAL-MODULES.md](FUNCTIONAL-MODULES.md)):
+a definition has typed parameters (units, choices, bounds), external interfaces, declared
+sections and requirements, and circuits pinning template revisions by digest with parameter
+mappings and port bindings (to an interface, or to another circuit's terminal or node). It has
+no connectivity, scripting or expressions of its own. Instantiation validates first, then plans
+the canonical section, requirement and template commands on a scratch copy and returns one
+undo step; every identity derives from the instance identity; numbering is the project's.
+An instance retains its definition and templates, so a definition never changes an instance:
+parameter changes, revision updates and removal are explicit, previewed plans that report
+anything they would regenerate, rebind or destroy as conflicts. Storage: `modules.json`
+(format 9), each definition once by content digest.
 
 ## 6. Schematic generation
 

@@ -1260,6 +1260,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde_json",
  "tempfile",
+ "uuid",
  "zip",
 ]
 

@@ -13,6 +13,8 @@
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
+//!   modules.json          functional module instances with their pinned definitions and
+//!                         template dependencies (format 9, M16)
 //!   documentation.json    the documentation set (format 7, M14): settings, languages,
 //!                         generated pages' last content, deletion overrides, translations
 //!   cable-routes.json     cable routes on machine layouts and entered cable lengths
@@ -56,6 +58,7 @@ use ecad_model::{
 pub mod circuit_library;
 pub mod library;
 pub mod lifecycle;
+pub mod module_library;
 pub mod objects;
 pub mod state;
 pub mod store;
@@ -64,8 +67,10 @@ pub use state::{Revision, Verification};
 use std::path::{Path, PathBuf};
 
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
-/// documentation set (M14), format 8 cabinet, door and machine layouts (M15).
-pub const FORMAT: u32 = 8;
+/// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
+/// functional module instances (M16).
+pub const FORMAT: u32 = 9;
+pub const FORMAT_MODULES: u32 = 9;
 pub const FORMAT_LAYOUTS: u32 = 8;
 pub const FORMAT_DOCUMENTATION: u32 = 7;
 const FORMAT_TEMPLATES: u32 = 6;
@@ -113,7 +118,9 @@ pub fn uses_m15(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if uses_m15(project) {
+    let minimum = if !project.module_instances.is_empty() {
+        FORMAT_MODULES
+    } else if uses_m15(project) {
         FORMAT_LAYOUTS
     } else if !project.documentation.is_empty() {
         FORMAT_DOCUMENTATION
@@ -489,6 +496,14 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
             .map_err(|error| model(path)(error.into()))?;
         files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
     }
+    let path = Path::new("modules.json");
+    if format >= FORMAT_MODULES {
+        ecad_model::modules::validate_instances(&project.module_instances).map_err(|e| model(path)(e.into()))?;
+        ecad_model::modules::check_project(project).map_err(|e| model(path)(e.into()))?;
+        files.push(("modules.json".into(), render_json(path, &ModulesFile::from(&project.module_instances))?));
+    } else if !project.module_instances.is_empty() {
+        return Err(ProjectError::Canonical { path: path.into(), reason: "functional modules need format 9".into() });
+    }
     let path = Path::new("cable-routes.json");
     if format >= FORMAT_LAYOUTS {
         let routes: Vec<&ecad_model::CableRoute> = project.cable_routes.values().collect();
@@ -791,6 +806,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_MODULES => ".ecad/backup-before-format-9",
         FORMAT_LAYOUTS => ".ecad/backup-before-format-8",
         FORMAT_DOCUMENTATION => ".ecad/backup-before-format-7",
         FORMAT_TEMPLATES => ".ecad/backup-before-format-6",
@@ -876,6 +892,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_MODULES => "functional modules",
         FORMAT_LAYOUTS => "door and machine layouts, cable routes and product cut-outs",
         FORMAT_DOCUMENTATION => "the documentation set",
         FORMAT_TEMPLATES => "circuit templates",
@@ -1347,6 +1364,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         }
     }
     load_cable_routes(dir, head.format, &mut project)?;
+    load_modules(dir, head.format, &mut project)?;
     let name = "documentation.json";
     let path = dir.join(name);
     state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
@@ -1560,6 +1578,89 @@ fn load_cable_routes(dir: &Path, format: u32, project: &mut Project) -> Result<(
             path: dir.join("project.json"),
             reason: "M15 layouts need format 8".into(),
         });
+    }
+    Ok(())
+}
+
+/// `modules.json` (format 9, M16): each pinned definition once, by its content digest, and the
+/// instances that use it by that digest, with their configuration.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModulesFile {
+    definitions: std::collections::BTreeMap<String, ecad_model::modules::Resolved>,
+    instances: std::collections::BTreeMap<uuid::Uuid, StoredModule>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredModule {
+    digest: String,
+    configuration: ecad_model::modules::Configuration,
+}
+
+impl From<&ecad_model::modules::Instances> for ModulesFile {
+    fn from(instances: &ecad_model::modules::Instances) -> Self {
+        let mut file = ModulesFile { definitions: Default::default(), instances: Default::default() };
+        for (id, instance) in instances {
+            file.definitions.entry(instance.digest.clone()).or_insert_with(|| instance.resolved());
+            file.instances.insert(
+                *id,
+                StoredModule { digest: instance.digest.clone(), configuration: instance.configuration.clone() },
+            );
+        }
+        file
+    }
+}
+
+impl ModulesFile {
+    /// The instances, each with its definition; every definition under its own digest and used.
+    fn instances(self) -> std::result::Result<ecad_model::modules::Instances, String> {
+        for (digest, resolved) in &self.definitions {
+            if resolved.digest().map_err(|e| e.to_string())? != *digest {
+                return Err(format!(
+                    "module definition {} is stored under the wrong digest",
+                    resolved.definition.key()
+                ));
+            }
+            if !self.instances.values().any(|i| &i.digest == digest) {
+                return Err(format!("module definition {} is used by no instance", resolved.definition.key()));
+            }
+        }
+        self.instances
+            .into_iter()
+            .map(|(id, stored)| {
+                let resolved = self
+                    .definitions
+                    .get(&stored.digest)
+                    .ok_or_else(|| format!("module instance {id} names a missing definition"))?
+                    .clone();
+                let instance = ecad_model::modules::Instance {
+                    id,
+                    digest: stored.digest,
+                    definition: resolved.definition,
+                    templates: resolved.templates,
+                    configuration: stored.configuration,
+                };
+                Ok((id, instance))
+            })
+            .collect()
+    }
+}
+
+/// `modules.json` (format 9, M16): the instances with their pinned definitions, checked
+/// against the sections and circuits they created; out of line to keep the loader's frame small.
+#[inline(never)]
+fn load_modules(dir: &Path, format: u32, project: &mut Project) -> Result<()> {
+    let name = "modules.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    if format >= FORMAT_MODULES {
+        let file: ModulesFile = read_json(&path)?;
+        let instances = file.instances().map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+        project.apply(Command::SetModuleInstances(instances)).map_err(model(&path))?;
+        ecad_model::modules::check_project(project).map_err(|e| model(&path)(e.into()))?;
+    } else if path.try_exists().map_err(io(&path))? {
+        return Err(ProjectError::Canonical { path, reason: "functional modules need format 9".into() });
     }
     Ok(())
 }
@@ -1883,6 +1984,83 @@ mod tests {
         };
         b.apply(Command::SetUnderlay { page: first, underlay: Some(Box::new(u)) }).unwrap();
         (a, b)
+    }
+
+    /// A project with a functional module instance (M16) bound to two potentials.
+    fn with_module() -> (Project, Project) {
+        use ecad_model::modules::{Configuration, Resolved, TemplateRef, instantiate};
+        use ecad_model::{Endpoint, NodeEntry, NodeId, NodeKind};
+        let mut a = Project::new("Modules");
+        a.apply(Command::AddPage(ecad_model::Page::new("1", 0))).unwrap();
+        let (command, common) = (NodeId(uuid::Uuid::from_u128(1)), NodeId(uuid::Uuid::from_u128(2)));
+        a.apply(Command::AddNode(NodeEntry::new(command, NodeKind::Potential, "Command"))).unwrap();
+        a.apply(Command::AddNode(NodeEntry::new(common, NodeKind::Potential, "Common"))).unwrap();
+        let lamp = ecad_model::templates::standard::get("iec.lamp", 1).unwrap();
+        let definition = serde_json::from_value(serde_json::json!({
+            "name": "example.signal", "revision": 1, "title": "Signal lamp unit",
+            "interfaces": {"command": {"kind": "either"}, "m": {"kind": "either"}},
+            "circuits": {"lamp": {"template": TemplateRef::to(&lamp).unwrap(), "ports": {
+                "command": {"type": "interface", "name": "command"}, "M": {"type": "interface", "name": "m"}}}}
+        }))
+        .unwrap();
+        let resolved = Resolved { definition, templates: [("iec.lamp@1".to_owned(), lamp)].into() };
+        let configuration = Configuration {
+            designation: "S1".into(),
+            bindings: [("command".to_owned(), Endpoint::Node(command)), ("m".to_owned(), Endpoint::Node(common))]
+                .into(),
+            ..Default::default()
+        };
+        let (cmd, _) = instantiate(&a, resolved, uuid::Uuid::from_u128(0x16), configuration).unwrap();
+        let mut b = a.clone();
+        b.apply(cmd).unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn modules_need_format_9_save_atomically_and_reload_identically() {
+        let (a, b) = with_module();
+        let dir = tempfile::tempdir().unwrap();
+        save(&a, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_BASE, "no module, no upgrade");
+        assert!(!dir.path().join("modules.json").exists());
+        save(&b, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_MODULES);
+        assert!(dir.path().join(format_backup(FORMAT_MODULES)).join("project.json").is_file());
+        let loaded = load(dir.path()).unwrap();
+        assert_eq!(loaded, b);
+        // Deterministic bytes.
+        let again = tempfile::tempdir().unwrap();
+        save(&loaded, again.path()).unwrap();
+        for f in ["modules.json", "circuit-templates.json", "structure.json"] {
+            assert_eq!(std::fs::read(dir.path().join(f)).unwrap(), std::fs::read(again.path().join(f)).unwrap(), "{f}");
+        }
+        // A format 8 folder refuses modules.json; a format 9 folder without modules keeps it empty.
+        let old = tempfile::tempdir().unwrap();
+        save(&b, old.path()).unwrap();
+        let text = std::fs::read_to_string(old.path().join("project.json")).unwrap();
+        std::fs::write(old.path().join("project.json"), text.replace("\"format\": 9", "\"format\": 8")).unwrap();
+        assert!(load(old.path()).is_err());
+        // An interrupted save: the old or the new project, never a mix.
+        let (mut saw_old, mut saw_new) = (false, false);
+        for n in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            save(&a, dir.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(n)));
+            let result = save(&b, dir.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            if result.is_ok() {
+                assert_eq!(load(dir.path()).unwrap(), b);
+                break;
+            }
+            let back = load(dir.path()).unwrap_or_else(|e| panic!("step {n}: {e}"));
+            if back == a {
+                saw_old = true;
+            } else {
+                assert_eq!(back, b, "step {n}");
+                saw_new = true;
+            }
+        }
+        assert!(saw_old && saw_new);
     }
 
     #[test]

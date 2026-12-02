@@ -15,6 +15,7 @@ use ecad_editor::{
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
+mod modules;
 mod requirements;
 
 const BG: [u8; 3] = [30, 33, 39];
@@ -74,6 +75,9 @@ struct App {
     structure_fields: StructureFields,
     show_requirements: bool,
     requirement_fields: requirements::Fields,
+    /// The functional module window (M16) and its fields.
+    show_modules: bool,
+    module_fields: modules::Fields,
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
@@ -467,6 +471,13 @@ impl App {
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
             if ui.selectable_label(self.show_requirements, "Requirements").clicked() {
                 self.show_requirements = !self.show_requirements;
+            }
+            if ui
+                .selectable_label(self.show_modules, "Modules")
+                .on_hover_text("Functional modules: reusable machine units from a module library")
+                .clicked()
+            {
+                self.show_modules = !self.show_modules;
             }
             let label = if pending > 0 { format!("Proposals ({pending})") } else { "Proposals".to_owned() };
             if ui
@@ -3009,6 +3020,9 @@ impl eframe::App for App {
             if self.show_requirements {
                 self.requirements_window(&ctx, &frame);
             }
+            if self.show_modules {
+                self.modules_window(&ctx, &frame);
+            }
             if self.show_proposals {
                 self.proposals_window(&ctx, &frame);
             }
@@ -3091,6 +3105,8 @@ fn main() -> eframe::Result {
                 structure_fields: StructureFields::default(),
                 show_requirements: false,
                 requirement_fields: Default::default(),
+                show_modules: false,
+                module_fields: Default::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),
                 show_states: false,

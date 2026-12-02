@@ -934,6 +934,7 @@ fn to_value(p: &Project) -> Result<Value, String> {
         "plc_reservations": p.requirements.plc_reservations,
     });
     value["template_instances"] = serde_json::to_value(&p.template_instances).map_err(|e| e.to_string())?;
+    value["module_instances"] = serde_json::to_value(&p.module_instances).map_err(|e| e.to_string())?;
     value["device_schematics"] = serde_json::to_value(&p.device_schematics).map_err(|e| e.to_string())?;
     Ok(value)
 }
