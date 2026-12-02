@@ -4,6 +4,7 @@
 //! on CADCraft or on any UI crate (see AGENTS.md).
 
 mod builder;
+pub mod cad;
 pub mod catalogue;
 pub mod connectivity;
 pub mod content_hash;

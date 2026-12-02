@@ -20,7 +20,7 @@
 use crate::{ProductId, SymbolId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::project::{LibraryId, ManufacturerId};
 
@@ -1143,6 +1143,10 @@ impl crate::Project {
                 out.entry(a.sha256.clone()).or_insert_with(|| format!("{}: {} `{}`", p.label(), a.role, a.name));
             }
         }
+        // Native CAD images (C0) live in the same object store.
+        for name in self.cad.image_objects(&self.annotations) {
+            out.entry(name).or_insert_with(|| "CAD: image".to_owned());
+        }
         out
     }
 
@@ -1162,6 +1166,23 @@ impl crate::Project {
                 None => out.push((product, format!("{what} ({})", short(&name)))),
                 Some(o) if o.name() != name => out.push((product, format!("{what} ({}): damaged", short(&name)))),
                 Some(_) => {}
+            }
+        }
+        // A correctly hashed object may still not be a valid PNG of the declared size.
+        // Missing and damaged objects have already been reported above.
+        let mut bad_images = BTreeSet::new();
+        for shape in self
+            .annotations
+            .values()
+            .map(|a| &a.shape)
+            .chain(self.cad.blocks.values().flat_map(|b| b.items.iter().map(|i| &i.shape)))
+        {
+            if let crate::cad::Shape::Image { object, pixels, .. } = shape
+                && let Some(bytes) = self.objects.get(object)
+                && crate::cad::png_size(bytes.bytes()) != Some(*pixels)
+                && bad_images.insert(object)
+            {
+                out.push(("CAD".into(), format!("image ({}) has invalid PNG metadata or size", short(object))));
             }
         }
         for p in self.parts.values() {

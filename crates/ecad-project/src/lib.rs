@@ -13,6 +13,8 @@
 //!   numbering.json        numbering policies, reserved and retired identifiers, capacities
 //!   requirements.json     equipment requirements and their device links (format 5)
 //!   circuit-templates.json  circuit instances and pinned definitions (format 6)
+//!   cad.json              native CAD layers and block definitions (format 10, C0); page
+//!                         annotations are in the page files and images in objects/
 //!   modules.json          functional module instances with their pinned definitions and
 //!                         template dependencies (format 9, M16)
 //!   documentation.json    the documentation set (format 7, M14): settings, languages,
@@ -68,8 +70,9 @@ use std::path::{Path, PathBuf};
 
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
 /// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
-/// functional module instances (M16).
-pub const FORMAT: u32 = 9;
+/// functional module instances (M16), format 10 native CAD geometry (C0).
+pub const FORMAT: u32 = 10;
+pub const FORMAT_CAD: u32 = 10;
 pub const FORMAT_MODULES: u32 = 9;
 pub const FORMAT_LAYOUTS: u32 = 8;
 pub const FORMAT_DOCUMENTATION: u32 = 7;
@@ -107,6 +110,12 @@ pub fn uses_m9(project: &Project) -> bool {
         || project.panel_items.values().any(|i| i.product.is_some())
 }
 
+/// Whether the project has native CAD data (C0) a format 9 reader would drop silently (page
+/// files don't refuse unknown fields).
+pub fn uses_cad(project: &Project) -> bool {
+    !project.cad.is_empty() || !project.annotations.is_empty()
+}
+
 /// Whether the project uses M15 layout data a format 7 reader would drop.
 pub fn uses_m15(project: &Project) -> bool {
     !project.cable_routes.is_empty()
@@ -118,7 +127,9 @@ pub fn uses_m15(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if !project.module_instances.is_empty() {
+    let minimum = if uses_cad(project) {
+        FORMAT_CAD
+    } else if !project.module_instances.is_empty() {
         FORMAT_MODULES
     } else if uses_m15(project) {
         FORMAT_LAYOUTS
@@ -405,6 +416,9 @@ struct PageFile {
     panel: Option<ecad_model::Panel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     panel_items: Vec<ecad_model::PanelItem>,
+    /// Native CAD annotations (format 10, C0), in rendering order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    annotations: Vec<ecad_model::cad::Annotation>,
 }
 
 /// An underlay's file: compact, as it is geometry nobody reads by hand. Points are `[x, y]`,
@@ -495,6 +509,18 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
         ecad_model::generation::validate_device_schematics(&project.device_schematics)
             .map_err(|error| model(path)(error.into()))?;
         files.push(("device-schematics.json".into(), render_json(path, &project.device_schematics)?));
+    }
+    let path = Path::new("cad.json");
+    if format >= FORMAT_CAD {
+        project.validate_cad().map_err(|e| model(path)(e.into()))?;
+        if !project.cad.is_empty() {
+            files.push(("cad.json".into(), render_json(path, &CadFile::of(&project.cad))?));
+        }
+    } else if uses_cad(project) {
+        return Err(ProjectError::Canonical {
+            path: path.into(),
+            reason: "native CAD geometry needs format 10".into(),
+        });
     }
     let path = Path::new("modules.json");
     if format >= FORMAT_MODULES {
@@ -649,6 +675,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
             boxes: project.boxes_on(*page).cloned().collect(),
             panel: project.panels.get(page).copied(),
             panel_items: project.panel_items_on(*page).into_iter().cloned().collect(),
+            annotations: project.annotations_on(*page).into_iter().cloned().collect(),
         };
         let name = format!("pages/{}.json", page.0);
         let bytes = render_json(Path::new(&name), &file)?;
@@ -806,6 +833,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_CAD => ".ecad/backup-before-format-10",
         FORMAT_MODULES => ".ecad/backup-before-format-9",
         FORMAT_LAYOUTS => ".ecad/backup-before-format-8",
         FORMAT_DOCUMENTATION => ".ecad/backup-before-format-7",
@@ -892,6 +920,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_CAD => "native CAD geometry",
         FORMAT_MODULES => "functional modules",
         FORMAT_LAYOUTS => "door and machine layouts, cable routes and product cut-outs",
         FORMAT_DOCUMENTATION => "the documentation set",
@@ -1186,6 +1215,11 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
 
     // Place every page's functions before any connection, then connect.
     let mut pages = Vec::new();
+    // Native CAD annotations (C0) are loaded with `cad.json`, after everything else.
+    let page_annotations: Vec<PageAnnotations> = page_files
+        .iter_mut()
+        .map(|(id, path, file)| (*id, path.clone(), std::mem::take(&mut file.annotations)))
+        .collect();
     for (id, path, file) in page_files {
         for f in &file.functions {
             if !legacy {
@@ -1365,6 +1399,7 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
     }
     load_cable_routes(dir, head.format, &mut project)?;
     load_modules(dir, head.format, &mut project)?;
+    load_cad(dir, head.format, &mut project, page_annotations)?;
     let name = "documentation.json";
     let path = dir.join(name);
     state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
@@ -1580,6 +1615,78 @@ fn load_cable_routes(dir: &Path, format: u32, project: &mut Project) -> Result<(
         });
     }
     Ok(())
+}
+
+type PageAnnotations = (ecad_model::PageId, PathBuf, Vec<ecad_model::cad::Annotation>);
+
+/// `cad.json` (C0): layers and blocks, sorted by identity.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CadFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layers: Vec<ecad_model::cad::Layer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocks: Vec<ecad_model::cad::Block>,
+}
+
+impl CadFile {
+    fn of(cad: &ecad_model::cad::Cad) -> Self {
+        CadFile { layers: cad.layers.values().cloned().collect(), blocks: cad.blocks.values().cloned().collect() }
+    }
+}
+
+/// `cad.json` and the page files' annotations (format 10, C0), validated together with their
+/// image objects loaded from the store; out of line to keep the loader's frame small. A format
+/// 9 or older folder with either is refused rather than read partially.
+#[inline(never)]
+fn load_cad(dir: &Path, format: u32, project: &mut Project, pages: Vec<PageAnnotations>) -> Result<()> {
+    let name = "cad.json";
+    let path = dir.join(name);
+    state::check_on_disk(dir, name).map_err(|reason| ProjectError::Canonical { path: path.clone(), reason })?;
+    let exists = path.try_exists().map_err(io(&path))?;
+    let mut annotations = std::collections::BTreeMap::new();
+    for (page, file_path, list) in pages {
+        for a in list {
+            if format < FORMAT_CAD {
+                return Err(ProjectError::Canonical {
+                    path: file_path.clone(),
+                    reason: "native CAD annotations need format 10".into(),
+                });
+            }
+            if a.page != page || annotations.insert(a.id, a).is_some() {
+                return Err(ProjectError::Canonical {
+                    path: file_path.clone(),
+                    reason: "an annotation belongs to another page or is repeated".into(),
+                });
+            }
+        }
+    }
+    let cad = if exists {
+        if format < FORMAT_CAD {
+            return Err(ProjectError::Canonical { path, reason: "native CAD geometry needs format 10".into() });
+        }
+        let file: CadFile = read_json(&path)?;
+        let mut cad = ecad_model::cad::Cad::default();
+        for layer in file.layers {
+            if cad.layers.insert(layer.id, layer).is_some() {
+                return Err(ProjectError::Canonical { path, reason: "a layer is repeated".into() });
+            }
+        }
+        for block in file.blocks {
+            if cad.blocks.insert(block.id, block).is_some() {
+                return Err(ProjectError::Canonical { path, reason: "a block is repeated".into() });
+            }
+        }
+        cad
+    } else {
+        ecad_model::cad::Cad::default()
+    };
+    if cad.is_empty() && annotations.is_empty() {
+        return Ok(());
+    }
+    project.apply(Command::SetCad { cad: Box::new(cad), annotations }).map_err(model(&dir.join("pages")))?;
+    // The images now referenced, from the object store (missing ones are reported by checks).
+    load_closure(dir, project)
 }
 
 /// `modules.json` (format 9, M16): each pinned definition once, by its content digest, and the
@@ -2014,6 +2121,77 @@ mod tests {
         let mut b = a.clone();
         b.apply(cmd).unwrap();
         (a, b)
+    }
+
+    #[test]
+    fn native_cad_needs_format_10_saves_atomically_and_reloads_identically() {
+        let a = ecad_model::sample::start_circuit().unwrap();
+        let b = ecad_model::sample::with_cad().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        save(&a, dir.path()).unwrap();
+        let old_format = format_of(dir.path()).unwrap();
+        assert!(old_format < FORMAT_CAD, "no CAD, no upgrade");
+        save(&b, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_CAD);
+        assert!(dir.path().join(format_backup(FORMAT_CAD)).join("project.json").is_file());
+        assert!(dir.path().join("cad.json").is_file());
+        let loaded = load(dir.path()).unwrap();
+        assert!(loaded == b);
+        assert_eq!(loaded.content_hash().unwrap(), b.content_hash().unwrap());
+        // The image is in the object store, named by its SHA-256, nowhere else.
+        let image = b.cad.image_objects(&b.annotations).into_iter().next().unwrap();
+        assert!(objects::read(dir.path(), &image).unwrap().is_some());
+        // Deterministic bytes.
+        let again = tempfile::tempdir().unwrap();
+        save(&loaded, again.path()).unwrap();
+        for f in store::project_files(dir.path()).unwrap() {
+            assert_eq!(
+                std::fs::read(dir.path().join(&f)).unwrap(),
+                std::fs::read(again.path().join(&f)).unwrap(),
+                "{f}"
+            );
+        }
+        // Removing every annotation, layer and block deletes cad.json; the format stays.
+        let mut emptied = loaded.clone();
+        emptied.apply(Command::SetCad { cad: Box::default(), annotations: Default::default() }).unwrap();
+        save(&emptied, again.path()).unwrap();
+        assert!(!again.path().join("cad.json").exists());
+        // The image is no longer referenced, so it isn't part of the project any more (M9).
+        emptied.objects.clear();
+        assert!(load(again.path()).unwrap() == emptied);
+        // A format 9 folder with CAD data is refused, not read partially; so is a tampered file.
+        let old = tempfile::tempdir().unwrap();
+        save(&b, old.path()).unwrap();
+        let text = std::fs::read_to_string(old.path().join("project.json")).unwrap();
+        std::fs::write(old.path().join("project.json"), text.replace("\"format\": 10", "\"format\": 9")).unwrap();
+        assert!(load(old.path()).is_err());
+        let bad = tempfile::tempdir().unwrap();
+        save(&b, bad.path()).unwrap();
+        let text = std::fs::read_to_string(bad.path().join("cad.json")).unwrap();
+        std::fs::write(bad.path().join("cad.json"), text.replacen("\"line_weight\": 25", "\"line_weight\": 33", 1))
+            .unwrap();
+        assert!(load(bad.path()).is_err(), "an invalid line weight is refused on load");
+        // An interrupted save: the old or the new project, never a mix.
+        let (mut saw_old, mut saw_new) = (false, false);
+        for n in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            save(&a, dir.path()).unwrap();
+            store::FAIL_AT.with(|f| f.set(Some(n)));
+            let result = save(&b, dir.path());
+            store::FAIL_AT.with(|f| f.set(None));
+            if result.is_ok() {
+                assert!(load(dir.path()).unwrap() == b);
+                break;
+            }
+            let back = load(dir.path()).unwrap_or_else(|e| panic!("step {n}: {e}"));
+            if back == a {
+                saw_old = true;
+            } else {
+                assert!(back == b, "step {n}");
+                saw_new = true;
+            }
+        }
+        assert!(saw_old && saw_new);
     }
 
     #[test]
