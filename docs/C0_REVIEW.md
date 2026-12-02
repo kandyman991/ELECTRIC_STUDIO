@@ -1,10 +1,9 @@
 # C0 native CAD geometry model: review evidence
 
-Status: **implemented and locally validated. Hosted CI on the PR's exact head is reported in
-the PR conversation. Not formally accepted.** C0 stops at the independent milestone review
-boundary.
+Status: **formally accepted on 2 Dec 2026; PR #64 merged at `e09c01c` after independent review,
+owner approval and all six hosted checks on corrective head `2f91fbb`.** See section 9.
 
-- C1, C2 and AI1 are not started.
+- C1 is authorized, not started; C2 and AI1 are not started.
 - Production gates [#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39),
   [#51](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/51) and
   [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61) remain open.
@@ -193,7 +192,7 @@ environment. They are not qualified Legion measurements, and #39 and #51 are unc
 - **L8. Import.** There is no DXF or SVG geometry import (C2).
 - **L9. Underlays.** As before, underlays are not part of PDF, DXF or SVG exports.
 
-## 7. Decisions for the owner
+## 7. Original decisions submitted to the owner (resolved in section 9)
 
 - **D-C0-1. Format 10.** Approve the additive format 10, written only with CAD data, replacing
   the roadmap's "No (additive)" for C0. The reason is that page files would otherwise lose
@@ -211,7 +210,7 @@ environment. They are not qualified Legion measurements, and #39 and #51 are unc
   offered to MCP. Approve these classes.
 
 
-## 8. Independent review corrections (pending acceptance)
+## 8. Independent review corrections (closed)
 
 Review of implementation head `5989db7` found the following issues despite all six original
 hosted CI jobs passing. Corrective work is kept on the C0 branch, separate from manufacturer
@@ -238,7 +237,7 @@ data PR #65.
   both drawing onto a generated page and turning an annotated page into a generated document
   are refused. General document overlays require an explicit future policy.
 
-Owner decision recommendations (not owner approval): approve format 10, CADCraft SVG, black
+Original independent-review recommendations (subsequently approved in section 9): approve format 10, CADCraft SVG, black
 as foreground and existing operation classes. Accept PDF frame/report only for development;
 require actual PDF and canvas raster display and explicit handling of stale non-associative
 dimensions before production. Track under #61 on owner approval. No merge or milestone
@@ -247,5 +246,29 @@ acceptance is implied by these recommendations.
 Independent local validation on mircea-gitmachine (Linux): final corrected source passed
 `cargo test --workspace --locked` (607 passed, 0 failed, 3 ignored), including CAD export
 regressions and the cumulative installed-conveyor CAD lifecycle. Workspace Clippy with
-`-D warnings`, formatting and diff checks passed. This is not controlled hardware benchmarking,
-Windows interactive acceptance or corrected-head hosted CI.
+`-D warnings`, formatting and diff checks passed. This local evidence is not controlled hardware benchmarking, Windows interactive acceptance
+or hosted CI; hosted evidence is recorded separately below.
+
+
+## 9. Formal C0 acceptance — 2 Dec 2026
+
+Owner approval: [PR #64 decision record](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008).
+- D-C0-1: additive format 10 approved, with migration protection.
+- D-C0-2: CADCraft SVG exporter approved, physical dimensions and embedded assets preserved.
+- D-C0-3: frame plus export report approved for development only; actual PDF raster embedding
+  (prefer upstream CADCraft, no permanent fork), canvas image fidelity and explicit stale
+  non-associative dimension handling mandatory before production.
+- D-C0-4: black as contrasting foreground approved.
+- D-C0-5: ordinary authorized CAD edits, MCP proposals only, explicit human-controlled image import approved.
+
+F01–F05 closed. 607 workspace tests passed locally, zero failed, three ignored. Strict Clippy,
+formatting and diff checks passed. All six hosted jobs passed on exact corrective head
+`2f91fbb5f4ce8c52a37bd77d0d8f6ea7f72edba0`
+([CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46868974291),
+[build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46868974149)).
+PR #64 merged at `e09c01c2126b8b4650a329efc48d0392083c7048`.
+Production release gate [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61)
+updated with the approved conditions; #39 and #51 remain mandatory. No production readiness
+or Windows interactive acceptance claimed. C1 authorized; preserve C0 canonical model,
+registry and authorization boundaries, stable electrical identities, undo and export fidelity.
+Manufacturer data PR #65 remains separate.
