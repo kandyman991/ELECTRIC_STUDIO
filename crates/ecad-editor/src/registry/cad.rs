@@ -99,7 +99,7 @@ pub(super) const DEFS: &[Def] = &[
     Def {
         name: "transform_annotations",
         title: "Move, turn or scale annotations",
-        description: "Move by (dx, dy), turn by `rotation` degrees and scale by `scale` about (x, y), as one step. Never connects or disconnects anything.",
+        description: "Move by (dx, dy), turn by `rotation` degrees and scale by `scale` about (x, y), as one step; dimensions measuring them follow where they can (otherwise they become stale and are reported). Never connects or disconnects anything.",
         class: Class::Edit,
         args: &[
             text("ids", "Space-separated annotation UUIDs"),
@@ -110,6 +110,73 @@ pub(super) const DEFS: &[Def] = &[
             opt("x", "Turn and scale about this x, mm (default 0)"),
             opt("y", "Turn and scale about this y, mm (default 0)"),
         ],
+        mcp: true,
+    },
+    Def {
+        name: "annotation_details",
+        title: "Show an annotation's editing geometry",
+        description: "An annotation's grips (index, position, kind), snap points (endpoints, midpoints, centres…), bounding box and, for a dimension, its value and whether it is current, free or stale.",
+        class: Class::Query,
+        args: &[text("id", "Annotation UUID")],
+        mcp: true,
+    },
+    Def {
+        name: "copy_annotations",
+        title: "Copy annotations",
+        description: "Copies moved by (dx, dy): new identities, drawn on top. A copied dimension measures the copy of its geometry when that is copied too. Graphics only.",
+        class: Class::Edit,
+        args: &[text("ids", "Space-separated annotation UUIDs"), opt("dx", "Move right, mm"), opt("dy", "Move up, mm")],
+        mcp: true,
+    },
+    Def {
+        name: "edit_annotation_grip",
+        title: "Drag an annotation's grip",
+        description: "Move grip `grip` (from annotation_details) to (x, y): same identity, same kind; degenerate results are refused. Dimensions measuring it follow where they can.",
+        class: Class::Edit,
+        args: &[
+            text("id", "Annotation UUID"),
+            text("grip", "Grip index"),
+            text("x", "New position x, mm"),
+            text("y", "New position y, mm"),
+        ],
+        mcp: true,
+    },
+    Def {
+        name: "align_annotations",
+        title: "Align annotations",
+        description: "Align bounding boxes on the selection's left, right, top or bottom edge, or its horizontal (centerX) or vertical (centerY) centre. One step.",
+        class: Class::Edit,
+        args: &[
+            text("ids", "Space-separated annotation UUIDs"),
+            text("mode", "left, right, centerX, top, bottom or centerY"),
+        ],
+        mcp: true,
+    },
+    Def {
+        name: "distribute_annotations",
+        title: "Distribute annotations",
+        description: "Space centres evenly between the outermost two, horizontally or vertically. One step.",
+        class: Class::Edit,
+        args: &[
+            text("ids", "Space-separated annotation UUIDs (three or more)"),
+            text("axis", "horizontal or vertical"),
+        ],
+        mcp: true,
+    },
+    Def {
+        name: "reconcile_dimension",
+        title: "Fit a stale dimension again",
+        description: "Fit a dimension to the geometry it measures again (radius and diameter to the circle or arc, other kinds to the nearest key points). Refused when nothing fits.",
+        class: Class::Edit,
+        args: &[text("id", "Dimension UUID")],
+        mcp: true,
+    },
+    Def {
+        name: "detach_dimension",
+        title: "Make a dimension free",
+        description: "A dimension stops referring to geometry: it keeps its points and shows their distance (it can no longer be stale).",
+        class: Class::Edit,
+        args: &[text("id", "Dimension UUID")],
         mcp: true,
     },
     Def {
@@ -180,7 +247,19 @@ fn ids(args: &Value) -> Result<Vec<AnnotationId>, String> {
     if list.is_empty() {
         return Err("name at least one annotation".into());
     }
+    if list.iter().copied().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("annotation IDs must be unique".into());
+    }
     Ok(list)
+}
+
+fn one(args: &Value, key: &str) -> Result<AnnotationId, String> {
+    let t = req(args, key)?.trim();
+    uuid::Uuid::parse_str(t).map(AnnotationId).map_err(|e| format!("`{t}`: {e}"))
+}
+
+fn edited(e: crate::cad::edit::Edit) -> (Vec<Command>, Value) {
+    (e.commands, json!({"stale": e.stale}))
 }
 
 fn with_id(record: &Value) -> Value {
@@ -238,6 +317,21 @@ pub(super) fn query(p: &Project, name: &str, args: &Value) -> Result<Value, Stri
                 })
                 .collect::<Vec<_>>()
         )),
+        "annotation_details" => {
+            use ecad_model::cad::geometry;
+            let id = one(args, "id")?;
+            let a = p.annotations.get(&id).ok_or_else(|| format!("no annotation {}", id.0))?;
+            let g = geometry::geometry(&p.cad, &a.shape, &Transform::IDENTITY);
+            let mut v = summary(p, a);
+            v["grips"] = json!(geometry::grips(&a.shape));
+            v["points"] = json!(g.points.iter().map(|(k, q)| json!({"kind": k, "at": q})).collect::<Vec<_>>());
+            v["truncated"] = json!(g.truncated);
+            if let Some(status) = p.dimension_status(id) {
+                v["status"] = json!(status);
+            }
+            v["measuredBy"] = json!(p.dimensions_of(id).iter().map(|d| d.id).collect::<Vec<_>>());
+            Ok(v)
+        }
         "list_annotations" => {
             let page = crate::script::find_page(p, req(args, "page")?)?;
             Ok(json!(p.annotations_on(page).into_iter().map(|a| summary(p, a)).collect::<Vec<_>>()))
@@ -246,9 +340,8 @@ pub(super) fn query(p: &Project, name: &str, args: &Value) -> Result<Value, Stri
     }
 }
 
-/// The lowest order after every annotation on the page: a new one draws on top in its layer.
 fn next_order(p: &Project, page: PageId) -> u64 {
-    p.annotations.values().filter(|a| a.page == page).map(|a| a.order).max().map_or(1_000, |o| o.saturating_add(1_000))
+    crate::cad::edit::next_order(p, page)
 }
 
 pub(super) fn lower(p: &Project, name: &str, args: &Value) -> Result<(Vec<Command>, Value), String> {
@@ -281,7 +374,7 @@ pub(super) fn lower(p: &Project, name: &str, args: &Value) -> Result<(Vec<Comman
                 serde_json::from_value(args["record"].clone()).map_err(|e| format!("annotation: {e}"))?;
             Ok((vec![Command::UpdateAnnotation(Box::new(a))], json!({})))
         }
-        "remove_annotations" => Ok((ids(args)?.into_iter().map(Command::RemoveAnnotation).collect(), json!({}))),
+        "remove_annotations" => Ok(edited(crate::cad::edit::remove(p, &ids(args)?)?)),
         "transform_annotations" => {
             let (dx, dy) = (number(args, "dx", 0.0)?, number(args, "dy", 0.0)?);
             let (rotation, scale) = (number(args, "rotation", 0.0)?, number(args, "scale", 1.0)?);
@@ -289,17 +382,34 @@ pub(super) fn lower(p: &Project, name: &str, args: &Value) -> Result<(Vec<Comman
                 return Err("`scale` must be greater than 0".into());
             }
             let about = Point::new(number(args, "x", 0.0)?, number(args, "y", 0.0)?);
-            let turn = Transform { offset: Point::ZERO, rotation, scale };
-            let pivot = turn.apply(about);
-            let t = Transform { offset: Point::new(about.x + dx - pivot.x, about.y + dy - pivot.y), rotation, scale };
-            let mut commands = Vec::new();
-            for id in ids(args)? {
-                let a = p.annotations.get(&id).ok_or_else(|| format!("no annotation {}", id.0))?;
-                let shape = a.shape.transformed(&t).map_err(|e| e.to_string())?;
-                commands.push(Command::UpdateAnnotation(Box::new(Annotation { shape, ..a.clone() })));
-            }
-            Ok((commands, json!({})))
+            let t = crate::cad::edit::about(about, rotation, scale, Point::new(dx, dy));
+            Ok(edited(crate::cad::edit::transform(p, &ids(args)?, t)?))
         }
+        "copy_annotations" => {
+            let by = Point::new(number(args, "dx", 0.0)?, number(args, "dy", 0.0)?);
+            let (e, new) = crate::cad::edit::copy(p, &ids(args)?, by)?;
+            Ok((e.commands, json!({"annotations": new})))
+        }
+        "edit_annotation_grip" => {
+            let grip = req(args, "grip")?.trim().parse::<usize>().map_err(|_| "`grip` must be an index".to_owned())?;
+            let to = Point::new(number(args, "x", f64::NAN)?, number(args, "y", f64::NAN)?);
+            Ok(edited(crate::cad::edit::grip(p, one(args, "id")?, grip, to)?))
+        }
+        "align_annotations" => {
+            let mode: crate::cad::edit::AlignMode =
+                serde_json::from_value(json!(req(args, "mode")?.trim())).map_err(|_| "unknown `mode`".to_owned())?;
+            Ok(edited(crate::cad::edit::align(p, &ids(args)?, mode)?))
+        }
+        "distribute_annotations" => {
+            let vertical = match req(args, "axis")?.trim() {
+                "horizontal" => false,
+                "vertical" => true,
+                other => return Err(format!("unknown axis `{other}`")),
+            };
+            Ok(edited(crate::cad::edit::distribute(p, &ids(args)?, vertical)?))
+        }
+        "reconcile_dimension" => Ok(edited(crate::cad::edit::reconcile(p, one(args, "id")?)?)),
+        "detach_dimension" => Ok(edited(crate::cad::edit::detach(p, one(args, "id")?)?)),
         "add_cad_image" => {
             let page = crate::script::find_page(p, req(args, "page")?)?;
             let path = std::path::Path::new(req(args, "file")?);

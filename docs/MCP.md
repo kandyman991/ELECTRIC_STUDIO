@@ -78,7 +78,7 @@ bindings. The ordinary desktop proposal review applies it in one step. See
 [Circuit templates](CIRCUIT-TEMPLATES.md) for the request format.
 
 Native CAD (C0): `prepare_put_cad_layer`, `prepare_put_cad_block`, `prepare_add_annotation`,
-`prepare_update_annotation`, `prepare_remove_annotations` and `prepare_transform_annotations`
+`prepare_update_annotation`, `prepare_remove_annotations` and `prepare_transform_annotations`; C1 adds `prepare_copy_annotations`, `prepare_edit_annotation_grip`, `prepare_align_annotations`, `prepare_distribute_annotations`, `prepare_reconcile_dimension` and `prepare_detach_dimension`
 propose graphics only: they never connect, renumber or relabel anything. Invalid geometry and
 cyclic blocks are refused when proposed. Placing an image reads a file a person names, so it
 isn't offered. See [Native CAD](NATIVE-CAD.md).
@@ -100,6 +100,7 @@ Queries:
 | `list_requirements` | Draft equipment requirements with typed parameters and linked device IDs, optionally filtered by section. Pass the returned `next` UUID as `after` to read another page |
 | `list_circuit_templates`, `get_circuit_template` | Discover the built-in circuit revisions and read their typed parameters and port contracts |
 | `list_cad_layers`, `list_cad_blocks`, `list_annotations` | Native CAD (C0): layers with their attributes and use, blocks with attributes and expansion, a page's annotations with bounds and dimension values |
+| `annotation_details` | Native CAD (C1): an annotation's grips, snap points, bounds, and a dimension's value and status (current, free or stale) |
 | `list_module_definitions`, `get_module_definition` | The functional module definitions the project retains, with their pinned templates |
 | `validate_module_parameters` | A module's effective parameter values, or why a value is refused |
 | `list_module_instances`, `get_module_instance`, `module_dependencies`, `preview_module_change` | Module instances, what each created, pinned dependencies and conflicts, and the plan or conflicts of an update or removal |

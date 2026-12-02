@@ -749,4 +749,22 @@ fn native_cad_exports_svg_and_reports_lossy_conversions() {
     assert!(ecad_project::load(Path::new(&project)).unwrap() == before, "a dry run changes nothing");
     let bad = r#"record={"shape":{"type":"circle","center":{"x":0,"y":0},"radius":0}}"#;
     assert_eq!(ecad(&["run", &project, "add_annotation", "page=1", bad]).status.code(), Some(2));
+    // C1: an annotation's grips, snap points and dimension status; the C1 edits dry-run.
+    let frame = ecad_model::sample::CAD_FRAME.0.to_string();
+    let o = ecad(&["query", &project, "annotation_details", &format!("id={frame}")]);
+    assert!(o.status.success() && text(&o).contains("grips") && text(&o).contains("measuredBy"), "{}", text(&o));
+    for (op, args) in [
+        ("edit_annotation_grip", vec![format!("id={frame}"), "grip=2".into(), "x=134".into(), "y=68".into()]),
+        ("copy_annotations", vec![format!("ids={frame}"), "dx=10".into()]),
+        ("align_annotations", vec![format!("ids={frame} {}", ecad_model::sample::LOGO_INSERT.0), "mode=left".into()]),
+    ] {
+        let mut argv = vec!["run".to_owned(), project.clone(), op.to_owned()];
+        argv.extend(args);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let o = ecad(&argv);
+        assert!(o.status.success(), "{op}: {}", text(&o));
+    }
+    assert!(ecad_project::load(Path::new(&project)).unwrap() == before, "dry runs change nothing");
+    let o = ecad(&["run", &project, "edit_annotation_grip", &format!("id={frame}"), "grip=4", "x=0", "y=500"]);
+    assert_eq!(o.status.code(), Some(2), "a degenerate grip edit is refused: {}", text(&o));
 }

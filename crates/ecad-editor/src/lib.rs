@@ -21,6 +21,7 @@ pub use session::{
 pub use view::Viewport;
 
 pub mod archive;
+pub mod cad;
 pub mod change;
 pub mod documents;
 pub mod library;
@@ -60,6 +61,8 @@ pub enum Tool {
     Rail,
     /// On a layout page: drag along the plate to draw a cable duct.
     Duct,
+    /// A native CAD tool (C1).
+    Cad(cad::CadTool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +96,8 @@ pub enum Key {
     Mirror,
     Undo,
     Redo,
+    /// Finish a polyline or hatch; end a line chain.
+    Enter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -136,6 +141,33 @@ pub enum Overlay {
     /// A wire on the same potential as the selected one.
     Potential {
         points: Vec<Point>,
+    },
+    /// A CAD annotation as polylines: hovered, selected, or a gesture's preview (C1).
+    CadShape {
+        lines: Vec<Vec<Point>>,
+        mark: cad::Mark,
+    },
+    /// An editing grip of a selected annotation; `hot` while dragged.
+    Grip {
+        at: Point,
+        kind: ecad_model::cad::geometry::GripKind,
+        hot: bool,
+    },
+    /// Where the pointer snapped, and to what.
+    Snap {
+        at: Point,
+        kind: cad::snap::Kind,
+    },
+    /// A selection window: dragged right to left it is `crossing`.
+    Window {
+        min: Point,
+        max: Point,
+        crossing: bool,
+    },
+    /// A stale dimension: its measured geometry changed (C1).
+    Stale {
+        at: Point,
+        message: String,
     },
 }
 
@@ -203,6 +235,8 @@ pub struct Editor {
     /// What was done since the last save, by label (`Undo: …` for undone steps), for the
     /// change record a save writes.
     actions: Vec<String>,
+    /// The CAD tools' interaction state (C1).
+    cad: cad::State,
 }
 
 fn snap(p: Point, grid: f64) -> Point {
@@ -266,6 +300,7 @@ impl Editor {
             status: String::new(),
             recorded: None,
             actions: Vec::new(),
+            cad: cad::State::default(),
         })
     }
 
@@ -393,6 +428,8 @@ impl Editor {
             self.wire_start = None;
             self.panel_drag = None;
             self.panel_start = None;
+            self.cad_reset();
+            self.cad.selection.clear();
             if matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
                 != self.project.panels.contains_key(&page)
             {
@@ -537,9 +574,17 @@ impl Editor {
     // ---- commands from the shell ----
 
     pub fn set_tool(&mut self, tool: Tool) {
+        if let Tool::Cad(t) = &tool
+            && t.modifies_selection()
+            && self.cad.selection.is_empty()
+        {
+            self.status = "Select annotations first".into();
+            return;
+        }
         self.tool = tool;
         self.wire_start = None;
         self.drag = None;
+        self.cad_reset();
         self.status.clear();
     }
 
@@ -811,6 +856,9 @@ impl Editor {
             self.panel_drag = None;
             return;
         }
+        if self.cad_pointer_move(p) {
+            return;
+        }
         if self.panel_pointer_move(p) {
             return;
         }
@@ -860,7 +908,10 @@ impl Editor {
     pub fn pointer_down(&mut self, p: Point) {
         self.cursor = p;
         self.status.clear();
-        let hit = self.hit(p);
+        let hit = if matches!(self.tool, Tool::Cad(_)) { None } else { self.hit(p) };
+        if self.cad_pointer_down(p, &hit) {
+            return;
+        }
         if self.panel_pointer_down(p, &hit) {
             return;
         }
@@ -903,13 +954,16 @@ impl Editor {
             Tool::Place(symbol) => self.place(&symbol, snap(p, self.grid)),
             Tool::PlaceFor { symbol, device } => self.place_for(&symbol, device, snap(p, self.grid)),
             Tool::Wire => self.wire_click(hit),
-            // Only on layout pages, handled above.
-            Tool::PlaceOnPanel(_) | Tool::Rail | Tool::Duct => {}
+            // Only on layout pages, handled above; CAD tools by `cad_pointer_down`.
+            Tool::PlaceOnPanel(_) | Tool::Rail | Tool::Duct | Tool::Cad(_) => {}
         }
     }
 
     pub fn pointer_up(&mut self, p: Point) {
         self.cursor = p;
+        if self.cad_pointer_up(p) {
+            return;
+        }
         self.panel_pointer_up(p);
         if let Some((from, _, moved)) = self.box_drag.take()
             && moved
@@ -957,7 +1011,12 @@ impl Editor {
 
     pub fn key(&mut self, key: Key) {
         self.status.clear();
+        if self.cad_key(key) {
+            self.forget_missing();
+            return;
+        }
         match key {
+            Key::Enter => {}
             Key::Escape => {
                 if self.wire_start.take().is_none() && self.panel_start.take().is_none() {
                     self.selection = None;
@@ -1218,6 +1277,7 @@ impl Editor {
                 .collect();
             out.push(Overlay::Ghost { lines });
         }
+        self.cad_overlays(&mut out);
         out
     }
 
@@ -1660,6 +1720,7 @@ impl Editor {
             self.selection = None;
         }
         self.hover = None;
+        self.cad_forget();
     }
 }
 

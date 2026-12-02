@@ -100,6 +100,11 @@ pub const RULES: &[(&str, Severity, &str)] = &[
         Severity::Warning,
         "A terminal a product replacement left unmatched: map, accept or remove it explicitly",
     ),
+    (
+        "stale-dimension",
+        Severity::Warning,
+        "A dimension's measured geometry changed since it was placed: it shows a value for points no longer on that geometry (reconcile, detach or edit it); release is blocked",
+    ),
     ("missing-object", Severity::Error, "A product's pinned library revision or asset is missing or damaged"),
     (
         "incompatible-selection",
@@ -498,6 +503,9 @@ pub fn check(project: &Project) -> Vec<Check> {
     undrawn_wires(&mut out);
     ambiguities(&mut out);
     unresolved_ends(&mut out);
+    for (_, page, reason) in project.stale_dimensions() {
+        out.at_page("stale-dimension", page, format!("A dimension is stale: {reason}"));
+    }
     for c in project.connections.values() {
         if c.wire_number.is_none() {
             let message = format!("Wire {} – {} has no number", point(project, &c.from), point(project, &c.to));
@@ -898,6 +906,8 @@ mod tests {
                 "route-incomplete",
                 "mechanical-not-in-bom",
                 "layout-location",
+                // C1: ecad-editor's CAD tool tests and the C1 acceptance in ecad-acceptance.
+                "stale-dimension",
             ];
             if !elsewhere.contains(rule) {
                 assert!(found.contains(rule), "{rule} missing from {:#?}", rules(&checks));
