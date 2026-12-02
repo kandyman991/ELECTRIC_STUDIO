@@ -312,12 +312,14 @@ pub struct SymbolImpact {
     pub pages: Vec<String>,
     /// Stored generated drawings (M13, M12) that reference the symbol.
     pub generated: usize,
+    /// Stored generated pages whose drawings use this symbol.
+    pub generated_pages: Vec<String>,
     /// Safety-related devices among the drawings.
     pub safety: Vec<String>,
     /// What can't be resolved automatically: applying is refused while any remain.
     pub unresolved: Vec<String>,
     pub warnings: Vec<String>,
-    /// SHA-256 of everything above: a confirmation names it, so it confirms exactly this.
+    /// SHA-256 of the displayed impact, complete edit and (when consequential) the project content.
     pub digest: String,
 }
 
@@ -399,6 +401,7 @@ fn used_points(p: &Project, symbol: &crate::SymbolId) -> (BTreeMap<FunctionId, B
             generated += 1;
             let set = used.entry(f.id).or_default();
             set.extend(f.terminals.keys().cloned());
+            set.extend(f.designations.keys().cloned());
             for c in g.wires.values() {
                 for end in [&c.from, &c.to] {
                     if end.function == f.id {
@@ -428,7 +431,7 @@ pub fn impact(p: &Project, new: &SymbolDef, remap: &BTreeMap<String, String>) ->
     }
     let Some(old) = p.symbols.get(&new.id) else {
         out.unresolved.push(format!("no symbol {} in the project (add it instead)", new.id.0));
-        return finish(out);
+        return finish(out, p, new, remap);
     };
     let (op, np) = (points(old), points(new));
     // The rename map: sources must exist before, targets after, one to one.
@@ -442,6 +445,10 @@ pub fn impact(p: &Project, new: &SymbolDef, remap: &BTreeMap<String, String>) ->
         }
         if !targets.insert(to.clone()) {
             out.unresolved.push(format!("ambiguous: two points are renamed to `{to}`"));
+        }
+        if from != to && op.contains_key(to.as_str()) && !remap.contains_key(to) {
+            out.unresolved
+                .push(format!("renaming `{from}` → `{to}` collides with an existing point that is not renamed away"));
         }
         if from != to && np.contains_key(from.as_str()) && !remap.values().any(|t| t == from) {
             out.unresolved.push(format!(
@@ -477,6 +484,12 @@ pub fn impact(p: &Project, new: &SymbolDef, remap: &BTreeMap<String, String>) ->
     out.graphical_only = !points_change && sem.is_empty();
     let (used, generated) = used_points(p, &new.id);
     out.generated = generated;
+    out.generated_pages = stored(p)
+        .filter(|g| g.drawings.values().any(|f| f.symbol == new.id))
+        .map(|g| g.page.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     out.in_use = !used.is_empty();
     if out.in_use {
         for s in &sem {
@@ -574,14 +587,22 @@ pub fn impact(p: &Project, new: &SymbolDef, remap: &BTreeMap<String, String>) ->
     if out.in_use && !out.safety.is_empty() && !out.graphical_only {
         out.warnings.push(format!("safety-related devices are affected: {}", out.safety.join(", ")));
     }
-    finish(out)
+    finish(out, p, new, remap)
 }
 
-fn finish(mut out: SymbolImpact) -> SymbolImpact {
+fn finish(mut out: SymbolImpact, project: &Project, new: &SymbolDef, remap: &BTreeMap<String, String>) -> SymbolImpact {
     out.unresolved.sort();
     out.unresolved.dedup();
-    out.digest = String::new();
-    out.digest = crate::content_hash::sha256_json(&out).unwrap_or_default();
+    if out.unresolved.is_empty() {
+        let digest = (|| {
+            let base = if out.consequential { Some(project.content_hash()?) } else { None };
+            crate::content_hash::sha256_json(&("ecad/symbol-impact/2", &out, base, new, remap))
+        })();
+        match digest {
+            Ok(digest) => out.digest = digest,
+            Err(e) => out.unresolved.push(format!("cannot identify this symbol change: {e}")),
+        }
+    }
     out
 }
 

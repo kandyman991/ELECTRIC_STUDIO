@@ -230,14 +230,28 @@ fn file_name(path: &str) -> String {
 
 /// A file a person named, refused above the importer's size limit before reading it all.
 pub(crate) fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{path}: not a file"));
+    use std::io::Read;
+    let limit = ecad_view::import::MAX_FILE as u64;
+    let over_limit = |size| format!("{path}: {size} bytes, over the {limit} byte limit");
+    let inspect = |meta: std::fs::Metadata| {
+        if !meta.is_file() {
+            Err(format!("{path}: not a file"))
+        } else if meta.len() > limit {
+            Err(over_limit(meta.len()))
+        } else {
+            Ok(())
+        }
+    };
+    let io = |e| format!("{path}: {e}");
+    inspect(std::fs::metadata(path).map_err(io)?)?;
+    let file = std::fs::File::open(path).map_err(io)?;
+    inspect(file.metadata().map_err(io)?)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(over_limit(bytes.len() as u64));
     }
-    if meta.len() > ecad_view::import::MAX_FILE as u64 {
-        return Err(format!("{path}: {} bytes, over the {} byte limit", meta.len(), ecad_view::import::MAX_FILE));
-    }
-    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+    Ok(bytes)
 }
 
 pub(super) fn lower(ctx: &Context, p: &Project, name: &str, args: &Value) -> Result<(Vec<Command>, Value), String> {

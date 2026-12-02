@@ -20,6 +20,13 @@ Guides: [NATIVE-CAD.md](NATIVE-CAD.md) (symbol editor, imports), [LIBRARY.md](LI
 Legend: **Implemented**, **Auto** (an automated test validates it), **Manual** (a person at the
 Windows desktop; not done), **Deferred**, **Owner** (needs an owner decision).
 
+## Independent review corrections on PR #67
+
+- **F01 — Import admission:** Place only the contained worker output actually previewed for the selected file and scale. Do not reread or reparse it on placement. Cap the parent file read, and refuse all SVG DTDs. Regression coverage exercises placing without a preview, changed file and scale, and a plain DTD.
+- **F02 — Symbol confirmation and reversibility:** Bind consequential confirmation to the full edit and project content. Keep the workspace open until the edit is successfully applied. Reject remaps that overwrite an existing point identity, count stored designations as uses, and expose more impact details in the editor. Regression coverage checks an edited proposal and a changed project invalidate the old confirmation.
+- **F03 — Layout rendering:** Keep existing product cut-outs when an asset only supplies front artwork. Draw, dimension and check authored cut-outs using the same product and placement transform. Preserve native arcs rather than replacing them with chords. Regression coverage checks a scaled/rotated arc and catches a drill hole outside the door despite valid old product fields. These are engineering drawing corrections, not production qualification; #61 remains open.
+- **F04 — Desktop forms:** Propagate symbol metadata as typed, retain the component depth draft, and clear the confirmation checkbox when the preview changes. The Windows manual checklist remains outstanding.
+
 ## 1. Reuse and architecture audit
 
 | Need | Existing before C2 | C2 decision |

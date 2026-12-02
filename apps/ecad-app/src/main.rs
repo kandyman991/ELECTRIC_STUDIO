@@ -3159,8 +3159,11 @@ impl eframe::App for App {
                 // The editor draws with the CAD tools: their window stays open with it.
                 self.show_cad = true;
                 self.workspace_window(&ctx, &frame, w);
-            } else if self.show_symbols {
-                self.symbols_window(&ctx, &frame);
+            } else {
+                self.geometry_fields.reset_workspace();
+                if self.show_symbols {
+                    self.symbols_window(&ctx, &frame);
+                }
             }
             if self.show_cad {
                 self.cad_window(&ctx, &frame);

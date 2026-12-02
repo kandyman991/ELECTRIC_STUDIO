@@ -65,6 +65,16 @@ fn moving_a_used_point_needs_the_previewed_digest_and_keeps_identities() {
     let wrong = json!({ "record": def, "confirm": "0".repeat(64) });
     assert!(lower_with(&ctx(), &p, "update_symbol", &wrong).is_err());
     let digest = preview["digest"].as_str().unwrap();
+    let mut changed_edit = def.clone();
+    changed_edit.description.push_str(" (changed after review)");
+    assert!(lower_with(&ctx(), &p, "update_symbol", &json!({ "record": changed_edit, "confirm": digest })).is_err());
+    let mut changed_project = p.clone();
+    let mut other = changed_project.symbols.values().find(|s| s.id != def.id).unwrap().clone();
+    other.description.push_str(" (unrelated project edit)");
+    changed_project.symbols.insert(other.id.clone(), other);
+    assert!(
+        lower_with(&ctx(), &changed_project, "update_symbol", &json!({ "record": def, "confirm": digest })).is_err()
+    );
     let names: Vec<_> = p.connections.values().map(|c| (c.from.clone(), c.to.clone())).collect();
     apply(&mut p, "update_symbol", json!({ "record": def, "confirm": digest })).unwrap();
     let after: Vec<_> = p.connections.values().map(|c| (c.from.clone(), c.to.clone())).collect();

@@ -20,8 +20,8 @@ pub(super) struct Open {
     view: crate::view::Viewport,
     /// The last impact preview, for the scratch editor's revision it was made at.
     preview: Option<(u64, Value)>,
-    /// A file read but not placed yet: its report, for the person to check first.
-    import_preview: Option<ecad_view::import::Report>,
+    /// The exact worker result whose report was displayed, with its source and requested scale.
+    import_preview: Option<(String, Option<f64>, ecad_view::import::Imported)>,
 }
 
 /// What the workspace panel shows.
@@ -159,6 +159,11 @@ impl Session {
             self.message = Some("No symbol or component editor is open".into());
             return;
         }
+        if matches!(&ev, UiEvent::WorkspaceMeta { .. })
+            && let Some(open) = self.workspace.as_mut()
+        {
+            open.preview = None;
+        }
         let r: Result<String, String> = match ev {
             UiEvent::WorkspaceImport { file, scale, preview, layers } => {
                 self.workspace_import(&file, scale, preview, &layers)
@@ -214,28 +219,43 @@ impl Session {
         preview: bool,
         layers: &BTreeMap<String, String>,
     ) -> Result<String, String> {
-        let bytes = registry::geometry_read_file(file)?;
-        let name = std::path::Path::new(file)
-            .file_name()
-            .map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned());
-        let imported = crate::geometry_import::import(&bytes, &name, scale)?;
-        let summary = imported.report.summary();
-        if let Some(open) = self.workspace.as_mut() {
-            open.import_preview = preview.then(|| imported.report.clone());
-        }
         if preview {
+            if let Some(open) = self.workspace.as_mut() {
+                open.import_preview = None;
+            }
+            let bytes = registry::geometry_read_file(file)?;
+            let name = std::path::Path::new(file)
+                .file_name()
+                .map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned());
+            let imported = crate::geometry_import::import(&bytes, &name, scale)?;
+            let summary = imported.report.summary();
+            let open = self.workspace.as_mut().ok_or("no editor")?;
+            open.import_preview = Some((file.to_owned(), scale, imported));
             return Ok(format!("Read, not placed: {summary}"));
         }
+        let open = self.workspace.as_mut().ok_or("no editor")?;
+        if !open.import_preview.as_ref().is_some_and(|(path, factor, _)| path == file && *factor == scale) {
+            return Err("Read and report this file at the chosen scale before placing it".into());
+        }
+        let pending = open.import_preview.take().ok_or("Read and report this file before placing it")?;
+        let summary = pending.2.report.summary();
         let r = self.with_ws(|ws| {
             let mut map: BTreeMap<String, LayerId> = BTreeMap::new();
             for (source, target) in layers {
                 let id = ws.layer(target).ok_or_else(|| format!("the editor has no layer `{target}`"))?;
                 map.insert(source.clone(), id);
             }
-            ws.import(imported, &map)
+            ws.import(&pending.2, &map)
         });
-        let n = r.unwrap_or_else(|| Err("no editor".into()))?;
-        Ok(format!("Imported {n} shapes: {summary}"))
+        match r.unwrap_or_else(|| Err("no editor".into())) {
+            Ok(n) => Ok(format!("Imported {n} shapes: {summary}")),
+            Err(error) => {
+                if let Some(open) = self.workspace.as_mut() {
+                    open.import_preview = Some(pending);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The registry operation saving the workspace would run: name and arguments.
@@ -304,13 +324,14 @@ impl Session {
             return Err(format!("{why}: the editor stays open (save or cancel later)"));
         }
         let lowered = registry::lower_with(&ctx, project, op, &args)?;
-        self.leave();
         let notes: Vec<String> = ["layout", "warnings", "unresolved"]
             .iter()
             .flat_map(|k| lowered.result[*k].as_array().cloned().unwrap_or_default())
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
-        self.editor.run(&lowered.label, lowered.commands).map_err(|e| e.to_string())?;
+        let open = self.workspace.as_mut().ok_or("no editor")?;
+        open.ws.editor.run(&lowered.label, lowered.commands).map_err(|e| e.to_string())?;
+        self.leave();
         Ok(if notes.is_empty() { lowered.label } else { format!("{}: {}", lowered.label, notes.join("; ")) })
     }
 
@@ -337,7 +358,7 @@ impl Session {
             fields: None,
             impact: open.preview.as_ref().filter(|(rev, _)| *rev == self.editor.revision()).map(|(_, v)| v.clone()),
             imported: open.ws.imported.clone(),
-            import_preview: open.import_preview.clone(),
+            import_preview: open.import_preview.as_ref().map(|(_, _, i)| i.report.clone()),
             changed: self.editor.undo_label().is_some(),
         };
         match (&open.ws.symbol, &open.ws.component) {
@@ -450,6 +471,43 @@ mod tests {
         };
         assert_eq!(names(s.editor().project()), names(&before));
         assert_ne!(s.editor().project().symbols[&id], before.symbols[&id]);
+    }
+
+    #[test]
+    fn placement_uses_only_the_previewed_file_and_scale() {
+        let (dir, mut s) = session();
+        let file = dir.path().join("geometry.svg");
+        std::fs::write(&file, r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><line x1="1" y1="1" x2="9" y2="9" stroke="black"/></svg>"#).unwrap();
+        let path = file.display().to_string();
+        s.handle(UiEvent::OpenSymbolEditor {
+            symbol: String::new(),
+            mode: "new".into(),
+            id: "es.preview-bound".into(),
+        });
+        let before = s.editor().project().annotations.len();
+        let event = |file: &str, scale, preview| UiEvent::WorkspaceImport {
+            file: file.into(),
+            scale,
+            preview,
+            layers: BTreeMap::new(),
+        };
+        s.handle(event(&path, None, false));
+        assert!(s.frame(None, [255; 3]).status.contains("before placing"));
+        assert_eq!(s.editor().project().annotations.len(), before);
+        s.handle(event(&path, None, true));
+        let report = s.frame(None, [255; 3]).workspace.unwrap().import_preview.unwrap();
+        s.handle(event(&path, Some(2.0), false));
+        assert!(s.frame(None, [255; 3]).status.contains("before placing"));
+        s.handle(event("different.svg", None, false));
+        assert!(s.frame(None, [255; 3]).status.contains("before placing"));
+        std::fs::remove_file(&file).unwrap();
+        s.handle(event(&path, None, false));
+        let info = s.frame(None, [255; 3]).workspace.unwrap();
+        assert_eq!(info.imported.unwrap(), report);
+        assert!(info.import_preview.is_none());
+        assert_eq!(s.editor().project().annotations.len(), before + 1);
+        s.handle(event(&path, None, false));
+        assert_eq!(s.editor().project().annotations.len(), before + 1);
     }
 
     #[test]

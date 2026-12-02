@@ -28,7 +28,17 @@ pub(super) struct Fields {
     /// `old=new; …`
     remap: String,
     confirmed: bool,
+    confirmation_digest: Option<String>,
+    depth: Option<String>,
     fields: bool,
+}
+
+impl Fields {
+    pub(super) fn reset_workspace(&mut self) {
+        self.depth = None;
+        self.confirmed = false;
+        self.confirmation_digest = None;
+    }
 }
 
 const DIRECTIONS: [(Direction, &str); 4] =
@@ -171,13 +181,13 @@ impl App {
                     let mut changed = false;
                     ui.horizontal(|ui| {
                         ui.label("Description");
-                        changed |= ui.text_edit_singleline(&mut m.description).lost_focus();
+                        changed |= ui.text_edit_singleline(&mut m.description).changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Tag prefix");
-                        changed |= ui.text_edit_singleline(&mut m.tag_prefix).lost_focus();
+                        changed |= ui.text_edit_singleline(&mut m.tag_prefix).changed();
                         ui.label("Category");
-                        changed |= ui.text_edit_singleline(&mut m.category).lost_focus();
+                        changed |= ui.text_edit_singleline(&mut m.category).changed();
                     });
                     ui.horizontal(|ui| {
                         changed |= ui.checkbox(&mut m.hide_tag, "Hide tag").changed();
@@ -232,10 +242,15 @@ impl App {
                             }
                         });
                         ui.label("Depth mm");
-                        let mut depth = m.depth.map(|d| d.to_string()).unwrap_or_default();
-                        if ui.add(egui::TextEdit::singleline(&mut depth).desired_width(60.0)).lost_focus() {
-                            m.depth = number(&depth);
-                            changed = true;
+                        let depth = f.depth.get_or_insert_with(|| m.depth.map(|d| d.to_string()).unwrap_or_default());
+                        if ui.add(egui::TextEdit::singleline(depth).desired_width(60.0)).changed() {
+                            if depth.trim().is_empty() {
+                                m.depth = None;
+                                changed = true;
+                            } else if let Some(parsed) = number(depth) {
+                                m.depth = Some(parsed);
+                                changed = true;
+                            }
                         }
                     });
                     ui.horizontal(|ui| {
@@ -314,7 +329,9 @@ impl App {
                 if existing {
                     ui.horizontal(|ui| {
                         ui.label("Renamed points");
-                        ui.add(egui::TextEdit::singleline(&mut f.remap).hint_text("old=new; …"));
+                        if ui.add(egui::TextEdit::singleline(&mut f.remap).hint_text("old=new; …")).changed() {
+                            f.confirmed = false;
+                        }
                     });
                 }
                 if matches!(w.target, Target::Component { .. }) {
@@ -322,6 +339,11 @@ impl App {
                 }
                 if ui.button("Preview").clicked() {
                     events.push(UiEvent::WorkspacePreview { remap: pairs(&f.remap) });
+                }
+                let current_digest = w.impact.as_ref().and_then(|i| i["digest"].as_str()).map(str::to_owned);
+                if f.confirmation_digest != current_digest {
+                    f.confirmation_digest = current_digest;
+                    f.confirmed = false;
                 }
                 let mut confirm = None;
                 if let Some(impact) = &w.impact {
@@ -334,7 +356,12 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
-                    let blocked = !w.problems.is_empty() || !errors.is_empty();
+                    let invalid_depth = w.component.is_some()
+                        && f.depth.as_deref().is_some_and(|v| !v.trim().is_empty() && number(v).is_none());
+                    if invalid_depth {
+                        ui.colored_label(WARNING, "Depth must be a number");
+                    }
+                    let blocked = invalid_depth || !w.problems.is_empty() || !errors.is_empty();
                     if ui.add_enabled(!blocked, egui::Button::new("Save")).clicked() {
                         events.push(UiEvent::WorkspaceSave { remap: pairs(&f.remap), confirm: confirm.clone(), fields: f.fields });
                         f.confirmed = false;
@@ -366,8 +393,16 @@ fn impact_view(ui: &mut egui::Ui, v: &Value) {
     };
     list(ui, "Added", &strings("added"), QUIET);
     list(ui, "Removed", &strings("removed"), WARNING);
+    let renamed: Vec<String> = v["renamed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| Some(format!("{} → {}", pair.get(0)?.as_str()?, pair.get(1)?.as_str()?)))
+        .collect();
+    list(ui, "Renamed", &renamed, WARNING);
     list(ui, "Moved", &strings("moved"), QUIET);
     list(ui, "Pages", &strings("pages"), QUIET);
+    list(ui, "Stored generated pages", &strings("generated_pages"), QUIET);
     list(ui, "Safety-related", &strings("safety"), WARNING);
     list(ui, "Unresolved", &strings("unresolved"), WARNING);
     list(ui, "Warnings", &strings("warnings"), WARNING);
@@ -375,14 +410,45 @@ fn impact_view(ui: &mut egui::Ui, v: &Value) {
     if let Some(drawings) = v["drawings"].as_array() {
         egui::CollapsingHeader::new(format!("{} drawing(s)", drawings.len())).show(ui, |ui| {
             for d in drawings {
-                ui.label(format!(
+                let label = format!(
                     "{} on {}: {} displaced, {} wire end(s), {} node(s)",
                     d["device"].as_str().unwrap_or(""),
                     d["page"].as_str().unwrap_or(""),
                     d["displaced"].as_array().map_or(0, Vec::len),
                     d["wires"].as_array().map_or(0, Vec::len),
                     d["nodes"].as_array().map_or(0, Vec::len),
-                ));
+                );
+                egui::CollapsingHeader::new(label).id_salt(d["function"].to_string()).show(ui, |ui| {
+                    let txt = |x: &Value| x.as_str().unwrap_or_default().to_owned();
+                    let at = |x: &Value| format!("({}; {})", x["x"], x["y"]);
+                    for moved in d["displaced"].as_array().into_iter().flatten() {
+                        ui.label(format!(
+                            "Point {} {} ({}) → {} {} ({})",
+                            txt(&moved["point"]),
+                            at(&moved["from"]),
+                            txt(&moved["leaves_from"]),
+                            txt(&moved["becomes"]),
+                            at(&moved["to"]),
+                            txt(&moved["leaves_to"]),
+                        ));
+                    }
+                    for m in d["mappings"].as_array().into_iter().flatten() {
+                        let point = txt(&m["point"]);
+                        let becomes = m["becomes"].as_str().unwrap_or(&point);
+                        ui.label(format!(
+                            "Mapping {point} → {becomes}; terminal {} ({})",
+                            txt(&m["designation"]),
+                            txt(&m["terminal"])
+                        ));
+                    }
+                    for wire in d["wires"].as_array().into_iter().flatten() {
+                        let name = wire["number"].as_str().or_else(|| wire["wire"].as_str()).unwrap_or_default();
+                        ui.label(format!("Wire {name} ends at {}", txt(&wire["point"])));
+                    }
+                    for node in d["nodes"].as_array().into_iter().flatten() {
+                        ui.label(format!("Node {}", txt(node)));
+                    }
+                });
             }
         });
     }

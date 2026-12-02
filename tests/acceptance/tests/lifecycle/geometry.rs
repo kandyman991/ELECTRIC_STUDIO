@@ -471,8 +471,9 @@ fn symbol_and_component_geometry_on_the_installed_conveyor() {
     app.import("malicious.svg", None, false, &[]);
     assert_eq!(app.project().annotations.len(), before + outline + 2, "only the safe shapes: {}", app.status());
     app.ev(UiEvent::Key { key: ecad_editor::KeyName::Undo });
-    app.import("entity-bomb.svg", None, false, &[]);
+    app.import("entity-bomb.svg", None, true, &[]);
     assert!(app.status().contains("entity"), "{}", app.status());
+    app.import("pixels.svg", None, true, &[]);
     app.import("pixels.svg", None, false, &[]);
     assert!(app.status().contains("units are unknown"), "{}", app.status());
     assert_eq!(app.project().annotations.len(), before + outline, "refusals change nothing");
@@ -487,14 +488,14 @@ fn symbol_and_component_geometry_on_the_installed_conveyor() {
     //     before it is read), a crashing and a slow worker — each refused, the editor unchanged.
     app.ev(UiEvent::OpenSymbolEditor { symbol: "es.relay_outline".into(), mode: "edit".into(), id: String::new() });
     let unchanged = app.project().clone();
-    app.import("block-loop.dxf", None, false, &[]);
+    app.import("block-loop.dxf", None, true, &[]);
     assert!(app.status().to_lowercase().contains("block"), "{}", app.status());
     let junk = outside.path().join("junk.dxf");
     std::fs::write(&junk, b"0\nSECTION\n2\nENTITIES\n0\nLINE\n10\nnot-a-number\n").unwrap();
     app.ev(UiEvent::WorkspaceImport {
         file: junk.display().to_string(),
         scale: Some(1.0),
-        preview: false,
+        preview: true,
         layers: BTreeMap::new(),
     });
     let huge = outside.path().join("huge.svg");

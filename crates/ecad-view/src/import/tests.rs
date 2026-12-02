@@ -131,3 +131,10 @@ fn the_same_file_imports_the_same_way() {
     let b = import(PROTECTOR, "motor-protector.dxf", None).unwrap();
     assert_eq!(serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&b).unwrap());
 }
+
+#[test]
+fn svg_rejects_even_a_plain_doctype() {
+    let svg = br#"<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"/>"#;
+    let err = import(svg, "plain-doctype.svg", None).unwrap_err();
+    assert!(err.to_lowercase().contains("dtd"), "{err}");
+}

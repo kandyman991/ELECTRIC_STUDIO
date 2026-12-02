@@ -614,9 +614,9 @@ fn prescan_svg(bytes: &[u8], report: &mut Report) -> Result<(), String> {
     if text.to_ascii_uppercase().contains("<!ENTITY") {
         return Err("XML entity declarations are refused (no entity expansion or external entities)".into());
     }
-    // No entity resolver: an external entity is never fetched (and none is declared, above).
+    // Reject DTDs entirely; this is only an SVG geometry document, with no external resolver.
     let opts =
-        roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: MAX_ELEMENTS as u32 * 4, ..Default::default() };
+        roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_ELEMENTS as u32 * 4, ..Default::default() };
     let doc = roxmltree::Document::parse_with_options(text, opts).map_err(|e| format!("SVG: {e}"))?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {

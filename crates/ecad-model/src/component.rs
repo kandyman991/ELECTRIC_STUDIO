@@ -209,6 +209,19 @@ impl ComponentGeometry {
         extent_of(&self.front.items)
     }
 
+    /// Alignment point of the authored door view; if only machining geometry is present,
+    /// centre its cut-out bounds. Drawing and layout validation use the same reference.
+    pub fn door_origin(&self) -> Point {
+        let cad = crate::cad::Cad::default();
+        self.front_extent()
+            .or_else(|| {
+                self.cutouts.iter().filter_map(|shape| cad.bounds(shape, &Transform::IDENTITY)).reduce(
+                    |(a, b), (c, e)| (Point::new(a.x.min(c.x), a.y.min(c.y)), Point::new(b.x.max(e.x), b.y.max(e.y))),
+                )
+            })
+            .map_or(Point::ZERO, |(lo, hi)| Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0))
+    }
+
     /// What is still missing: never filled in by a guess.
     pub fn unresolved(&self) -> Vec<String> {
         let mut out = Vec::new();

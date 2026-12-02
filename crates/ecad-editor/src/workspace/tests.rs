@@ -159,12 +159,12 @@ fn imports_need_known_units_and_land_as_one_undoable_step_on_mapped_layers() {
         None,
     )
     .unwrap();
-    assert!(ws.import(unknown, &BTreeMap::new()).unwrap_err().contains("units are unknown"));
+    assert!(ws.import(&unknown, &BTreeMap::new()).unwrap_err().contains("units are unknown"));
     let imported = ecad_view::import::import(svg, "r.svg", None).unwrap();
     assert!(imported.report.units_known);
     let layers: BTreeMap<String, LayerId> = imported.items.iter().map(|i| (i.layer.clone(), GRAPHICS)).collect();
     let before = ws.editor.project().clone();
-    let n = ws.import(imported, &layers).unwrap();
+    let n = ws.import(&imported, &layers).unwrap();
     assert!(n >= 2);
     let def = ws.to_symbol().unwrap();
     assert_eq!(def.graphics.len(), n);

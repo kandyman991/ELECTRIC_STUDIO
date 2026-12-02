@@ -430,7 +430,7 @@ impl Workspace {
     /// units: a person gives the scale first. One undo step in the workspace.
     pub fn import(
         &mut self,
-        imported: ecad_view::import::Imported,
+        imported: &ecad_view::import::Imported,
         layers: &BTreeMap<String, LayerId>,
     ) -> Result<usize, String> {
         if !imported.report.units_known {
@@ -472,8 +472,8 @@ impl Workspace {
         }
         let n = imported.items.len();
         let label = format!("Import {} ({n} shapes)", imported.report.file);
-        self.imported = Some(imported.report);
         self.editor.run(&label, cmds).map_err(|e| e.to_string())?;
+        self.imported = Some(imported.report.clone());
         Ok(n)
     }
 
