@@ -24,8 +24,10 @@ pub mod archive;
 pub mod cad;
 pub mod change;
 pub mod documents;
+pub mod geometry_import;
 pub mod library;
 pub mod lifecycle;
+pub mod workspace;
 /// The workbook worker (M9): a program that imports product lists starts copies of itself.
 pub use ecad_exchange::worker as table_worker;
 pub mod registry;

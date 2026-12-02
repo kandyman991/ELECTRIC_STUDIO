@@ -46,6 +46,13 @@ usage:
   ecad import-dxf <project-dir> <page> <drawing.dxf|.dwg> [--units mm|cm|m|inch|feet] [--apply]
       Put an existing drawing behind a page (its name, or #n) to redraw over. The file is
       read in a separate worker process.
+  ecad import-geometry <drawing.dxf|.svg> [--scale <factor>] [--json]
+      Read a DXF or SVG drawing in the contained worker and report what a symbol or
+      component editor would get: digest, units, scale, bounds, layers, converted and
+      left-out entities, losses, disabled content (scripts, external references) and
+      warnings. --scale multiplies the units as read (unitless DXF as mm, SVG px at 96
+      per inch); files with unknown units need one before an editor places them.
+      Nothing is written; placing it is done in the app's editor.
   ecad remove-underlay <project-dir> <page> [--apply]
       Take a page's underlay away.
   ecad new-sample <project-dir> [start|contacts|potentials|terminals|plc|power|library|reference|conveyor|cad]
@@ -356,6 +363,7 @@ struct Args {
     strict: bool,
     only: Option<String>,
     units: Option<String>,
+    scale: Option<String>,
     accept_conversion: bool,
     apply: bool,
     note: Option<String>,
@@ -372,6 +380,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         strict: false,
         only: None,
         units: None,
+        scale: None,
         accept_conversion: false,
         apply: false,
         note: None,
@@ -395,6 +404,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--rationale" => out.rationale = Some(it.next().ok_or("--rationale needs a text")?.clone()),
             "--release" => out.release = true,
             "--only" => out.only = Some(it.next().ok_or("--only needs a list, e.g. --only pdf,reports")?.clone()),
+            "--scale" => out.scale = Some(it.next().ok_or("--scale needs a factor")?.clone()),
             "--units" => out.units = Some(it.next().ok_or("--units needs a unit: mm, cm, m, inch or feet")?.clone()),
             flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
             _ => out.positional.push(a.clone()),
@@ -511,6 +521,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             (a.strict, "--strict"),
             (a.only.is_some(), "--only"),
             (a.units.is_some(), "--units"),
+            (a.scale.is_some(), "--scale"),
             (a.apply, "--apply"),
             (a.note.is_some(), "--note"),
         ] {
@@ -635,6 +646,48 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 v["units"] = serde_json::json!(u);
             }
             automate(dir, "import_dxf", v, &a, args)
+        }
+        ["import-geometry", file] => {
+            flags(&["--scale", "--json"])?;
+            let scale = match &a.scale {
+                None => None,
+                Some(v) => Some(
+                    v.replace(',', ".")
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite() && *x > 0.0)
+                        .ok_or_else(|| format!("--scale `{v}`: a positive factor"))?,
+                ),
+            };
+            let bytes = ecad_editor::registry::geometry_read_file(file)?;
+            let name =
+                Path::new(file).file_name().map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
+            let imported = ecad_editor::geometry_import::import(&bytes, &name, scale)?;
+            if a.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "report": imported.report, "shapes": imported.items.len() })
+                    )
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                let r = &imported.report;
+                println!("{}", r.summary());
+                println!("sha256 {}", r.sha256);
+                if let Some((lo, hi)) = r.bounds {
+                    println!("bounds ({}; {}) - ({}; {}) mm", lo.x, lo.y, hi.x, hi.y);
+                }
+                for (title, items) in [("lossy", &r.lossy), ("disabled", &r.disabled), ("warning", &r.warnings)] {
+                    for i in items {
+                        println!("{title}: {i}");
+                    }
+                }
+                for (kind, n) in &r.unsupported {
+                    println!("left out: {kind} x{n}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
         }
         ["remove-underlay", dir, page] => {
             flags(&["--apply", "--json"])?;
@@ -912,6 +965,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 "report",
                 "import-tia",
                 "import-dxf",
+                "import-geometry",
                 "remove-underlay",
                 "new-sample",
                 "demo",

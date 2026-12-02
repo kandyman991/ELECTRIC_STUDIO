@@ -63,6 +63,12 @@ never moves anything already placed.
   `rect 92x92 holes 40,40,4 -40,-40,4` (holes as x,y,diameter from the cut-out's centre).
 - **Mounting**: `din rail`, `screw`, `door` or other.
 
+**Component geometry (C2).** When a device's product has component geometry (drawn in the
+component editor, [NATIVE-CAD.md](NATIVE-CAD.md#symbol-and-component-geometry-editors-c2)), plate and
+machine layouts draw its footprint, mounting holes and dashed clearance envelope, and door
+layouts its front view, dashed cut-outs and door holes, centred on the placed item and turned
+with it. Setting geometry never moves an installed device; an outline change is reported.
+
 Product data is entered or imported like any other field and verified by a person. **A missing
 size or cut-out is reported, never invented**: the device is drawn with a dashed one-module
 placeholder and the `missing-geometry` check names it.
@@ -156,5 +162,5 @@ folder is refused, not ignored.
 
 ## Not in M15
 
-General CAD tools and geometry editors, DXF/SVG import of manufacturer geometry (C1, C2), 3D,
+General CAD tools and geometry editors, DXF/SVG import of manufacturer geometry (since provided by C1 and C2), 3D,
 automatic engineering design and general-purpose layout optimisation.

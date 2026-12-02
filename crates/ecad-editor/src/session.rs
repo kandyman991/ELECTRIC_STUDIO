@@ -7,6 +7,7 @@ use crate::view::Viewport;
 use crate::{Editor, Key, Overlay, Primitive, Selected, Tool};
 use ecad_model::{DeviceId, Page, PageId, Part, PartRef, Point, ProductId, Project, Role, SymbolId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Hit tolerance in screen pixels; converted to millimetres at the current zoom.
@@ -156,6 +157,68 @@ pub enum UiEvent {
     CadInput {
         text: String,
     },
+    /// Open the symbol editor (C2): `mode` edit (`symbol`), new (an empty symbol called `id`)
+    /// or duplicate (`symbol` copied as `id`). The project is out of reach until saved or
+    /// cancelled.
+    OpenSymbolEditor {
+        #[serde(default)]
+        symbol: String,
+        mode: String,
+        #[serde(default)]
+        id: String,
+    },
+    /// Open the component geometry editor (C2) on a product.
+    OpenComponentEditor {
+        product: String,
+    },
+    /// Import a DXF or SVG file into the open editor, read in the contained worker; `scale` is
+    /// a factor on the units as read (needed when they are unknown); `layers` maps source layers to
+    /// the editor's layers by name (others land on new layers).
+    WorkspaceImport {
+        file: String,
+        #[serde(default)]
+        scale: Option<f64>,
+        /// Only read and report (digest, units, bounds, losses, what was disabled).
+        #[serde(default)]
+        preview: bool,
+        #[serde(default)]
+        layers: BTreeMap<String, String>,
+    },
+    /// The open editor's properties: a symbol's (description, tag prefix, role, bridges …) or a
+    /// component's (mounting kind, depth, rotations, notes).
+    WorkspaceMeta {
+        record: serde_json::Value,
+    },
+    /// Add a named connection point whose wire leaves in `leaves`.
+    WorkspaceAddPoint {
+        name: String,
+        x: f64,
+        y: f64,
+        leaves: ecad_model::Direction,
+    },
+    /// Make this point the origin (insertion point): everything moves, one undo step.
+    WorkspaceSetOrigin {
+        x: f64,
+        y: f64,
+    },
+    /// Preview saving: a symbol change's impact, or what saving the component geometry does.
+    WorkspacePreview {
+        #[serde(default)]
+        remap: BTreeMap<String, String>,
+    },
+    /// Save the open editor through the registry (`add_symbol_definition`, `update_symbol` with
+    /// the previewed digest as `confirm`, `set_product_geometry` with `fields`): one undo step
+    /// in the project.
+    WorkspaceSave {
+        #[serde(default)]
+        remap: BTreeMap<String, String>,
+        #[serde(default)]
+        confirm: Option<String>,
+        #[serde(default)]
+        fields: bool,
+    },
+    /// Close the open editor without changing the project.
+    WorkspaceCancel,
     /// Select these annotations on the shown page (empty: none).
     CadSelect {
         ids: Vec<uuid::Uuid>,
@@ -846,6 +909,8 @@ pub struct Frame {
     pub modules: modules::ModulesInfo,
     /// The native CAD panel (C0).
     pub cad: cad::CadInfo,
+    /// The open symbol or component editor (C2), if any.
+    pub workspace: Option<geometry::WorkspaceInfo>,
     /// The window may close now.
     pub close: bool,
 }
@@ -935,9 +1000,13 @@ pub struct Session {
     /// The documentation window (M14).
     documentation: documentation::State,
     modules: modules::State,
+    /// The open symbol or component editor (C2).
+    workspace: Option<Box<geometry::Open>>,
 }
 
 pub mod cad;
+mod geometry;
+pub use geometry::WorkspaceInfo;
 mod documentation;
 mod layouts;
 mod library;
@@ -1039,6 +1108,7 @@ impl Session {
             lifecycle: Default::default(),
             documentation: Default::default(),
             modules: Default::default(),
+            workspace: None,
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -1096,7 +1166,20 @@ impl Session {
         {
             return;
         }
+        if self.workspace_open() && !geometry::allowed(&ev) {
+            self.message = Some("A symbol or component editor is open: save or cancel it first".into());
+            return;
+        }
         match ev {
+            UiEvent::OpenSymbolEditor { symbol, mode, id } => self.open_symbol_editor(&symbol, &mode, &id),
+            UiEvent::OpenComponentEditor { product } => self.open_component_editor(&product),
+            ev @ (UiEvent::WorkspaceImport { .. }
+            | UiEvent::WorkspaceMeta { .. }
+            | UiEvent::WorkspaceAddPoint { .. }
+            | UiEvent::WorkspaceSetOrigin { .. }
+            | UiEvent::WorkspacePreview { .. }
+            | UiEvent::WorkspaceSave { .. }
+            | UiEvent::WorkspaceCancel) => self.workspace_event(ev),
             UiEvent::Resize { width, height } => {
                 self.view.width = width.max(1.0);
                 self.view.height = height.max(1.0);
@@ -2285,6 +2368,7 @@ impl Session {
             documentation: self.documentation_info(),
             modules: self.modules_info(),
             cad: self.cad_info(),
+            workspace: self.workspace_info(),
             tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),

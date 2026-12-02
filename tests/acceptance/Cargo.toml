@@ -9,13 +9,14 @@ publish.workspace = true
 [dependencies]
 # The contained workbook worker (src/bin/table-worker.rs).
 ecad-exchange = { workspace = true }
+# The contained geometry import worker (src/bin/geometry-worker.rs, C2).
+ecad-view = { workspace = true }
 
 [dev-dependencies]
 ecad-model = { workspace = true }
 ecad-rules = { workspace = true }
 ecad-reports = { workspace = true }
 ecad-project = { workspace = true }
-ecad-view = { workspace = true }
 ecad-editor = { workspace = true }
 ecad-mcp = { path = "../../crates/ecad-mcp" }
 serde_json = { workspace = true }

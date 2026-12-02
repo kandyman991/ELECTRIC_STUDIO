@@ -76,6 +76,20 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                     }
                 }
             }
+            PanelItemKind::Device { device }
+                if project.layout_item_size(item).is_some() && project.device_geometry(*device).is_some() =>
+            {
+                // Authored component geometry (C2): the footprint on a plate, the front view and
+                // cut-out on a door, placed in the item's rectangle as the layout placed it.
+                if let Some(g) = project.device_geometry(*device) {
+                    let centre = project.layout_rect(item).centre();
+                    draw_geometry(d, &layer, &g, panel.kind, centre, item.rotation(), &map, s)?;
+                }
+                if !narrow(lo, hi) {
+                    let tag = project.device_label(*device);
+                    label_in(d, &tags, mid, pw, ph, &tag, 2.0)?;
+                }
+            }
             PanelItemKind::Device { device } => {
                 let known = project.layout_item_size(item).is_some();
                 let cutout = (panel.kind == LayoutKind::Door).then(|| project.device_cutout(*device)).flatten();
@@ -190,6 +204,90 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
         note = format!("{note}, {}", project.location_designation(l));
     }
     add_text(d, &tags, justified(Point::new(origin.x, origin.y - 3.0), 2.5, &note, HAlign::Left, VAlign::Top))
+}
+
+/// A component's authored geometry in a layout item (C2): on a plate (or machine layout) its
+/// footprint, mounting holes and dashed clearance envelope; on a door its front view, dashed
+/// cut-outs and door holes. Centred on the item as placed and turned with it.
+#[allow(clippy::too_many_arguments)]
+fn draw_geometry(
+    d: &mut Drawing,
+    layer: &cadcraft_doc::Common,
+    g: &ecad_model::component::ComponentGeometry,
+    kind: LayoutKind,
+    centre: Point,
+    rotation: u16,
+    map: &dyn Fn(Point) -> Point,
+    s: f64,
+) -> Result<()> {
+    use ecad_model::cad::geometry::{Curve, geometry, on_circle};
+    let door = kind == LayoutKind::Door;
+    let extent = if door { g.front_extent().or_else(|| cutout_extent(g)) } else { g.body() };
+    let Some((lo, hi)) = extent else { return Ok(()) };
+    let local = Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
+    let place = |p: Point| {
+        let (x, y) = rotate((p.x - local.x, p.y - local.y), rotation);
+        map(Point::new(centre.x + x, centre.y + y))
+    };
+    let cad = ecad_model::cad::Cad::default();
+    let curves = |d: &mut Drawing, shape: &ecad_model::cad::Shape, dashed: bool| -> Result<()> {
+        for c in geometry(&cad, shape, &ecad_model::cad::Transform::IDENTITY).curves {
+            match c {
+                Curve::Segment { a, b } if dashed => {
+                    for (p, q) in dash_pattern(place(a), place(b), 1.5, 2.5) {
+                        add_line(d, layer, p, q)?;
+                    }
+                }
+                Curve::Segment { a, b } => add_line(d, layer, place(a), place(b))?,
+                Curve::Circle { center, radius } if dashed => dashed_circle(d, layer, place(center), radius / s)?,
+                Curve::Circle { center, radius } => add_circle(d, layer, place(center), radius / s)?,
+                Curve::Arc { center, radius, start, end } => {
+                    let sweep = {
+                        let w = (end - start).rem_euclid(360.0);
+                        if w == 0.0 { 360.0 } else { w }
+                    };
+                    let n = ((sweep / 10.0).ceil() as usize).max(2);
+                    let pts: Vec<Point> = (0..=n)
+                        .map(|i| place(on_circle(center, radius, start + sweep * i as f64 / n as f64)))
+                        .collect();
+                    for w in pts.windows(2) {
+                        add_line(d, layer, w[0], w[1])?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    if door {
+        for i in &g.front.items {
+            curves(d, &i.shape, false)?;
+        }
+        for c in &g.cutouts {
+            curves(d, c, true)?;
+        }
+        for h in &g.door_holes {
+            add_circle(d, layer, place(h.at), h.diameter / 2.0 / s)?;
+        }
+    } else {
+        for i in &g.footprint.items {
+            curves(d, &i.shape, false)?;
+        }
+        for h in &g.mounting.holes {
+            add_circle(d, layer, place(h.at), h.diameter / 2.0 / s)?;
+        }
+        if let Some(e) = g.clearance {
+            curves(d, &ecad_model::cad::Shape::Rectangle { min: e.min, max: e.max }, true)?;
+        }
+    }
+    Ok(())
+}
+
+fn cutout_extent(g: &ecad_model::component::ComponentGeometry) -> Option<(Point, Point)> {
+    let cad = ecad_model::cad::Cad::default();
+    g.cutouts
+        .iter()
+        .filter_map(|c| cad.bounds(c, &ecad_model::cad::Transform::IDENTITY))
+        .reduce(|(a, b), (c, e)| (Point::new(a.x.min(c.x), a.y.min(c.y)), Point::new(b.x.max(e.x), b.y.max(e.y))))
 }
 
 /// Tags written together, their common start once: `O3KA0/1/5/6`, `A3KA1/2`; tags with no

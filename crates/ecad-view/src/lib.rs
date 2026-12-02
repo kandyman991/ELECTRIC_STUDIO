@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub mod cad;
 pub mod clash;
 mod document;
+pub mod import;
 mod panel;
 mod place;
 pub mod underlay;
@@ -278,6 +279,26 @@ fn dash_pattern(a: Point, b: Point, on: f64, period: f64) -> Vec<(Point, Point)>
     out
 }
 
+fn has_field(sym: &ecad_model::SymbolDef, name: &str) -> bool {
+    sym.graphics.iter().any(|g| matches!(g, Graphic::Field { field, .. } if field == name))
+}
+
+/// What a symbol field prints on one drawing (C2): its tag, its device's description, or its
+/// ordered product.
+fn field_value(project: &Project, f: &ecad_model::Function, field: &str, tag: &str) -> String {
+    let device = project.device(f.device).ok();
+    match field {
+        "tag" => tag.to_owned(),
+        "description" => device.map(|d| d.description.clone()).unwrap_or_default(),
+        "product" => device
+            .and_then(|d| d.parts.first())
+            .and_then(|r| project.parts.get(&r.product))
+            .map(|p| p.label())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 fn on(layer: &str) -> Common {
     Common { layer: layer.to_owned(), ..Common::default() }
 }
@@ -330,6 +351,13 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
                         *at
                     };
                     vec![EntityKind::Text(text(at, *height, value))]
+                }
+                // A field prints each drawing's own value, outside the shared block.
+                Graphic::Field { .. } => Vec::new(),
+                // C2 primitives: the native CAD mapping, mirrored as the drawing is.
+                other => {
+                    let g = if *mirrored { ecad_model::symbol_edit::mirrored(other) } else { other.clone() };
+                    cad::kinds(&ecad_model::symbol_edit::to_shape(&g).0)
                 }
             };
             for kind in kinds {
@@ -435,9 +463,19 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
                 TagSize::NORMAL
             },
             lines,
-            hidden: sym.hide_tag,
+            // A symbol with a tag field prints the tag there instead.
+            hidden: sym.hide_tag || has_field(sym, "tag"),
             table: sym.role == Role::Main,
         });
+        for g in &sym.graphics {
+            if let Graphic::Field { at, height, field } = g {
+                let value = field_value(project, f, field, &tag);
+                if !value.is_empty() {
+                    d.add(&Space::Model, on(LAYER_TAGS), EntityKind::Text(text(f.to_page(*at), *height, &value)))
+                        .map_err(err)?;
+                }
+            }
+        }
     }
 
     // Colour 150 (mid blue) reads on dark screens and on white paper; pure blue (5) vanishes on dark.

@@ -16,6 +16,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
 mod cad;
+mod geometry;
 mod modules;
 mod requirements;
 
@@ -87,6 +88,8 @@ struct App {
     /// The native CAD window (C0).
     show_cad: bool,
     cad_fields: cad::Fields,
+    show_symbols: bool,
+    geometry_fields: geometry::Fields,
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
@@ -499,6 +502,13 @@ impl App {
                 .clicked()
             {
                 self.show_cad = !self.show_cad;
+            }
+            if ui
+                .selectable_label(self.show_symbols || frame.workspace.is_some(), "Symbols")
+                .on_hover_text("Symbol editor and component geometry: create, duplicate or edit symbols, draw products' footprints, fronts, drilling and clearances, import DXF or SVG")
+                .clicked()
+            {
+                self.show_symbols = !self.show_symbols;
             }
             if ui
                 .selectable_label(self.show_modules, "Modules")
@@ -3145,6 +3155,13 @@ impl eframe::App for App {
             if self.show_modules {
                 self.modules_window(&ctx, &frame);
             }
+            if let Some(w) = &frame.workspace {
+                // The editor draws with the CAD tools: their window stays open with it.
+                self.show_cad = true;
+                self.workspace_window(&ctx, &frame, w);
+            } else if self.show_symbols {
+                self.symbols_window(&ctx, &frame);
+            }
             if self.show_cad {
                 self.cad_window(&ctx, &frame);
             }
@@ -3237,6 +3254,8 @@ fn main() -> eframe::Result {
                 module_fields: Default::default(),
                 show_cad: false,
                 cad_fields: Default::default(),
+                show_symbols: false,
+                geometry_fields: Default::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),
                 show_states: false,

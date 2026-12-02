@@ -6,6 +6,7 @@
 mod builder;
 pub mod cad;
 pub mod catalogue;
+pub mod component;
 pub mod connectivity;
 pub mod content_hash;
 pub mod conveyor;
@@ -36,6 +37,7 @@ pub mod sample;
 pub mod sheet;
 pub mod structure;
 pub mod symbol;
+pub mod symbol_edit;
 pub mod templates;
 pub mod underlay;
 
