@@ -129,7 +129,7 @@ must be checked separately.
 | F06 | Typed cut-outs bypassed positivity checks in the text parser. | Validate dimensions and hole diameters/offsets at model admission; regression `typed_cutouts_reject_invalid_dimensions_before_persistence`. |
 | F07 | Mechanical BOM validation checked only presence, so two placements against a quantity of one passed. | Reconcile the minimum displayed quantity per layout page with its location chain; do not sum across potentially duplicate views or mutate the BOM. Regression `mechanical_placements_check_bom_quantity_without_counting_twice`. |
 
-### Owner decisions recommended, not authorized or applied
+### Owner decisions approved 2 Dec 2026 (remaining implementation gated by #61)
 
 - D1: Explicitly amend M15 prerequisites to allow model/layout foundation acceptance after
   review; retain C1 and C2 as mandatory CAD/product-geometry milestones and gate full CAD
@@ -158,4 +158,18 @@ risk. No installer or milestone acceptance is implied by these corrections. C1/C
 - Cumulative M15 retrofit lifecycle and format-8 acceptance: passed.
 - `git diff --check`: passed.
 
-Owner decisions and corrected-head hosted CI remain gates.
+## Formal acceptance — 2 Dec 2026
+
+All six corrected-head hosted jobs at `32f9537d612818052c63a5a3460034da7171e489`
+passed: [CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46823767928)
+and [Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46823767930).
+The owner approved all five M15-specific decisions with the amendments above.
+PR #60 merged successfully as `dea64d15d232e12533c0afc0b96e70ac55b741e1`.
+F01–F07 closed within the reviewed foundation scope. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538).
+
+**Accepted as layout engineering foundation only.** C1/C2 remain mandatory for production;
+outstanding manufacturing validation, physical BOM reconciliation, diagnostic refinement,
+actual Windows desktop acceptance and other limitations are tracked in [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61).
+#39 and #51 remain mandatory before first production release. The current implemented
+release policy is unchanged. M16 has not started. No new installer generation or
+manufacturing release is authorized.

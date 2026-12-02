@@ -4,7 +4,7 @@
 resolved (D45–D48 approved by the owner during the M9 review, 29 Nov 2026). M7 accepted with owner-approved deferred Legion validation (27 Nov 2026); M10
 formally accepted (28 Nov 2026); S0 accepted on verified merge of its corrective PR;
 AI0 formally accepted (28 Nov 2026, PR #50); M8 formally accepted (29 Nov 2026, PR #52)
-after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 formally accepted (1 Dec 2026, PR #55); M11 formally accepted (1 Dec 2026, PR #56); M12 accepted on verified merge of PR #57 at 2caa580; M13 accepted on verified merge of PR #58 at b06c548; M14 formally accepted on verified merge of PR #59 at 706e2f5 (F01–F08 closed, stored-generated-content amendment approved); M15 layouts implemented, acceptance gated on independent review and exact-head CI ([M15_REVIEW.md](M15_REVIEW.md)). D44: numbering
+after independent review and focused resolver verification; M9 formally accepted (30 Nov 2026, PR #53); S1 formally accepted (30 Nov 2026, PR #54); S2 formally accepted (1 Dec 2026, PR #55); M11 formally accepted (1 Dec 2026, PR #56); M12 accepted on verified merge of PR #57 at 2caa580; M13 accepted on verified merge of PR #58 at b06c548; M14 formally accepted on verified merge of PR #59 at 706e2f5 (F01–F08 closed, stored-generated-content amendment approved); M15 layout engineering foundation formally accepted on 2 Dec 2026, PR #60 merged at `dea64d15` (F01–F07 closed; owner-approved M15 decision amendments; production gate [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61) remains open alongside #39/#51; [M15_REVIEW.md](M15_REVIEW.md)). D44: numbering
 stays project-wide by default; section-scoped numbering is the optional S2 milestone.** Pairs with
 [PLATFORM-ARCHITECTURE.md](PLATFORM-ARCHITECTURE.md).
 
@@ -25,7 +25,7 @@ stays project-wide by default; section-scoped numbering is the optional S2 miles
 | M12 circuit templates | **Accepted:** PR #57 merged at `2caa580`. See [review](M12_REVIEW.md) and [Circuit templates](CIRCUIT-TEMPLATES.md). |
 | M13 incremental schematic generation | **Accepted:** PR #58 merged at `b06c548` after F01–F03 corrections and exact-head CI. See [review](M13_REVIEW.md). |
 | M14 documentation set | **Accepted:** PR #59 merged at `706e2f5` after independent review (F01–F08 corrected), 539 local tests and six exact-head checks; the stored-generated-content amendment to the architecture approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140). See [evidence](M14_REVIEW.md) and [user guide](DOCUMENTATION.md). |
-| M15 layouts | **Implemented, acceptance gate:** plate, door and machine layouts on canonical locations; product footprints, front views, clearances and cut-outs; not placed yet; `plate-full`, `rail-full` and the other layout checks in the common release gate; cable routes and lengths in the cable documentation; explicit global placement; cumulative 16-step scenario on the M13/M14 retrofit. Built on the existing CAD capabilities (C1/C2 not yet built; see the review). See [evidence](M15_REVIEW.md) and [guide](LAYOUTS.md). |
+| M15 layouts | **Accepted engineering foundation:** PR #60 merged at `dea64d15` after 558 local tests and all six exact-head checks at `32f9537`; F01–F07 closed. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). Plate, door and machine layouts on canonical locations; product footprints, front views, clearances and cut-outs; not placed yet; `plate-full`, `rail-full` and the other layout checks in the common release gate; cable routes and lengths in the cable documentation; explicit global placement; cumulative 16-step scenario on the M13/M14 retrofit. C1/C2 are deferred prerequisites for foundation acceptance only; mandatory before production, with manufacturing readiness tracked in [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61). See [evidence](M15_REVIEW.md) and [guide](LAYOUTS.md). |
 
 The earlier proposals in GAPS.md (library, annotations, generated pages, symbols, layouts,
 SPAC) are all folded into the plan below. Nothing from them is dropped.
@@ -69,7 +69,7 @@ SPAC) are all folded into the plan below. Nothing from them is dropped.
 | **M13** | Schematic generation | Deterministic, **incremental** generation onto inserted pages (D9, D24); template drawings and default symbols; node drawings and cross-references; stored generated values, persistent deletion overrides, dependency-aware regeneration (D10) as an explicit, scoped operation; resource and space problems reported | No (additive fields) | M11, M12, S0, S1 |
 | **C2** | Symbol and component geometry editors | Electrical symbol editor (geometry, connection points, fields, role), with **edits to an in-use symbol's connection points as an explicit operation** with impact preview; component geometry editor (footprint, front view, cut-out, drilling, mounting, clearances); **DXF and SVG import into geometry and adaptation of manufacturer geometry,** through the worker for untrusted files, with scripts, external resources, network and outside file access disabled and **unsupported or lossy conversions reported** (D35) | No | C1, M9 |
 | **M14** | Documentation set | Unresolved selections marked "to be selected" in BOM pages and blocking release; device and wire data on drawings; second-language texts; generated pages (cover, contents, BOM, terminal strips, cable list, PLC I/O, legend, change report) in the frame; issued exports stored with baselines; consistency validation report | No | M13, C0, S1 |
-| **M15** | Layouts | Cabinet plates and **doors with cut-outs and dimensions,** footprints, front views and **clearances** from product geometry; machine layout over a machine drawing, **cable routes** and lengths; new devices go to "not placed yet"; `plate-full` and `rail-full` checks; layout optimisation only as an explicit global operation | No | M8, M9, S0, C1, C2 |
+| **M15** | Layouts | Cabinet plates and **doors with cut-outs and dimensions,** footprints, front views and **clearances** from product geometry; machine layout over a machine drawing, **cable routes** and lengths; new devices go to "not placed yet"; `plate-full` and `rail-full` checks; layout optimisation only as an explicit global operation | Format 8 for extended layouts | M8, M9, S0 (foundation); C1, C2 mandatory for production via #61 |
 | **M16** | Functional modules | Module library (sections, requirements, templates, parameters); instantiation; the conveyor zone as the first module | No | M13 |
 
 ### Order and dependencies
@@ -85,7 +85,7 @@ Each milestone needs only what is listed:
 - After M8, M9, S1 and S2: **M11**. After M9, M10, S0 and S2: **M12**.
 - After M11, M12, S0 and S1: **M13**.
 - After C0: **C1**; after C1 and M9: **C2**.
-- After M13, C0 and S1: **M14**. After M8, M9, S0, C1 and C2: **M15**.
+- After M13, C0 and S1: **M14**. After M8, M9 and S0: **M15 foundation** (accepted; owner-approved prerequisite amendment). C1 and C2 remain mandatory for full CAD/manufacturing readiness before production release; see [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61).
 - After M13: **M16**.
 
 - M10 now comes right after M7. Persistent terminal ids, nodes, product ids, sparse page order
@@ -95,7 +95,7 @@ Each milestone needs only what is listed:
   through the registry and change sets.
 - S1 comes before M13, so generation is incremental and comparable against baselines from the
   start.
-- The CAD track (C0–C2) can run in parallel with M8–M12.
+- The CAD track (C0–C2) can run in parallel with functional milestones. Before the first production release, close #61 (including C1/C2 and manufacturing validation), #39 and #51. Foundation acceptance does not waive these gates.
 
 ### AI track (inference)
 

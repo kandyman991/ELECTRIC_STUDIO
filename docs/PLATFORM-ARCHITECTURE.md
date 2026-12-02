@@ -765,8 +765,7 @@ devices and cable routes drawn over it.
 
 Dependencies: M7, then M10 (the one format break), then S0, AI0 and C0; M8 and M9 after
 AI0 and S0; S1 after S0, AI0 and M9; M11 after M8, M9 and S1; M12 after M9, M10 and S0; M13 after
-M11, M12, S0 and S1; C2 after C1 and M9; M14 after M13, C0 and S1; M15 after M8, M9, S0, C1 and
-C2; M16 after M13. AI0 owns the basic engineering impact comparison and committed object
+M11, M12, S0 and S1; C2 after C1 and M9; M14 after M13, C0 and S1; M15 foundation after M8, M9 and S0 (owner-approved prerequisite amendment, 2 Dec 2026); C1 and C2 remain mandatory for manufacturing readiness before first production release (#61); M16 after M13. AI0 owns the basic engineering impact comparison and committed object
 retention; S1 extends them to baselines, physical work and issued-document reports. M9 owns
 product/terminal reconciliation; S1 depends on M9 and uses existing schematic-first devices
 and explicit operations without M11 requirements or M13 generation. Details
@@ -1787,6 +1786,31 @@ Implemented within D10, D11, D23, D25, the stable numbering and incremental-modi
 - **Cable lengths.** Calculated only along a complete route (from the outline at one end to the
   other's, the cable's devices at those two places), in mm, reported in metres; the entered
   allowance and installed length are always separate columns.
+
+### M15 owner-approved amendments (2 Dec 2026)
+
+M15 was formally accepted as the layout engineering foundation on verified merge of
+PR #60 (`dea64d15`). The five M15-specific decisions below are distinct from the original
+architecture decision IDs D1–D48. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538).
+
+- M15-D1: C1/C2 are deferred only from foundation acceptance; shared CAD and manufacturer
+  geometry remain mandatory before production.
+- M15-D2: Preserve historical baseline validity; implement a separate manufacturing-readiness
+  policy for newly issued drawings. Capacity, physical overlap, out-of-bounds, invalid mounting
+  and cut-outs and missing required geometry block manufacturing; clearance conflicts require
+  engineering assessment; incomplete required routes block calculated cable-length approval.
+  Current implemented rule severities are unchanged.
+- M15-D3: Non-moving deterministic horizontal-rail placement failure is not proof of cabinet
+  capacity exhaustion; clarify the diagnostic and retain explicit confirmation.
+- M15-D4: Complete-route-only calculation with known endpoint geometry; separate allowance
+  and installed measurement, millimetres in the model and metres in reports.
+- M15-D5: Location products are the sole authoritative BOM source. Per-layout quantity
+  reconciliation is implemented; stable physical occurrence identity and exact cross-view
+  reconciliation remain production requirements.
+
+[#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61) tracks outstanding implementation, actual Windows desktop acceptance and
+manufacturing verification; #39 and #51 remain mandatory production gates. No production
+release is authorized by foundation acceptance.
 
 ## Decision record
 

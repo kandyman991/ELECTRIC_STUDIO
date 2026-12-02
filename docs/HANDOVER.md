@@ -12,9 +12,9 @@ merged PR.
 - **Review policy:** milestone-based. Implementation slices are merged once CI is green. Independent
   review happens when a milestone is ready for formal acceptance, or when a significant
   architectural issue needs a decision.
-- **Latest accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
-- **Latest accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
-- **In review:** M15 layouts on branch `m15-layouts` (one PR): implementation, cumulative 16-step scenario, decisions and limitations in [M15_REVIEW.md](M15_REVIEW.md); guide [LAYOUTS.md](LAYOUTS.md). Not merged or accepted; M16 not started. #39 and #51 remain open. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
+- **Previously accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
+- **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
+- **Latest accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51); M16 not started. M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
   M8 formally accepted on 29 Nov 2026 after PR #52 merged at `3efab31` following six
@@ -57,7 +57,7 @@ merged PR.
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
-## M15 layouts (in review)
+## M15 layouts (accepted engineering foundation)
 
 - **Model:** `ecad_model::panel` (layout kinds, locations, margins, turned items, mechanical and
   location items, `CableRoute`) and `ecad_model::layouts` (sizes from products, clearances,
@@ -73,7 +73,7 @@ merged PR.
   document gains length columns with a machine layout or entered length.
 - **Tests:** `tests/acceptance/tests/lifecycle/layouts.rs` (cumulative 16 steps on the
   retrofit), `tests/acceptance/tests/layouts.rs`, `ecad_model::layouts` unit tests, CLI test.
-- **Open decisions and limitations:** [M15_REVIEW.md](M15_REVIEW.md).
+- **Approved decisions and remaining release gates:** [M15_REVIEW.md](M15_REVIEW.md), [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39 and #51. Current release severities are unchanged; Windows GUI acceptance and manufacturing readiness are not established.
 
 ## How to build and test
 
