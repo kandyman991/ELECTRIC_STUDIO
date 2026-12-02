@@ -13,7 +13,7 @@ use cadcraft_doc::{
 };
 use ecad_model::cad::{self, Align, AnnotationId, BlockId, Fill, LineStyle, Shape, Style, Transform};
 use ecad_model::{PageId, Point, Project};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc as Shared;
 
 /// Dashes at a schematic scale: the metric standard linetypes (DASHED 12.7 mm on) times this.
@@ -55,17 +55,23 @@ fn layer_name(project: &Project, layer: Option<cad::LayerId>) -> String {
 /// in identity order (`Logo`, `Logo~2`).
 pub fn block_names(project: &Project) -> BTreeMap<BlockId, String> {
     let mut out = BTreeMap::new();
-    let mut taken: Vec<String> = Vec::new();
+    // Reserve electrical symbol names project-wide, including mirrored variants.
+    // DXF block names are case-insensitive.
+    let mut taken: BTreeSet<String> = project
+        .symbols
+        .keys()
+        .flat_map(|id| [super::block_name(id, false), super::block_name(id, true)])
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
     for b in project.cad.blocks.values() {
         let clean: String =
             b.name.chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
         let mut name = format!("CAD_{clean}");
         let mut n = 2;
-        while taken.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+        while !taken.insert(name.to_ascii_lowercase()) {
             name = format!("CAD_{clean}~{n}");
             n += 1;
         }
-        taken.push(name.clone());
         out.insert(b.id, name);
     }
     out
@@ -295,6 +301,7 @@ fn insert(project: &Project, names: &BTreeMap<BlockId, String>, shape: &Shape, p
 /// Add the project's CAD layers and the blocks a page needs, then its annotations, in
 /// rendering order. Images get their pixels from the object store.
 pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId) -> Result<()> {
+    check_page_expansion(project, page)?;
     let annotations = project.annotations_on(page);
     if annotations.is_empty() {
         return Ok(());
@@ -399,16 +406,21 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId) -> Result<(
 /// Decode the page's images (bounded by the model's limits) into the drawing's rasters, so the
 /// screen and PNG renderers draw their pixels.
 fn load_images(d: &mut Drawing, project: &Project, page: PageId) -> Result<()> {
-    for (_, shape, _) in placed_images(project, page) {
+    let mut decoded_pixels = 0u64;
+    for (_, shape, _) in placed_images(project, page)? {
         let Shape::Image { object, pixels, .. } = shape else { continue };
         let path = image_path(&object);
         if d.rasters.get(&path).is_some() {
             continue;
         }
         let Some(bytes) = project.objects.get(&object) else { continue };
-        if let Some(raster) = decode_png(bytes.bytes(), pixels) {
-            d.rasters.insert(&path, Shared::new(raster));
+        decoded_pixels += u64::from(pixels[0]) * u64::from(pixels[1]);
+        if decoded_pixels > 64 * 1024 * 1024 {
+            return Err(ViewError::Drawing("CAD page exceeds the decoded image pixel budget".into()));
         }
+        let raster = decode_png(bytes.bytes(), pixels)
+            .ok_or_else(|| ViewError::Drawing(format!("invalid CAD PNG object {object}")))?;
+        d.rasters.insert(&path, Shared::new(raster));
     }
     Ok(())
 }
@@ -425,7 +437,8 @@ pub fn decode_png(bytes: &[u8], pixels: [u32; 2]) -> Option<cadcraft_doc::Raster
 
 /// Every image a page shows, blocks expanded: the annotation, the image shape in page
 /// coordinates (before the insert's rotation) and the placement that turns it.
-pub fn placed_images(project: &Project, page: PageId) -> Vec<(AnnotationId, Shape, Transform)> {
+pub fn placed_images(project: &Project, page: PageId) -> Result<Vec<(AnnotationId, Shape, Transform)>> {
+    check_page_expansion(project, page)?;
     fn walk(project: &Project, shape: &Shape, place: &Transform, depth: usize, out: &mut Vec<(Shape, Transform)>) {
         match shape {
             Shape::Image { .. } => out.push((shape.clone(), *place)),
@@ -433,7 +446,9 @@ pub fn placed_images(project: &Project, page: PageId) -> Vec<(AnnotationId, Shap
                 let inner = place.then(&Transform { offset: *at, rotation: *rotation, scale: *scale });
                 if let Some(b) = project.cad.blocks.get(block) {
                     for item in &b.items {
-                        walk(project, &item.shape, &inner, depth + 1, out);
+                        if project.cad.resolve(&item.style).visible {
+                            walk(project, &item.shape, &inner, depth + 1, out);
+                        }
                     }
                 }
             }
@@ -449,5 +464,52 @@ pub fn placed_images(project: &Project, page: PageId) -> Vec<(AnnotationId, Shap
         walk(project, &a.shape, &Transform::IDENTITY, 0, &mut found);
         out.extend(found.into_iter().map(|(s, t)| (a.id, s, t)));
     }
-    out
+    Ok(out)
+}
+
+/// A page can contain many individually valid inserts. Bound their combined expansion
+/// before CADCraft or the image traversal materialises the display list.
+fn check_page_expansion(project: &Project, page: PageId) -> Result<()> {
+    let mut cached = BTreeMap::new();
+    let mut total = 0u64;
+    for a in project.annotations.values().filter(|a| a.page == page) {
+        let cost = if let Shape::Insert { block, .. } = &a.shape {
+            if let Some(cost) = cached.get(block) {
+                *cost
+            } else {
+                let cost = project.cad.expansion(*block).map_err(|e| ViewError::Drawing(e.to_string()))?;
+                cached.insert(*block, cost);
+                cost
+            }
+        } else {
+            1
+        };
+        total = total.saturating_add(cost);
+        if total > cad::limits::EXPANSION {
+            return Err(ViewError::Drawing("CAD page expands to too many primitives".into()));
+        }
+    }
+    Ok(())
+}
+
+/// All referenced assets in exported DXF/DWG definitions, including hidden layers.
+/// Walk each block definition once; do not expand individual placements.
+pub(crate) fn referenced_images_on(project: &Project, page: PageId) -> BTreeSet<String> {
+    let mut images = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<&Shape> = project.annotations.values().filter(|a| a.page == page).map(|a| &a.shape).collect();
+    while let Some(shape) = stack.pop() {
+        match shape {
+            Shape::Image { object, .. } => {
+                images.insert(object.clone());
+            }
+            Shape::Insert { block, .. } if visited.insert(*block) => {
+                if let Some(b) = project.cad.blocks.get(block) {
+                    stack.extend(b.items.iter().map(|item| &item.shape));
+                }
+            }
+            _ => {}
+        }
+    }
+    images
 }

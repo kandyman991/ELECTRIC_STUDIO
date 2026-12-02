@@ -182,7 +182,7 @@ fn the_pdf_keeps_physical_coordinates_and_reports_its_image_limitation() {
         _ => false,
     });
     assert!(has, "an 80 mm line at y 140 mm on the page");
-    let notes = ecad_view::export_notes(&p, ecad_view::Formats::ALL);
+    let notes = ecad_view::export_notes(&p, ecad_view::Formats::ALL).unwrap();
     assert!(notes.iter().any(|n| n.contains("drawn as their frame in drawings.pdf")), "{notes:?}");
     assert!(notes.iter().any(|n| n.contains("images/<sha256>.png")), "{notes:?}");
     let files = ecad_view::drawing_files(&p, ecad_view::Formats::ALL).unwrap();
@@ -190,7 +190,7 @@ fn the_pdf_keeps_physical_coordinates_and_reports_its_image_limitation() {
     assert!(names.contains(&"export-report.txt") && names.iter().any(|n| n.starts_with("images/")), "{names:?}");
     // A project without CAD geometry reports nothing and writes no extra files.
     let plain = ecad_model::sample::start_circuit().unwrap();
-    assert!(ecad_view::export_notes(&plain, ecad_view::Formats::ALL).is_empty());
+    assert!(ecad_view::export_notes(&plain, ecad_view::Formats::ALL).unwrap().is_empty());
 }
 
 #[test]
@@ -223,4 +223,118 @@ fn moved_turned_and_scaled_blocks_render_where_the_model_puts_them() {
     let m: Vec<f64> = matrix.split_whitespace().map(|x| x.parse().unwrap()).collect();
     assert!(m[0].abs() < 1e-9 && (m[1] + 16.0).abs() < 1e-6, "turned and halved: {m:?}");
     let _ = (CAD_HIDDEN, AnnotationId::from_u128(0));
+}
+
+#[test]
+fn nested_hidden_image_is_not_drawn_but_dxf_keeps_its_asset() {
+    use ecad_model::sample::LOGO_BLOCK;
+    let mut p = with_cad().unwrap();
+    let mut b = p.cad.blocks[&LOGO_BLOCK].clone();
+    for item in &mut b.items {
+        if matches!(item.shape, Shape::Image { .. }) {
+            item.style.layer = Some(CAD_HIDDEN);
+        }
+    }
+    p.apply(Command::PutCadBlock(Box::new(b))).unwrap();
+    assert!(ecad_view::cad::placed_images(&p, PAGE_1).unwrap().is_empty());
+    assert!(!ecad_view::page_svg(&p, PAGE_1).unwrap().contains("data:image/png;base64,"));
+    assert!(
+        !ecad_view::export_notes(&p, ecad_view::Formats::ALL)
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("drawn as their frame"))
+    );
+    let files = ecad_view::drawing_files(&p, ecad_view::Formats { dxf: true, ..ecad_view::Formats::NONE }).unwrap();
+    assert!(files.iter().any(|(name, _)| name.starts_with("images/")));
+}
+
+#[test]
+fn aggregate_page_expansion_is_refused_before_rendering() {
+    use ecad_model::cad::{Annotation, Block, BlockId, Item, Style};
+    let mut p = ecad_model::sample::start_circuit().unwrap();
+    let leaf = BlockId::from_u128(123);
+    let parent = BlockId::from_u128(124);
+    let line = Item { shape: Shape::Line { a: Point::ZERO, b: Point::new(1.0, 0.0) }, style: Style::default() };
+    let insert =
+        |block| Shape::Insert { block, at: Point::ZERO, rotation: 0.0, scale: 1.0, values: Default::default() };
+    p.apply(Command::PutCadBlock(Box::new(Block {
+        id: leaf,
+        name: "Leaf".into(),
+        description: String::new(),
+        items: vec![line; 1000],
+        attributes: Default::default(),
+    })))
+    .unwrap();
+    p.apply(Command::PutCadBlock(Box::new(Block {
+        id: parent,
+        name: "Parent".into(),
+        description: String::new(),
+        items: vec![Item { shape: insert(leaf), style: Style::default() }; 1000],
+        attributes: Default::default(),
+    })))
+    .unwrap();
+    for n in 1..=2 {
+        p.apply(Command::AddAnnotation(Box::new(Annotation {
+            id: AnnotationId::from_u128(n),
+            page: PAGE_1,
+            shape: insert(parent),
+            style: Style::default(),
+            order: n as u64,
+        })))
+        .unwrap();
+    }
+    assert!(ecad_view::page_svg(&p, PAGE_1).unwrap_err().to_string().contains("too many primitives"));
+    assert!(ecad_view::drawing_files(&p, ecad_view::Formats::ALL).is_err());
+}
+
+#[test]
+fn cad_block_names_cannot_replace_electrical_symbols() {
+    let mut p = with_cad().unwrap();
+    let f = p.functions.values().find(|f| f.page == PAGE_1).unwrap().clone();
+    let mut symbol = p.symbols[&f.symbol].clone();
+    symbol.id = ecad_model::SymbolId("CAD_Company_logo".into());
+    let id = symbol.id.clone();
+    p.apply(Command::AddSymbol(symbol)).unwrap();
+    p.functions.get_mut(&f.id).unwrap().symbol = id;
+    let d = ecad_view::page_drawing(&p, PAGE_1).unwrap();
+    assert!(d.blocks.contains_key("CAD_Company_logo"));
+    assert!(d.blocks.contains_key("CAD_Company_logo~2"));
+    assert!(!d.blocks["CAD_Company_logo"].entities.iter().any(|e| matches!(e.kind, EntityKind::Image(_))));
+    assert!(d.blocks["CAD_Company_logo~2"].entities.iter().any(|e| matches!(e.kind, EntityKind::Image(_))));
+}
+
+#[test]
+fn off_sheet_geometry_cannot_leak_into_another_pdf_page() {
+    use cadcraft_io::pdf_read::{PdfImportOptions, read};
+    use ecad_model::cad::{Annotation, Style};
+    let mut p = ecad_model::sample::with_contacts().unwrap();
+    let (lo, hi) = p.sheet.bounds();
+    let step = hi.x - lo.x + 50.0;
+    for (n, page, x, length) in
+        [(1, PAGE_1, lo.x + step + 35.0, 17.123), (2, ecad_model::sample::PAGE_2, lo.x + 35.0, 23.456)]
+    {
+        p.apply(Command::AddAnnotation(Box::new(Annotation {
+            id: AnnotationId::from_u128(n),
+            page,
+            shape: Shape::Line { a: Point::new(x, lo.y + 113.0), b: Point::new(x + length, lo.y + 113.0) },
+            style: Style::default(),
+            order: n as u64,
+        })))
+        .unwrap();
+    }
+    let pdf = ecad_view::project_pdf(&p).unwrap();
+    let (d, _) = read(&pdf, &PdfImportOptions { page: 2, ..PdfImportOptions::default() }).unwrap();
+    let has = |length: f64| {
+        d.model.iter().any(|e| match &e.kind {
+            EntityKind::Line(l) => ((l.b.x - l.a.x).abs() - length).abs() < 0.02 && (l.a.y - l.b.y).abs() < 0.02,
+            EntityKind::LwPolyline(l) => {
+                l.vertices.len() == 2
+                    && ((l.vertices[1].p.x - l.vertices[0].p.x).abs() - length).abs() < 0.02
+                    && (l.vertices[1].p.y - l.vertices[0].p.y).abs() < 0.02
+            }
+            _ => false,
+        })
+    };
+    assert!(has(23.456), "page two's geometry must be printed");
+    assert!(!has(17.123), "page one's off-sheet geometry must not be printed on page two");
 }

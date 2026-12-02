@@ -210,7 +210,7 @@ fn native_cad_geometry_on_the_installed_conveyor_changes_nothing_electrical() {
     let dxf = ecad_view::page_dxf(&p, pages[0]).unwrap();
     let back = cadcraft_free::read(&dxf);
     assert!(back.contains("CAD_Company_logo") && back.contains("Engineer") && back.contains("Notes"));
-    let notes_out = ecad_view::export_notes(&p, ecad_view::Formats::ALL);
+    let notes_out = ecad_view::export_notes(&p, ecad_view::Formats::ALL).unwrap();
     assert!(notes_out.iter().any(|n| n.contains("frame in drawings.pdf")), "{notes_out:?}");
 
     // 6. Byte-exact undo and redo of a CAD edit in the app.

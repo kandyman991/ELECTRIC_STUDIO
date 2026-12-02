@@ -187,9 +187,9 @@ fn blocks_resolve_deterministically_and_refuse_cycles_depth_and_expansion() {
     values = BTreeMap::from([("COMPANY".to_owned(), "ACME".to_owned())]);
     p.apply(Command::AddAnnotation(Box::new(note(page, 1, placed(&values))))).unwrap();
     // Bounds: the block turned a quarter and doubled, at (100, 50): the circle reaches
-    // x = 86, the turned attribute text (7 characters, 2.5 high, doubled) y = 50 + 29.75.
+    // x = 86, the turned attribute text (4 characters, 2.5 high, doubled) y = 50 + 20 (line extends beyond text).
     let (lo, hi) = p.cad.bounds(&placed(&values), &Transform::IDENTITY).unwrap();
-    assert!((lo.x - 86.0).abs() < 1e-9 && (hi.y - 79.75).abs() < 1e-9, "{lo:?} {hi:?}");
+    assert!((lo.x - 86.0).abs() < 1e-9 && (hi.y - 70.0).abs() < 1e-9, "{lo:?} {hi:?}");
     assert!(p.apply(Command::RemoveCadBlock(logo.id)).is_err(), "an inserted block can't be removed");
     // Cycles: A inserts B; B inserting A is refused, so is a block inserting itself.
     p.apply(Command::PutCadBlock(Box::new(block(2, "A", vec![line.clone()])))).unwrap();
@@ -359,4 +359,103 @@ fn geometry_never_touches_connectivity() {
     // And removing the page's geometry removes nothing electrical; a page with annotations
     // can't be removed with them.
     assert!(p.apply(Command::RemovePage(page)).is_err());
+}
+
+#[test]
+fn shared_block_depth_and_attribute_removal_are_refused() {
+    let (mut p, page) = page();
+    let line = Shape::Line { a: Point::ZERO, b: Point::new(1.0, 0.0) };
+    let mut leaf = block(100, "Leaf", vec![line.clone()]);
+    leaf.attributes.insert(
+        "TAG".into(),
+        AttributeDef {
+            at: Point::ZERO,
+            height: 2.0,
+            default: "default".into(),
+            prompt: String::new(),
+            visible: true,
+            align: Align::Left,
+        },
+    );
+    p.apply(Command::PutCadBlock(Box::new(leaf.clone()))).unwrap();
+    let mut placed = insert(100);
+    if let Shape::Insert { values, .. } = &mut placed {
+        values.insert("TAG".into(), "retained".into());
+    }
+    p.apply(Command::AddAnnotation(Box::new(note(page, 101, placed.clone())))).unwrap();
+    let before = p.clone();
+    let mut removed = leaf.clone();
+    removed.attributes.clear();
+    assert!(p.apply(Command::PutCadBlock(Box::new(removed.clone()))).is_err());
+    assert_eq!(p, before);
+    p.apply(Command::RemoveAnnotation(AnnotationId::from_u128(101))).unwrap();
+    p.apply(Command::PutCadBlock(Box::new(block(101, "Nested", vec![placed])))).unwrap();
+    let before = p.clone();
+    assert!(p.apply(Command::PutCadBlock(Box::new(removed))).is_err());
+    assert_eq!(p, before);
+    // A shallow reference caches the leaf before a deeper path reaches it.
+    for i in 102..=107 {
+        p.apply(Command::PutCadBlock(Box::new(block(i, &format!("Depth{i}"), vec![insert(i - 1)])))).unwrap();
+    }
+    let before = p.clone();
+    assert!(p.apply(Command::PutCadBlock(Box::new(block(108, "Too deep", vec![insert(100), insert(107)])))).is_err());
+    assert_eq!(p, before);
+}
+
+#[test]
+fn projected_dimension_rotation_preserves_measurement_and_side_or_refuses() {
+    let d = Shape::Dimension(Dimension {
+        kind: DimensionKind::Horizontal,
+        a: Point::ZERO,
+        b: Point::new(30.0, 40.0),
+        c: None,
+        offset: 5.0,
+        text_height: 2.5,
+        precision: 2,
+        text: None,
+        measures: None,
+    });
+    assert!(d.transformed(&Transform { rotation: 30.0, ..Transform::IDENTITY }).is_err());
+    let Shape::Dimension(turn) = d.transformed(&Transform { rotation: 90.0, ..Transform::IDENTITY }).unwrap() else {
+        panic!("dimension")
+    };
+    assert_eq!(turn.kind, DimensionKind::Vertical);
+    assert!((turn.measurement() - 30.0).abs() < 1e-9);
+    assert_eq!(turn.offset, -5.0);
+    let Shape::Dimension(turn) = d.transformed(&Transform { rotation: 180.0, ..Transform::IDENTITY }).unwrap() else {
+        panic!("dimension")
+    };
+    assert_eq!(turn.offset, -5.0);
+}
+
+#[test]
+fn dimensions_cannot_refer_to_themselves_other_dimensions_or_other_pages() {
+    let (mut p, page) = page();
+    let second = PageId::from_u128(2);
+    p.apply(Command::AddPage(Page { id: second, ..Page::new("2", 1) })).unwrap();
+    let line = note(page, 100, Shape::Line { a: Point::ZERO, b: Point::new(10.0, 0.0) });
+    p.apply(Command::AddAnnotation(Box::new(line.clone()))).unwrap();
+    let d = Dimension {
+        kind: DimensionKind::Horizontal,
+        a: Point::ZERO,
+        b: Point::new(10.0, 0.0),
+        c: None,
+        offset: 2.0,
+        text_height: 2.5,
+        precision: 1,
+        text: None,
+        measures: Some(line.id),
+    };
+    let dim = note(page, 101, Shape::Dimension(d.clone()));
+    p.apply(Command::AddAnnotation(Box::new(dim.clone()))).unwrap();
+    let before = p.clone();
+    let moved = Annotation { page: second, ..line };
+    assert!(p.apply(Command::UpdateAnnotation(Box::new(moved))).is_err());
+    let cross_page = note(second, 102, Shape::Dimension(d.clone()));
+    assert!(p.apply(Command::AddAnnotation(Box::new(cross_page))).is_err());
+    let nested = note(page, 103, Shape::Dimension(Dimension { measures: Some(dim.id), ..d.clone() }));
+    assert!(p.apply(Command::AddAnnotation(Box::new(nested))).is_err());
+    let self_ref = Annotation { shape: Shape::Dimension(Dimension { measures: Some(dim.id), ..d }), ..dim };
+    assert!(p.apply(Command::UpdateAnnotation(Box::new(self_ref))).is_err());
+    assert_eq!(p, before);
 }

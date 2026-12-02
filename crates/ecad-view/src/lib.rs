@@ -748,7 +748,7 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
     } else {
         [255, 255, 255]
     };
-    for (_, shape, place) in cad::placed_images(project, page) {
+    for (_, shape, place) in cad::placed_images(project, page)? {
         if let ecad_model::cad::Shape::Image { min, width, height, .. } = shape {
             let corners = [
                 min,
@@ -952,9 +952,14 @@ pub fn page_svg(project: &Project, page: PageId) -> Result<String> {
     svg.replace_range(..root_end, &root);
     // Images over the white background, under everything else (as on screen).
     let mut images = String::new();
-    for (_, shape, place) in cad::placed_images(project, page) {
+    for (_, shape, place) in cad::placed_images(project, page)? {
         let ecad_model::cad::Shape::Image { min, width, height, object, .. } = shape else { continue };
         let Some(bytes) = project.objects.get(&object) else { continue };
+        // Avoid unbounded base64 duplication from repeated inserts.
+        let encoded_size = bytes.bytes().len().div_ceil(3) * 4;
+        if images.len().saturating_add(encoded_size).saturating_add(512) > 64 * 1024 * 1024 {
+            return Err(ViewError::Drawing("SVG CAD images exceed the embedded image budget".into()));
+        }
         let top_left = place.apply(Point::new(min.x, min.y + height));
         let right = place.apply(Point::new(min.x + width, min.y + height));
         let down = place.apply(Point::new(min.x, min.y));
@@ -1026,19 +1031,33 @@ pub fn project_pdf(project: &Project) -> Result<Vec<u8>> {
     use cadcraft_doc::geom::{Bounds2, Mat3, Vec2};
     use cadcraft_io::pdf::PdfOptions;
     let pages = project.pages_in_order();
-    // CADCraft plots sheets of one drawing, so the pages are laid side by side in one drawing
-    // and each PDF page plots its window.
+    // CAD annotations may extend beyond the sheet: isolate each page in its own space.
+    // Keep the legacy export path for projects without annotations.
+    let isolate = !project.annotations.is_empty();
     let mut d = Drawing::new_metric();
     let mut items = Vec::new();
     let (lo, hi) = project.sheet.bounds();
     let step = (hi.x - lo.x) + PDF_PAGE_GAP;
     let err = |e: cadcraft_doc::DocError| ViewError::Drawing(e.to_string());
     for (i, page) in pages.iter().enumerate() {
-        let dx = step * i as f64;
+        let dx = if isolate { 0.0 } else { step * i as f64 };
+        let space = if isolate {
+            let name = format!("ECAD_{}", i + 1);
+            let mut layout = cadcraft_doc::Layout::new(&name, i as u32 + 1);
+            layout.page.margins_mm = [0.0; 4];
+            layout.page.paper_mm = Some(true);
+            layout.page.plot_area = "window".into();
+            layout.page.plot_window = [lo.x, lo.y, hi.x, hi.y];
+            layout.page.center = true;
+            d.layouts.push(layout);
+            Space::Paper(name)
+        } else {
+            Space::Model
+        };
         let mut part = page_drawing(project, page.id)?;
         // CADCraft's PDF writer draws no raster images: their frame shows where they are
         // (listed by [`export_notes`]).
-        for (_, shape, place) in cad::placed_images(project, page.id) {
+        for (_, shape, place) in cad::placed_images(project, page.id)? {
             if let ecad_model::cad::Shape::Image { min, width, height, .. } = shape {
                 let c = [
                     min,
@@ -1060,11 +1079,16 @@ pub fn project_pdf(project: &Project) -> Result<Vec<u8>> {
                 d.layers.push(layer.clone());
             }
         }
+        for lt in &part.linetypes {
+            if !d.linetypes.iter().any(|existing| existing.name == lt.name) {
+                d.linetypes.push(lt.clone());
+            }
+        }
         let shift = Mat3::translate(Vec2::new(dx, 0.0));
         for e in part.model.iter() {
             let mut kind = e.kind.clone();
             kind.transform(&shift);
-            d.add(&Space::Model, e.common.clone(), kind).map_err(err)?;
+            d.add(&space, e.common.clone(), kind).map_err(err)?;
         }
         let window = Bounds2::new(Vec2::new(lo.x + dx, lo.y), Vec2::new(hi.x + dx, hi.y));
         let sheet = PdfOptions {
@@ -1074,9 +1098,10 @@ pub fn project_pdf(project: &Project) -> Result<Vec<u8>> {
             margins: Some([0.0; 4]),
             window: Some(window),
             title: page.name.clone(),
+            lineweights: if isolate { Some(true) } else { None },
             ..PdfOptions::default()
         };
-        items.push((Space::Model, sheet));
+        items.push((space, sheet));
     }
     let file = PdfOptions { title: project.name.clone(), compress: true, ..PdfOptions::default() };
     cadcraft_io::pdf::pdf_items(&d, &items, &file).map_err(|e| ViewError::Drawing(e.to_string()))
@@ -1109,25 +1134,24 @@ impl Formats {
 /// What an export can't carry exactly, as lines for the person exporting (C0): never silent.
 /// Images: the PDF shows their frame (CADCraft's PDF writer draws no raster images); SVG and
 /// PNG embed their pixels; DXF and DWG reference `images/<sha256>.png`, written beside them.
-pub fn export_notes(project: &Project, formats: Formats) -> Vec<String> {
+pub fn export_notes(project: &Project, formats: Formats) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for page in project.pages_in_order() {
-        let images = cad::placed_images(project, page.id);
-        if images.is_empty() {
-            continue;
-        }
-        if formats.pdf {
+        let images = if formats.pdf { cad::placed_images(project, page.id)? } else { Vec::new() };
+        if formats.pdf && !images.is_empty() {
             out.push(format!(
                 "page {}: {} image(s) are drawn as their frame in drawings.pdf (the PDF writer embeds no raster images)",
                 page.name,
                 images.len()
             ));
         }
-        if formats.dxf || formats.dwg {
+        let refs =
+            if formats.dxf || formats.dwg { cad::referenced_images_on(project, page.id) } else { Default::default() };
+        if !refs.is_empty() {
             out.push(format!(
-                "page {}: {} image(s) are referenced by the DXF/DWG as {}/<sha256>.png, written beside them",
+                "page {}: {} image asset(s) are referenced by the DXF/DWG as {}/<sha256>.png, written beside them",
                 page.name,
-                images.len(),
+                refs.len(),
                 cad::IMAGE_DIR
             ));
         }
@@ -1137,7 +1161,7 @@ pub fn export_notes(project: &Project, formats: Formats) -> Vec<String> {
             out.push(format!("a CAD {missing} is missing from the object store and is not drawn"));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Drawing outputs, as (file name, contents): `drawings.pdf` with all pages, plus a DXF, a DWG,
@@ -1152,9 +1176,8 @@ pub fn drawing_files(project: &Project, formats: Formats) -> Result<Vec<(String,
     if formats.dxf || formats.dwg {
         let mut written = std::collections::BTreeSet::new();
         for page in project.pages_in_order() {
-            for (_, shape, _) in cad::placed_images(project, page.id) {
-                if let ecad_model::cad::Shape::Image { object, .. } = shape
-                    && written.insert(object.clone())
+            for object in cad::referenced_images_on(project, page.id) {
+                if written.insert(object.clone())
                     && let Some(bytes) = project.objects.get(&object)
                 {
                     files.push((cad::image_path(&object), bytes.bytes().to_vec()));
@@ -1162,7 +1185,7 @@ pub fn drawing_files(project: &Project, formats: Formats) -> Result<Vec<(String,
             }
         }
     }
-    let notes = export_notes(project, formats);
+    let notes = export_notes(project, formats)?;
     if !notes.is_empty() {
         files.push(("export-report.txt".to_owned(), (notes.join("\n") + "\n").into_bytes()));
     }

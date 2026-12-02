@@ -209,3 +209,43 @@ environment. They are not qualified Legion measurements, and #39 and #51 are unc
 - **D-C0-5. Operation classes.** CAD edits are ordinary edits: they are eligible for the
   automation scope and offered to MCP as proposals. The image import is an import class, not
   offered to MCP. Approve these classes.
+
+
+## 8. Independent review corrections (pending acceptance)
+
+Review of implementation head `5989db7` found the following issues despite all six original
+hosted CI jobs passing. Corrective work is kept on the C0 branch, separate from manufacturer
+data PR #65.
+
+- **F01 — block integrity:** depth-aware expansion memoization prevents a shallow cached
+  definition bypassing the eight-level limit. Refuse removing a tag still used by direct or
+  nested inserts; query bounds use actual visible insert values. Enforce layer/block count
+  limits on bulk validation.
+- **F02 — dimensions:** refuse non-quarter-turn rotation of projected dimensions instead of
+  changing measured length; preserve signed offset on quarter/half turns. Refuse degenerate
+  measurements and invalid self, dimension-to-dimension or cross-page references.
+- **F03 — export fidelity:** nested hidden images do not leak into SVG or frame fallbacks;
+  DXF/DWG retain sidecar assets for hidden references. Copy linetypes into multi-page PDF.
+  Reserve electrical symbol block names, including mirrored variants, before naming CAD blocks.
+  Isolate annotated PDF pages in separate paper spaces with explicit metric plot windows and
+  zero margins: off-sheet geometry cannot appear on another page. Regressions cover both
+  block collisions and PDF page isolation, alongside the 1:1 scale test.
+- **F04 — resource and object integrity:** reject aggregate page expansion before rendering,
+  excessive decoded image pixels and embedded SVG image data; check PNG header/size metadata
+  in object integrity checks, and refuse invalid visible raster decoding. These render-time
+  limits do not establish qualified worst-case scalability; #39/#51/#61 remain mandatory.
+- **F05 — documentation:** maintain the accepted M14 generated-document ownership invariant;
+  both drawing onto a generated page and turning an annotated page into a generated document
+  are refused. General document overlays require an explicit future policy.
+
+Owner decision recommendations (not owner approval): approve format 10, CADCraft SVG, black
+as foreground and existing operation classes. Accept PDF frame/report only for development;
+require actual PDF and canvas raster display and explicit handling of stale non-associative
+dimensions before production. Track under #61 on owner approval. No merge or milestone
+acceptance is implied by these recommendations.
+
+Independent local validation on mircea-gitmachine (Linux): final corrected source passed
+`cargo test --workspace --locked` (607 passed, 0 failed, 3 ignored), including CAD export
+regressions and the cumulative installed-conveyor CAD lifecycle. Workspace Clippy with
+`-D warnings`, formatting and diff checks passed. This is not controlled hardware benchmarking,
+Windows interactive acceptance or corrected-head hosted CI.

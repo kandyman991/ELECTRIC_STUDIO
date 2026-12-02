@@ -5,6 +5,9 @@ notes, frames, hatched areas, dimensions, a company logo, a picture. This is the
 foundation the later CAD milestones build on (C1 drawing tools, grips and snapping; C2 symbol
 and component geometry editors, DXF and SVG import).
 
+Generated documentation pages remain owned by the M14 document generator. C0 annotations may be
+placed on schematic and layout pages, not generated documentation pages.
+
 CAD geometry is **graphics only**. It is never connectivity: a line drawn over a connection
 point, or a block moved onto one, connects nothing; deleting geometry never deletes a terminal,
 node or wire; no CAD edit changes a device, terminal, PLC address, wire number or any other
@@ -50,15 +53,16 @@ with a rotation and a uniform scale and gives attribute values; attributes witho
 their default. Blocks may insert other blocks. Refused: a block that inserts itself directly or
 through others, nesting deeper than 8, a block that would expand to more than one million
 primitives, an insert of a missing block or with a value for an attribute the block doesn't
-define, and removing a block that is inserted.
+define, removing a block that is inserted, and removing attributes still used by direct or
+nested inserts. Bounds include visible instance attribute values, not just their defaults.
 
 ### Dimensions
 
 A dimension's value is computed from its definition points, never from the drawing's zoom or
 resolution: millimetres for distances, degrees for angles, at 0–6 decimals with a decimal comma,
 with `R`, `Ø` or `°` (`80`, `R8`, `Ø16`, `90°`). An override text may contain `<>` for the
-measured value. A dimension may name the annotation it measures (which must exist, and can't be
-removed while measured); there is no constraint solving: moving the geometry doesn't move the
+measured value. A dimension may name the non-dimension annotation it measures on the same
+page (which must exist, and can't be removed or moved to another page while measured); there is no constraint solving: moving the geometry doesn't move the
 dimension.
 
 ### Images
@@ -72,8 +76,9 @@ product asset.
 
 Annotations can be moved, turned and scaled about a point as one step. Arcs, circles, texts,
 hatches, dimensions and inserts keep their kind; a rectangle turned by other than a right angle
-becomes a closed polyline; a horizontal or vertical dimension turned by a quarter swaps, by
-another angle becomes aligned (it still measures the same distance). Images move and scale but
+becomes a closed polyline; horizontal and vertical dimensions may only be rotated by multiples
+of 90 degrees (preserving the measurement axis and offset side). Other rotations are refused
+rather than changing a projected measurement into an aligned distance. Images move and scale but
 don't turn on their own (inside a turned block they turn with it).
 
 ## In the app
@@ -118,7 +123,11 @@ person names: it is an import, never offered to assistants.
 
 What an output can't carry exactly is listed in `export-report.txt` (and by
 `ecad_view::export_notes`), never dropped silently. Today that is images in the PDF: CADCraft's
-PDF writer embeds no raster images, so the PDF shows the image's frame.
+PDF writer embeds no raster images, so the PDF shows the image's frame. Hidden nested images
+are not rendered, but their DXF/DWG sidecar assets are retained. Before rendering a page, the
+adapter rejects combined block expansion above one million primitives. Decoded images are limited
+to 64 Mi pixels per page and SVG embedded image data to 64 MiB per page; invalid PNG decoding
+is refused. These are development-stage safeguards, not a qualified performance guarantee.
 
 ## Files
 

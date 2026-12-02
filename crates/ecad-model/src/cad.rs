@@ -447,6 +447,7 @@ impl Shape {
                     && finite(d.b)
                     && leg
                     && (d.b.x - d.a.x).hypot(d.b.y - d.a.y) > 1e-9
+                    && d.measurement() > 1e-9
                     && d.offset.is_finite()
                     && d.offset.abs() <= limits::COORDINATE
                     && positive(d.text_height)
@@ -486,7 +487,8 @@ impl Shape {
     /// angle stays a rectangle or image; an image may only be moved and scaled.
     pub fn transformed(&self, t: &Transform) -> Result<Shape> {
         let p = |q: &Point| t.apply(*q);
-        let right_angle = (t.rotation.rem_euclid(90.0)).abs() < 1e-9;
+        let remainder = t.rotation.rem_euclid(90.0);
+        let right_angle = remainder.min(90.0 - remainder) < 1e-9;
         let shape = match self {
             Shape::Line { a, b } => Shape::Line { a: p(a), b: p(b) },
             Shape::Polyline { points, closed } => {
@@ -536,28 +538,34 @@ impl Shape {
                     pixels: *pixels,
                 }
             }
-            Shape::Dimension(d) => Shape::Dimension(Dimension {
-                a: p(&d.a),
-                b: p(&d.b),
-                c: d.c.as_ref().map(p),
-                offset: d.offset * t.scale,
-                text_height: d.text_height * t.scale,
-                kind: match d.kind {
-                    // A turned horizontal or vertical dimension measures what it measured.
-                    DimensionKind::Horizontal | DimensionKind::Vertical if !right_angle => DimensionKind::Aligned,
-                    DimensionKind::Horizontal | DimensionKind::Vertical
-                        if (t.rotation.rem_euclid(180.0) - 90.0).abs() < 1e-9 =>
-                    {
-                        if d.kind == DimensionKind::Horizontal {
-                            DimensionKind::Vertical
-                        } else {
-                            DimensionKind::Horizontal
-                        }
+            Shape::Dimension(d) => {
+                let mut kind = d.kind;
+                let mut offset = d.offset * t.scale;
+                if matches!(kind, DimensionKind::Horizontal | DimensionKind::Vertical) {
+                    if !right_angle {
+                        return Err(invalid("a projected dimension can only be turned by a multiple of 90 degrees"));
                     }
-                    k => k,
-                },
-                ..d.clone()
-            }),
+                    let normal =
+                        if kind == DimensionKind::Horizontal { Point::new(0.0, 1.0) } else { Point::new(1.0, 0.0) };
+                    let rotated = Transform { offset: Point::ZERO, rotation: t.rotation, scale: 1.0 }.apply(normal);
+                    if rotated.x.abs() > rotated.y.abs() {
+                        kind = DimensionKind::Vertical;
+                        offset *= rotated.x.signum();
+                    } else {
+                        kind = DimensionKind::Horizontal;
+                        offset *= rotated.y.signum();
+                    }
+                }
+                Shape::Dimension(Dimension {
+                    a: p(&d.a),
+                    b: p(&d.b),
+                    c: d.c.as_ref().map(p),
+                    offset,
+                    text_height: d.text_height * t.scale,
+                    kind,
+                    ..d.clone()
+                })
+            }
             Shape::Insert { block, at, rotation, scale, values } => Shape::Insert {
                 block: *block,
                 at: p(at),
@@ -712,15 +720,21 @@ impl Cad {
     /// block, a cycle, a nesting deeper than [`limits::BLOCK_DEPTH`] or more than
     /// [`limits::EXPANSION`] primitives.
     pub fn expansion(&self, block: BlockId) -> Result<u64> {
-        fn cost(cad: &Cad, id: BlockId, path: &mut Vec<BlockId>, memo: &mut BTreeMap<BlockId, u64>) -> Result<u64> {
-            if let Some(c) = memo.get(&id) {
-                return Ok(*c);
-            }
+        fn cost(
+            cad: &Cad,
+            id: BlockId,
+            path: &mut Vec<BlockId>,
+            memo: &mut BTreeMap<(BlockId, usize), u64>,
+        ) -> Result<u64> {
             if path.contains(&id) {
                 return Err(invalid("blocks insert each other in a cycle"));
             }
             if path.len() >= limits::BLOCK_DEPTH {
                 return Err(invalid("blocks are nested too deeply"));
+            }
+            let key = (id, path.len());
+            if let Some(c) = memo.get(&key) {
+                return Ok(*c);
             }
             let block = cad.blocks.get(&id).ok_or_else(|| invalid(format!("missing block {}", id.0)))?;
             path.push(id);
@@ -736,7 +750,7 @@ impl Cad {
                 }
             }
             path.pop();
-            memo.insert(id, total);
+            memo.insert(key, total);
             Ok(total)
         }
         cost(self, block, &mut Vec::new(), &mut BTreeMap::new())
@@ -780,9 +794,14 @@ impl Cad {
         }
         with.expansion(block.id)?;
         // Every block that inserts this one must stay within the limits too.
-        for other in self.blocks.keys() {
-            if *other != block.id {
-                with.expansion(*other)?;
+        for other in with.blocks.values() {
+            if other.id != block.id {
+                with.expansion(other.id)?;
+                for item in &other.items {
+                    if matches!(&item.shape, Shape::Insert { block: id, .. } if *id == block.id) {
+                        with.check_shape(&item.shape, objects, None)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -911,7 +930,7 @@ impl Cad {
                 let pad = d.offset.abs() + d.text_height * 2.0;
                 vec![Point::new(lo.x - pad, lo.y - pad), Point::new(hi.x + pad, hi.y + pad)]
             }
-            Shape::Insert { block, at, rotation, scale, .. } => {
+            Shape::Insert { block, at, rotation, scale, values } => {
                 if depth >= limits::BLOCK_DEPTH {
                     return None;
                 }
@@ -919,14 +938,16 @@ impl Cad {
                 let place = t.then(&Transform { offset: *at, rotation: *rotation, scale: *scale });
                 let mut boxes: Vec<(Point, Point)> =
                     def.items.iter().filter_map(|i| self.bounds_at(&i.shape, &place, depth + 1)).collect();
-                for a in def.attributes.values() {
-                    let text = Shape::Text {
-                        at: a.at,
-                        height: a.height,
-                        value: if a.default.is_empty() { "X".into() } else { a.default.clone() },
-                        rotation: 0.0,
-                        align: a.align,
-                    };
+                for (tag, a) in &def.attributes {
+                    if !a.visible {
+                        continue;
+                    }
+                    let value = values.get(tag).unwrap_or(&a.default);
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let text =
+                        Shape::Text { at: a.at, height: a.height, value: value.clone(), rotation: 0.0, align: a.align };
                     boxes.extend(self.bounds_at(&text, &place, depth + 1));
                 }
                 if boxes.is_empty() {
@@ -956,11 +977,17 @@ impl Cad {
 /// A PNG's pixel size from its header, or `None` if the bytes aren't a PNG.
 pub fn png_size(bytes: &[u8]) -> Option<[u32; 2]> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+    if bytes.len() < 33
+        || bytes.len() > limits::IMAGE_BYTES
+        || bytes[..8] != SIGNATURE
+        || bytes[8..12] != [0, 0, 0, 13]
+        || &bytes[12..16] != b"IHDR"
+    {
         return None;
     }
     let word = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-    Some([word(16), word(20)])
+    let size = [word(16), word(20)];
+    size.iter().all(|p| (1..=limits::IMAGE_PIXELS).contains(p)).then_some(size)
 }
 
 impl crate::Project {
@@ -986,6 +1013,9 @@ impl crate::Project {
         if self.annotations.len() > limits::ANNOTATIONS {
             return Err(invalid("too many annotations"));
         }
+        if self.cad.layers.len() > limits::LAYERS || self.cad.blocks.len() > limits::BLOCKS {
+            return Err(invalid("too many CAD layers or blocks"));
+        }
         for (id, layer) in &self.cad.layers {
             if *id != layer.id {
                 return Err(invalid("layer key does not match its identity"));
@@ -1004,6 +1034,18 @@ impl crate::Project {
             }
             self.cad.check_style(&a.style)?;
             self.cad.check_shape(&a.shape, None, Some(&self.annotations))?;
+            self.check_dimension_reference(a)?;
+        }
+        Ok(())
+    }
+
+    /// The non-associative reference must still identify geometry on the same page.
+    fn check_dimension_reference(&self, a: &Annotation) -> Result<()> {
+        if let Shape::Dimension(Dimension { measures: Some(id), .. }) = &a.shape {
+            let target = self.annotations.get(id).ok_or_else(|| invalid("measured annotation is missing"))?;
+            if *id == a.id || target.page != a.page || matches!(target.shape, Shape::Dimension(_)) {
+                return Err(invalid("a dimension must measure non-dimension geometry on its own page"));
+            }
         }
         Ok(())
     }
@@ -1039,6 +1081,14 @@ impl crate::Project {
             }
             Command::PutCadBlock(block) => {
                 self.cad.check_block(&block, Some(&self.objects))?;
+                for a in self.annotations.values() {
+                    if let Shape::Insert { block: id, values, .. } = &a.shape
+                        && *id == block.id
+                        && values.keys().any(|tag| !block.attributes.contains_key(tag))
+                    {
+                        return Err(invalid("a placed insert uses an attribute removed from the block").into());
+                    }
+                }
                 let old = self.cad.blocks.insert(block.id, *block.clone());
                 Ok(match old {
                     Some(old) => Command::PutCadBlock(Box::new(old)),
@@ -1068,6 +1118,7 @@ impl crate::Project {
                     return Err(invalid("the layer is locked").into());
                 }
                 self.cad.check_shape(&a.shape, Some(&self.objects), Some(&self.annotations))?;
+                self.check_dimension_reference(&a)?;
                 let id = a.id;
                 self.annotations.insert(id, *a);
                 Ok(Command::RemoveAnnotation(id))
@@ -1081,6 +1132,13 @@ impl crate::Project {
                 self.page(a.page)?;
                 self.cad.check_style(&a.style)?;
                 self.cad.check_shape(&a.shape, Some(&self.objects), Some(&self.annotations))?;
+                self.check_dimension_reference(&a)?;
+                if self.annotations.values().any(|o| {
+                    matches!(&o.shape, Shape::Dimension(Dimension { measures: Some(m), .. }) if *m == a.id)
+                        && (o.page != a.page || matches!(a.shape, Shape::Dimension(_)))
+                }) {
+                    return Err(invalid("the edit would invalidate a dimension reference").into());
+                }
                 let old = self.annotations.insert(a.id, *a).ok_or_else(|| invalid("unknown annotation"))?;
                 Ok(Command::UpdateAnnotation(Box::new(old)))
             }
