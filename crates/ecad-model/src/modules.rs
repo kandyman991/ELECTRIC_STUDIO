@@ -293,30 +293,26 @@ fn ordered(
     depends: impl Fn(&str) -> Vec<String>,
     what: &str,
 ) -> Result<Vec<String>> {
-    fn visit(
-        key: &str,
-        depends: &dyn Fn(&str) -> Vec<String>,
-        visiting: &mut BTreeSet<String>,
-        order: &mut Vec<String>,
-        what: &str,
-    ) -> Result<()> {
-        if order.iter().any(|k| k == key) {
-            return Ok(());
-        }
-        if !visiting.insert(key.to_owned()) {
-            return Err(invalid(format!("the module's {what} depend on each other in a cycle")));
-        }
-        for dependency in depends(key) {
-            visit(&dependency, depends, visiting, order, what)?;
-        }
-        visiting.remove(key);
-        order.push(key.to_owned());
-        Ok(())
-    }
+    // Explicit stack: untrusted library data may contain a very deep dependency graph.
     let mut order = Vec::new();
     let mut visiting = BTreeSet::new();
+    let mut completed = BTreeSet::new();
     for key in keys {
-        visit(&key, &depends, &mut visiting, &mut order, what)?;
+        let mut stack = vec![(key, false)];
+        while let Some((key, exiting)) = stack.pop() {
+            if exiting {
+                visiting.remove(&key);
+                completed.insert(key.clone());
+                order.push(key);
+            } else if !completed.contains(&key) {
+                if !visiting.insert(key.clone()) {
+                    return Err(invalid(format!("the module's {what} depend on each other in a cycle")));
+                }
+                let dependencies = depends(&key);
+                stack.push((key, true));
+                stack.extend(dependencies.into_iter().rev().map(|dependency| (dependency, false)));
+            }
+        }
     }
     Ok(order)
 }
@@ -375,7 +371,7 @@ impl Definition {
             if section.parent.as_ref().is_some_and(|parent| !self.sections.contains_key(parent)) {
                 return Err(invalid(format!("section {name}: unknown parent section")));
             }
-            if !siblings.insert((section.parent.clone(), section.name.trim().to_owned())) {
+            if !siblings.insert((section.parent.clone(), section.name.trim().to_ascii_uppercase())) {
                 return Err(invalid(format!("section {name}: designation {} is used twice", section.name)));
             }
         }
@@ -539,6 +535,7 @@ impl Resolved {
                 return Err(invalid(format!("template {key} is stored under the wrong key")));
             }
         }
+        let defaults = definition.values(&Map::new())?;
         for (name, circuit) in &definition.circuits {
             let reference = &circuit.template;
             let template = self.templates.get(&reference.key()).ok_or_else(|| {
@@ -562,6 +559,12 @@ impl Resolved {
                     return Err(invalid(format!("circuit {name}: parameter {parameter} has an incompatible type")));
                 }
             }
+            let values = template.values(&definition.circuit_values(circuit, &defaults))?;
+            for (port, declaration) in &template.ports {
+                if enabled(&declaration.option, &values) && !circuit.ports.contains_key(port) {
+                    return Err(invalid(format!("circuit {name}: required port {port} is not bound by the module")));
+                }
+            }
             for (port, binding) in &circuit.ports {
                 let target = template.ports.get(port).ok_or_else(|| {
                     invalid(format!("circuit {name}: template {} has no port {port}", reference.key()))
@@ -569,14 +572,20 @@ impl Resolved {
                 let kind = match binding {
                     Binding::Interface { name } => definition.interfaces[name].kind,
                     Binding::Terminal { circuit: other, device, terminal } => {
-                        let other_template = &self.templates[&definition.circuits[other].template.key()];
+                        let other_key = definition.circuits[other].template.key();
+                        let other_template = self.templates.get(&other_key).ok_or_else(|| {
+                            invalid(format!("missing dependency: circuit {other} needs template {other_key}"))
+                        })?;
                         if !other_template.devices.get(device).is_some_and(|d| d.terminals.contains_key(terminal)) {
                             return Err(invalid(format!("circuit {name}: port {port} binds an unknown terminal")));
                         }
                         PortKind::Terminal
                     }
                     Binding::Node { circuit: other, node } => {
-                        let other_template = &self.templates[&definition.circuits[other].template.key()];
+                        let other_key = definition.circuits[other].template.key();
+                        let other_template = self.templates.get(&other_key).ok_or_else(|| {
+                            invalid(format!("missing dependency: circuit {other} needs template {other_key}"))
+                        })?;
                         if !other_template.nodes.contains_key(node) {
                             return Err(invalid(format!("circuit {name}: port {port} binds an unknown node")));
                         }
@@ -746,8 +755,64 @@ impl Instance {
         {
             return Err(invalid(format!("module instance {} is missing its sections", self.id)));
         }
-        if self.definition.circuits.keys().any(|k| !project.template_instances.contains_key(&self.circuit_id(k))) {
-            return Err(invalid(format!("module instance {} is missing its circuits", self.id)));
+        for (key, declaration) in &self.definition.circuits {
+            let circuit = project
+                .template_instances
+                .get(&self.circuit_id(key))
+                .ok_or_else(|| invalid(format!("module instance {} is missing its circuit {key}", self.id)))?;
+            let template = self.template(key);
+            if circuit.digest != declaration.template.digest || circuit.template != *template {
+                return Err(invalid(format!(
+                    "module instance {} circuit {key} has a different pinned template",
+                    self.id
+                )));
+            }
+            let values = template.values(&self.circuit_values(key))?;
+            if circuit.configuration.parameters != values
+                || circuit.configuration.section != Some(self.section_of(&declaration.section))
+                || circuit.configuration.location != self.configuration.location
+                || circuit.configuration.numbering_page != self.configuration.numbering_page
+                || !circuit.configuration.products.is_empty()
+            {
+                return Err(invalid(format!(
+                    "module instance {} circuit {key} has a different pinned configuration",
+                    self.id
+                )));
+            }
+            let mut ports = Map::new();
+            for (port, entry) in &template.ports {
+                if !enabled(&entry.option, &values) {
+                    continue;
+                }
+                let binding = declaration
+                    .ports
+                    .get(port)
+                    .ok_or_else(|| invalid(format!("circuit {key}: unbound port {port}")))?;
+                let endpoint = match binding {
+                    Binding::Interface { name } => self.configuration.bindings[name],
+                    Binding::Terminal { circuit: other, device, terminal } => {
+                        let other = project
+                            .template_instances
+                            .get(&self.circuit_id(other))
+                            .ok_or_else(|| invalid("missing bound circuit"))?;
+                        Endpoint::Terminal(other.terminal_id(device, terminal))
+                    }
+                    Binding::Node { circuit: other, node } => {
+                        let other = project
+                            .template_instances
+                            .get(&self.circuit_id(other))
+                            .ok_or_else(|| invalid("missing bound circuit"))?;
+                        Endpoint::Node(other.node_id(node))
+                    }
+                };
+                ports.insert(port.clone(), endpoint);
+            }
+            if circuit.configuration.ports != ports {
+                return Err(invalid(format!(
+                    "module instance {} circuit {key} has different pinned bindings",
+                    self.id
+                )));
+            }
         }
         Ok(())
     }
@@ -984,6 +1049,9 @@ pub fn plan_update(
     }
     let mut new = old.clone();
     new.digest = resolved.digest()?;
+    if resolved.definition.revision == old.definition.revision && new.digest != old.digest {
+        return Err(invalid("a published module revision is immutable; publish a new revision"));
+    }
     new.configuration.parameters = resolved.definition.values(parameters)?;
     new.definition = resolved.definition;
     new.templates = resolved.templates;
@@ -1039,6 +1107,10 @@ pub fn plan_update(
     for key in order {
         let wanted = new.expected_requirement(&key);
         if !a.requirements.contains_key(&key) {
+            if scratch.requirements.items.contains_key(&wanted.id) {
+                plan.conflicts.push(format!("requirement {key}: derived identity is already in use"));
+                continue;
+            }
             plan.notes.push(format!("adds requirement {key}"));
             apply(&mut scratch, &mut plan.commands, Command::PutRequirement(wanted))?;
             continue;
@@ -1053,11 +1125,18 @@ pub fn plan_update(
             r
         });
         let changed = without_source(&wanted) != without_source(&written);
-        if !changed {
+        // A revision change also changes the provenance fingerprint. Keep manually
+        // refined requirements intact, but advance the source of untouched requirements
+        // so later updates do not mistake our own previous revision for manual edits.
+        if !changed && (old.digest == new.digest || current.as_ref() != Some(&written)) {
             continue;
         }
         if current.as_ref() == Some(&written) {
-            plan.notes.push(format!("updates requirement {key}"));
+            plan.notes.push(if changed {
+                format!("updates requirement {key}")
+            } else {
+                format!("updates requirement {key} provenance; previous verification must be renewed")
+            });
             apply(&mut scratch, &mut plan.commands, Command::PutRequirement(wanted))?;
         } else {
             match refined {
@@ -1146,8 +1225,16 @@ pub fn plan_removal(project: &Project, id: Uuid) -> Result<Plan> {
                 nodes.insert(circuit.node_id(name));
             }
         }
-        for name in circuit.template.wires.keys() {
-            wires.insert(circuit.wire_id(name));
+        for (name, declared) in &circuit.template.wires {
+            let id = circuit.wire_id(name);
+            wires.insert(id);
+            if let Some(wire) = project.undrawn.get(&id) {
+                let from = circuit.endpoint(&declared.from)?;
+                let to = circuit.endpoint(&declared.to)?;
+                if !((wire.from == from && wire.to == to) || (wire.from == to && wire.to == from)) {
+                    plan.conflicts.push(format!("circuit {key}: wire {name} has been rewired"));
+                }
+            }
         }
         for name in circuit.template.cables.keys() {
             if project.cables.contains_key(&circuit.cable_id(name)) {
@@ -1335,9 +1422,16 @@ impl Project {
                     .module_instances
                     .get(&instance.id)
                     .ok_or_else(|| invalid(format!("unknown module instance {}", instance.id)))?;
+                if old.definition.name != instance.definition.name
+                    || (old.definition.revision == instance.definition.revision && old.digest != instance.digest)
+                {
+                    return Err(invalid("a published module revision is immutable; publish a new revision").into());
+                }
                 if old.configuration.bindings != instance.configuration.bindings
                     || old.configuration.designation != instance.configuration.designation
                     || old.configuration.parent != instance.configuration.parent
+                    || old.configuration.location != instance.configuration.location
+                    || old.configuration.numbering_page != instance.configuration.numbering_page
                 {
                     return Err(invalid("an update keeps the module's place and bindings").into());
                 }

@@ -218,3 +218,45 @@ M12 approach). No regression was observed in the existing performance or cumulat
   milestone.
 - **D-M16-6 Classes.** Approve `instantiate_module` as an edit (automation-scope eligible,
   like `instantiate_circuit`) and update/removal as global.
+
+## 11. Independent milestone review (2 Dec 2026)
+
+Reviewed implementation head `bf2b335efd36fce4d8b741203d30ff575d816a97`, PR #62. All
+six original exact-head hosted jobs passed. This does not validate the corrective revision.
+
+| Finding | Severity | Correction |
+|---|---|---|
+| F01 | High | A cross-circuit binding to a missing pinned dependency could panic during admission. Use checked lookups; reject missing required ports at default configuration. |
+| F02 | High | Recursive dependency ordering could exhaust the stack on a deep untrusted graph; case-variant sibling sections could pass admission. Use iterative traversal and case-insensitive uniqueness. |
+| F03 | High | Updating a sole instance could replace the definition under its existing revision, and a new requirement could overwrite an existing derived identity. Refuse both, including same-revision mutation at the command boundary. |
+| F04 | Medium | A later revision update/removal could mistake its own previous provenance for a manual refinement. Advance untouched requirements' provenance to the new revision; existing verification must be renewed when its bound provenance changes. Manual refinements are retained or reported, not overwritten implicitly. |
+| F05 | High | Owned circuit/section records could be removed independently; matching UUIDs were insufficient to prove pinned circuit integrity. Refuse direct removal, check pinned definitions, effective parameters and bindings on admission and save. |
+| F06 | High | Removing a module could silently delete a wire that had been rewired manually. Refuse removal and report the changed endpoints. |
+
+Regression cases cover these findings, including a 20,000-vertex dependency chain,
+successive revision changes, undo/redo, a colliding requirement identity, a substituted
+circuit, tampered bindings/parameters, and a rewired module wire. The correction deliberately
+preserves the existing canonical model, registry authority boundaries and format-9 scope.
+
+**Acceptance remains pending** until corrective-head validation and hosted CI pass. Original
+CI and developer-reported tests are not a substitute for the new revision's evidence. The
+owner decisions are resolved below; production gates #39/#51/#61 remain mandatory; no
+manufacturing or safety approval is inferred from the synthetic second-zone fixture.
+
+## 12. Owner decision resolution (2 Dec 2026)
+
+[Owner approval record](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/62#issuecomment-7340592250):
+D-M16-1 additive format 9; D-M16-2 reference composition; D-M16-3 explicit product selection
+without inferred compatibility or release eligibility; D-M16-4 synthetic second zone for
+connectivity testing only; D-M16-5 conservative requirement-only updates and conflict-free
+removal; D-M16-6 existing registry classes and proposal-only MCP. All six approved.
+No approval waives production gates or corrective validation.
+
+## 13. Corrective local validation (2 Dec 2026)
+
+Full Legion workspace validation completed with exit code 0: formatting and diff checks,
+Clippy (`--workspace --all-targets --locked -- -D warnings`) and workspace tests
+(`--workspace --locked`): **583 passed, 0 failed, 3 ignored**. This includes all 155 model
+unit tests, six functional-module acceptance tests, format-9 atomic persistence and the
+cumulative second-zone retrofit. Corrective exact-head hosted CI remains required before
+merge; no production gate is waived.

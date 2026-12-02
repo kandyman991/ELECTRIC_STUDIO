@@ -2088,6 +2088,16 @@ impl Project {
                 Ok(Command::RemoveTemplateInstance(id))
             }
             Command::RemoveTemplateInstance(id) => {
+                if self
+                    .module_instances
+                    .values()
+                    .any(|module| module.definition.circuits.keys().any(|key| module.circuit_id(key) == id))
+                {
+                    return Err(crate::templates::invalid(
+                        "the circuit belongs to a functional module; remove the module instead",
+                    )
+                    .into());
+                }
                 let instance = self.template_instances.remove(&id).ok_or_else(|| {
                     ModelError::Template(crate::templates::invalid(format!("unknown template instance {id}")))
                 })?;

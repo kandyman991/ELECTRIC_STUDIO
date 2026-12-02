@@ -412,3 +412,218 @@ fn instances_round_trip_and_tampering_is_refused() {
     let instances: Instances = [(id(2), instance.clone())].into();
     assert!(validate_instances(&instances).is_err(), "key must be the identity");
 }
+
+#[test]
+fn missing_internal_dependencies_and_duplicate_section_names_are_refused() {
+    let mut module = resolved();
+    // Lamp is visited before relay in key order and binds its internal terminal.
+    module.templates.remove("test.relay@1");
+    assert!(module.validate().unwrap_err().to_string().contains("missing dependency"));
+
+    let mut module = resolved();
+    let mut section = module.definition.sections["ctl"].clone();
+    section.name = "ctl".into();
+    module.definition.sections.insert("other".into(), section);
+    assert!(module.validate().unwrap_err().to_string().contains("used twice"));
+}
+
+#[test]
+fn dependency_order_handles_deep_untrusted_graphs_without_recursion() {
+    let count = 20_000usize;
+    let keys = (0..count).map(|i| i.to_string());
+    let order = ordered(
+        keys,
+        |key| {
+            let i: usize = key.parse().unwrap();
+            if i + 1 == count { vec![] } else { vec![(i + 1).to_string()] }
+        },
+        "test",
+    )
+    .unwrap();
+    assert_eq!(order.len(), count);
+    assert_eq!(order[0], (count - 1).to_string());
+    assert_eq!(order[count - 1], "0");
+}
+
+#[test]
+fn revisions_are_immutable_and_successive_updates_keep_ownership() {
+    let mut site = site();
+    let (cmd, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(cmd).unwrap();
+    let mut revised = resolved();
+    revised.definition.title = "Renamed unit".into();
+    assert!(
+        plan_update(&site.project, id(1), revised.clone(), &instance.configuration.parameters, Refined::Conflict)
+            .unwrap_err()
+            .to_string()
+            .contains("immutable")
+    );
+    revised.definition.revision = 2;
+    let plan =
+        plan_update(&site.project, id(1), revised.clone(), &instance.configuration.parameters, Refined::Conflict)
+            .unwrap();
+    assert!(plan.conflicts.is_empty());
+    let before = site.project.clone();
+    let undo = site.project.apply(Command::Batch(plan.commands)).unwrap();
+    let after = site.project.clone();
+    let redo = site.project.apply(undo).unwrap();
+    assert_eq!(site.project, before);
+    site.project.apply(redo).unwrap();
+    assert_eq!(site.project, after);
+    let mut values = instance.configuration.parameters.clone();
+    values.insert("voltage".into(), Value::Quantity { value: 12.0, unit: "V".into() });
+    let plan = plan_update(&site.project, id(1), revised, &values, Refined::Conflict).unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    site.project.apply(Command::Batch(plan.commands)).unwrap();
+    assert_eq!(
+        site.project.requirements.items[&instance.requirement_id("lamp")].parameters["supply_voltage"].value,
+        Some(ParameterValue::Quantity { value: 12.0, unit: "V".into() })
+    );
+    assert!(plan_removal(&site.project, id(1)).unwrap().conflicts.is_empty());
+}
+
+#[test]
+fn owned_circuit_records_cannot_be_removed_or_substituted() {
+    let mut site = site();
+    let (cmd, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(cmd).unwrap();
+    let circuit = instance.circuit_id("relay");
+    let before = site.project.clone();
+    assert!(site.project.apply(Command::RemoveTemplateInstance(circuit)).is_err());
+    assert_eq!(site.project, before);
+    // A forged mismatching but internally valid template record must not survive persistence.
+    let mut broken = site.project.clone();
+    let record = broken.template_instances.get_mut(&circuit).unwrap();
+    record.template.title = "Different template".into();
+    record.digest = record.template.digest().unwrap();
+    assert!(check_project(&broken).unwrap_err().to_string().contains("different pinned template"));
+    // A section belonging to the module cannot be removed, even after its content is emptied.
+    let mut broken = site.project.clone();
+    let section = instance.section_id("sig");
+    broken.devices.retain(|_, d| d.section != Some(section));
+    broken.requirements.items.retain(|_, r| r.section != section);
+    assert!(broken.apply(Command::RemoveSection(section)).unwrap_err().to_string().contains("functional module"));
+}
+
+#[test]
+fn removal_refuses_a_rewired_module_wire() {
+    let mut site = site();
+    let (cmd, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(cmd).unwrap();
+    let circuit = &site.project.template_instances[&instance.circuit_id("relay")];
+    let wire = circuit.wire_id("w1");
+    let mut changed = site.project.undrawn[&wire].clone();
+    changed.from = Endpoint::Node(site.feed);
+    site.project.apply(Command::RemoveWire(wire)).unwrap();
+    site.project.apply(Command::AddWire(changed)).unwrap();
+    let before = site.project.clone();
+    let plan = plan_removal(&site.project, id(1)).unwrap();
+    assert!(plan.commands.is_empty() && plan.conflicts.iter().any(|c| c.contains("rewired")));
+    assert_eq!(site.project, before);
+}
+
+#[test]
+fn missing_cross_circuit_dependency_is_rejected_without_panicking() {
+    let mut module = resolved();
+    // "lamp" sorts before "relay" and binds to relay's terminal.
+    module.templates.remove("test.relay@1");
+    assert!(module.validate().unwrap_err().to_string().contains("missing dependency"));
+}
+
+#[test]
+fn revisions_are_immutable_and_new_requirements_cannot_overwrite_existing_ids() {
+    let mut site = site();
+    let (command, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(command).unwrap();
+    let mut mutated = resolved();
+    mutated.definition.title = "Mutated revision".into();
+    assert!(
+        plan_update(&site.project, id(1), mutated, &instance.configuration.parameters, Refined::Conflict)
+            .unwrap_err()
+            .to_string()
+            .contains("immutable")
+    );
+    let mut revised = resolved();
+    revised.definition.revision = 2;
+    let new_key = "additional";
+    let declaration = revised.definition.requirements["spare"].clone();
+    revised.definition.requirements.insert(new_key.into(), declaration);
+    let mut occupied = instance.expected_requirement("spare");
+    occupied.id = instance.requirement_id(new_key);
+    site.project.apply(Command::PutRequirement(occupied)).unwrap();
+    let before = site.project.clone();
+    let plan =
+        plan_update(&site.project, id(1), revised, &instance.configuration.parameters, Refined::Conflict).unwrap();
+    assert!(plan.commands.is_empty() && plan.conflicts.iter().any(|c| c.contains("identity is already in use")));
+    assert_eq!(site.project, before);
+}
+
+#[test]
+fn successive_revision_updates_and_removal_do_not_conflict_with_own_provenance() {
+    let mut site = site();
+    let (command, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(command).unwrap();
+    let mut revised = resolved();
+    revised.definition.revision = 2;
+    let plan =
+        plan_update(&site.project, id(1), revised.clone(), &instance.configuration.parameters, Refined::Conflict)
+            .unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    let before = site.project.clone();
+    let undo = site.project.apply(Command::Batch(plan.commands)).unwrap();
+    let after = site.project.clone();
+    let redo = site.project.apply(undo).unwrap();
+    assert_eq!(site.project, before);
+    site.project.apply(redo).unwrap();
+    assert_eq!(site.project, after);
+    let mut values = instance.configuration.parameters.clone();
+    values.insert("voltage".into(), Value::Quantity { value: 12.0, unit: "V".into() });
+    let plan = plan_update(&site.project, id(1), revised, &values, Refined::Conflict).unwrap();
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    site.project.apply(Command::Batch(plan.commands)).unwrap();
+    let removal = plan_removal(&site.project, id(1)).unwrap();
+    assert!(removal.conflicts.is_empty(), "{:?}", removal.conflicts);
+}
+
+#[test]
+fn module_ownership_refuses_direct_circuit_removal_and_mismatched_pin() {
+    let mut site = site();
+    let (command, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(command).unwrap();
+    let before = site.project.clone();
+    let circuit = instance.circuit_id("relay");
+    assert!(site.project.apply(Command::RemoveTemplateInstance(circuit)).is_err());
+    assert_eq!(site.project, before);
+    site.project.template_instances.get_mut(&circuit).unwrap().digest = "0".repeat(64);
+    assert!(check_project(&site.project).is_err());
+}
+
+#[test]
+fn required_ports_and_pinned_configuration_are_validated() {
+    let mut module = resolved();
+    // The shared M interface is still used by the lamp, but the relay is missing a required port.
+    module.definition.circuits.get_mut("relay").unwrap().ports.remove("m");
+    assert!(module.validate().unwrap_err().to_string().contains("required port m"));
+    let mut site = site();
+    let (cmd, instance) = instantiate(&site.project, resolved(), id(1), configuration(&site, "Z1")).unwrap();
+    site.project.apply(cmd).unwrap();
+    let circuit = instance.circuit_id("relay");
+    let mut broken = site.project.clone();
+    broken
+        .template_instances
+        .get_mut(&circuit)
+        .unwrap()
+        .configuration
+        .ports
+        .insert("feed".into(), Endpoint::Node(site.m));
+    assert!(check_project(&broken).unwrap_err().to_string().contains("different pinned bindings"));
+    let mut broken = site.project.clone();
+    broken
+        .template_instances
+        .get_mut(&circuit)
+        .unwrap()
+        .configuration
+        .parameters
+        .insert("label".into(), Value::Text { value: "Altered".into() });
+    assert!(check_project(&broken).unwrap_err().to_string().contains("different pinned configuration"));
+}

@@ -499,6 +499,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
     let path = Path::new("modules.json");
     if format >= FORMAT_MODULES {
         ecad_model::modules::validate_instances(&project.module_instances).map_err(|e| model(path)(e.into()))?;
+        ecad_model::modules::check_project(project).map_err(|e| model(path)(e.into()))?;
         files.push(("modules.json".into(), render_json(path, &ModulesFile::from(&project.module_instances))?));
     } else if !project.module_instances.is_empty() {
         return Err(ProjectError::Canonical { path: path.into(), reason: "functional modules need format 9".into() });

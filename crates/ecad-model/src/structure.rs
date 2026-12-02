@@ -737,6 +737,15 @@ impl Project {
                 let retire = matches!(cmd, Command::RemoveSection(_));
                 let designation = self.section_designation(id);
                 self.section(id)?;
+                if self.module_instances.values().any(|module| {
+                    module.root_section() == id
+                        || module.definition.sections.keys().any(|key| module.section_id(key) == id)
+                }) {
+                    return Err(ModelError::StructureInUse(
+                        designation,
+                        "belongs to a functional module; remove the module instead".into(),
+                    ));
+                }
                 if let Some(child) = self.structure.sections.values().find(|s| s.parent == Some(id)) {
                     let what = format!("it contains {}", self.section_designation(child.id));
                     return Err(ModelError::StructureInUse(designation, what));

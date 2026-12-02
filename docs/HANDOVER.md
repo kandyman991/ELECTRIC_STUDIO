@@ -74,8 +74,9 @@ merged PR.
   `tests/acceptance/tests/lifecycle/modules.rs`, CLI test. Reference fixtures
   `conveyor-zone-module.json` and `conveyor-supply-control.json`, derived by
   `tests/support/conveyor_zone.rs` (`ECAD_UPDATE_FIXTURES=1` regenerates).
-- **Open:** owner decisions D-M16-1–6 and limitations in [M16_REVIEW.md](M16_REVIEW.md);
-  #39, #51, #61 unchanged.
+- **Owner decisions:** D-M16-1–6 approved on 2 Dec 2026 ([decision record](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/62#issuecomment-7340592250)).
+  Corrective workspace validation and exact-head CI remain acceptance gates; limitations in
+  [M16_REVIEW.md](M16_REVIEW.md) and #39, #51, #61 unchanged.
 
 ## M15 layouts (accepted engineering foundation)
 
