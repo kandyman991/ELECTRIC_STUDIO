@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub mod cad;
 pub mod clash;
 mod document;
+pub mod import;
 mod panel;
 mod place;
 pub mod underlay;
@@ -278,6 +279,26 @@ fn dash_pattern(a: Point, b: Point, on: f64, period: f64) -> Vec<(Point, Point)>
     out
 }
 
+fn has_field(sym: &ecad_model::SymbolDef, name: &str) -> bool {
+    sym.graphics.iter().any(|g| matches!(g, Graphic::Field { field, .. } if field == name))
+}
+
+/// What a symbol field prints on one drawing (C2): its tag, its device's description, or its
+/// ordered product.
+fn field_value(project: &Project, f: &ecad_model::Function, field: &str, tag: &str) -> String {
+    let device = project.device(f.device).ok();
+    match field {
+        "tag" => tag.to_owned(),
+        "description" => device.map(|d| d.description.clone()).unwrap_or_default(),
+        "product" => device
+            .and_then(|d| d.parts.first())
+            .and_then(|r| project.parts.get(&r.product))
+            .map(|p| p.label())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 fn on(layer: &str) -> Common {
     Common { layer: layer.to_owned(), ..Common::default() }
 }
@@ -330,6 +351,13 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
                         *at
                     };
                     vec![EntityKind::Text(text(at, *height, value))]
+                }
+                // A field prints each drawing's own value, outside the shared block.
+                Graphic::Field { .. } => Vec::new(),
+                // C2 primitives: the native CAD mapping, mirrored as the drawing is.
+                other => {
+                    let g = if *mirrored { ecad_model::symbol_edit::mirrored(other) } else { other.clone() };
+                    cad::kinds(&ecad_model::symbol_edit::to_shape(&g).0)
                 }
             };
             for kind in kinds {
@@ -435,9 +463,19 @@ pub fn page_drawing(project: &Project, page: PageId) -> Result<Drawing> {
                 TagSize::NORMAL
             },
             lines,
-            hidden: sym.hide_tag,
+            // A symbol with a tag field prints the tag there instead.
+            hidden: sym.hide_tag || has_field(sym, "tag"),
             table: sym.role == Role::Main,
         });
+        for g in &sym.graphics {
+            if let Graphic::Field { at, height, field } = g {
+                let value = field_value(project, f, field, &tag);
+                if !value.is_empty() {
+                    d.add(&Space::Model, on(LAYER_TAGS), EntityKind::Text(text(f.to_page(*at), *height, &value)))
+                        .map_err(err)?;
+                }
+            }
+        }
     }
 
     // Colour 150 (mid blue) reads on dark screens and on white paper; pure blue (5) vanishes on dark.
@@ -741,8 +779,8 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
             out.push(Primitive { rgb: [c.0, c.1, c.2], shape });
         }
     }
-    // A canvas draws no raster images: each image's frame shows where it is (C0; the PNG,
-    // SVG, DXF and DWG outputs carry the pixels).
+    // Each image's frame shows where it is; a canvas draws the pixels inside it from
+    // [`canvas_images`] (C1), and the PNG, SVG, DXF and DWG outputs carry them.
     let fg = if u32::from(background[0]) + u32::from(background[1]) + u32::from(background[2]) > 384 {
         [0, 0, 0]
     } else {
@@ -761,6 +799,44 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
         }
     }
     Ok(out)
+}
+
+/// A raster image as a canvas shows it (C1): its object and its corners on the page, lower
+/// left, lower right, upper right, upper left (a turned insert turns them).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct CanvasImage {
+    pub object: String,
+    pub corners: [Point; 4],
+    pub pixels: [u32; 2],
+}
+
+/// The images a canvas draws on a page, in rendering order (visible layers, blocks expanded).
+pub fn canvas_images(project: &Project, page: PageId) -> Result<Vec<CanvasImage>> {
+    Ok(cad::placed_images(project, page)?
+        .into_iter()
+        .filter_map(|(_, shape, place)| match shape {
+            ecad_model::cad::Shape::Image { min, width, height, object, pixels } => Some(CanvasImage {
+                object,
+                corners: [
+                    min,
+                    Point::new(min.x + width, min.y),
+                    Point::new(min.x + width, min.y + height),
+                    Point::new(min.x, min.y + height),
+                ]
+                .map(|p| place.apply(p)),
+                pixels,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// An image's pixels for a canvas: width, height and RGBA rows from the top, decoded by
+/// CADCraft's hardened decoder within the model's limits; `None` if missing or invalid.
+pub fn image_rgba(project: &Project, object: &str, pixels: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = project.objects.get(object)?;
+    let raster = cad::decode_png(bytes.bytes(), pixels)?;
+    Some((raster.width(), raster.height(), raster.rgba().to_vec()))
 }
 
 fn add_line(d: &mut Drawing, common: &Common, a: Point, b: Point) -> Result<()> {
@@ -1155,6 +1231,11 @@ pub fn export_notes(project: &Project, formats: Formats) -> Result<Vec<String>> 
                 cad::IMAGE_DIR
             ));
         }
+    }
+    // A stale dimension is exported as drawn, but never silently (C1).
+    for (_, page, reason) in project.stale_dimensions() {
+        let name = project.page(page).map(|p| p.name.clone()).unwrap_or_default();
+        out.push(format!("page {name}: a stale dimension is exported as drawn: {reason}"));
     }
     for (name, missing) in project.missing_objects() {
         if name == "CAD" {

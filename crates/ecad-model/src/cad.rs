@@ -368,7 +368,7 @@ impl Transform {
     pub const IDENTITY: Transform = Transform { offset: Point::ZERO, rotation: 0.0, scale: 1.0 };
 
     pub fn apply(&self, p: Point) -> Point {
-        let (s, c) = self.rotation.to_radians().sin_cos();
+        let (s, c) = sin_cos(self.rotation);
         let (x, y) = (p.x * self.scale, p.y * self.scale);
         Point::new(x * c - y * s + self.offset.x, x * s + y * c + self.offset.y)
     }
@@ -380,6 +380,23 @@ impl Transform {
             rotation: (self.rotation + inner.rotation).rem_euclid(360.0),
             scale: self.scale * inner.scale,
         }
+    }
+}
+
+/// Sine and cosine of an angle in degrees, exact for multiples of 90 degrees (so a quarter
+/// turn moves coordinates without rounding noise).
+pub fn sin_cos(degrees: f64) -> (f64, f64) {
+    let r = degrees.rem_euclid(360.0);
+    if r == 0.0 {
+        (0.0, 1.0)
+    } else if r == 90.0 {
+        (1.0, 0.0)
+    } else if r == 180.0 {
+        (0.0, -1.0)
+    } else if r == 270.0 {
+        (-1.0, 0.0)
+    } else {
+        r.to_radians().sin_cos()
     }
 }
 
@@ -595,7 +612,7 @@ pub fn polygon_area(points: &[Point]) -> f64 {
         / 2.0
 }
 
-fn extent(points: impl Iterator<Item = Point>) -> (Point, Point) {
+pub(crate) fn extent(points: impl Iterator<Item = Point>) -> (Point, Point) {
     points.fold(
         (Point::new(f64::INFINITY, f64::INFINITY), Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY)),
         |(lo, hi), p| (Point::new(lo.x.min(p.x), lo.y.min(p.y)), Point::new(hi.x.max(p.x), hi.y.max(p.y))),
@@ -603,10 +620,30 @@ fn extent(points: impl Iterator<Item = Point>) -> (Point, Point) {
 }
 
 /// Whether `a` (degrees) lies on the counter-clockwise sweep from `start` to `end`.
-fn on_sweep(a: f64, start: f64, end: f64) -> bool {
+pub(crate) fn on_sweep(a: f64, start: f64, end: f64) -> bool {
     let sweep = (end - start).rem_euclid(360.0);
     let sweep = if sweep == 0.0 { 360.0 } else { sweep };
     (a - start).rem_euclid(360.0) <= sweep
+}
+
+/// The box a text occupies (an estimate from its character count and height), corners
+/// counter-clockwise from the lower left before turning.
+pub fn text_box(at: Point, height: f64, value: &str, rotation: f64, align: Align) -> [Point; 4] {
+    let width = value.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * height * 0.85;
+    let lines = value.lines().count().max(1) as f64;
+    let dx = match align {
+        Align::Left => 0.0,
+        Align::Center => -width / 2.0,
+        Align::Right => -width,
+    };
+    let local = [
+        Point::new(dx, -height * (lines - 1.0) * 1.6),
+        Point::new(dx + width, -height * (lines - 1.0) * 1.6),
+        Point::new(dx + width, height),
+        Point::new(dx, height),
+    ];
+    let place = Transform { offset: at, rotation, scale: 1.0 };
+    local.map(|p| place.apply(p))
 }
 
 /// An attribute a block defines: where its value is printed and what it holds by default.
@@ -894,7 +931,8 @@ impl Cad {
             }
             Shape::Arc { center, radius, start, end } => {
                 let at = |a: f64| {
-                    Point::new(center.x + radius * a.to_radians().cos(), center.y + radius * a.to_radians().sin())
+                    let (s, c) = sin_cos(a);
+                    Point::new(center.x + radius * c, center.y + radius * s)
                 };
                 let mut v = vec![at(*start), at(*end)];
                 for q in [0.0, 90.0, 180.0, 270.0] {
@@ -907,21 +945,7 @@ impl Cad {
                 v
             }
             Shape::Text { at, height, value, rotation, align } => {
-                let width = value.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * height * 0.85;
-                let lines = value.lines().count().max(1) as f64;
-                let dx = match align {
-                    Align::Left => 0.0,
-                    Align::Center => -width / 2.0,
-                    Align::Right => -width,
-                };
-                let local = [
-                    Point::new(dx, -height * (lines - 1.0) * 1.6),
-                    Point::new(dx + width, -height * (lines - 1.0) * 1.6),
-                    Point::new(dx + width, *height),
-                    Point::new(dx, *height),
-                ];
-                let place = Transform { offset: *at, rotation: *rotation, scale: 1.0 };
-                local.iter().map(|p| place.apply(*p)).collect()
+                text_box(*at, *height, value, *rotation, *align).to_vec()
             }
             Shape::Dimension(d) => {
                 let mut v = vec![d.a, d.b];
@@ -1171,6 +1195,8 @@ impl crate::Project {
         }
     }
 }
+
+pub mod geometry;
 
 #[cfg(test)]
 mod tests;

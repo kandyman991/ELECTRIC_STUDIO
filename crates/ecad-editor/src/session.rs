@@ -7,6 +7,7 @@ use crate::view::Viewport;
 use crate::{Editor, Key, Overlay, Primitive, Selected, Tool};
 use ecad_model::{DeviceId, Page, PageId, Part, PartRef, Point, ProductId, Project, Role, SymbolId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Hit tolerance in screen pixels; converted to millimetres at the current zoom.
@@ -145,6 +146,88 @@ pub enum UiEvent {
         op: String,
         #[serde(default)]
         args: serde_json::Value,
+    },
+    /// The CAD tools' settings (C1): snaps, ortho, active layer, text, hatch, dimension and
+    /// block defaults, the image file chosen to place.
+    CadSettings {
+        settings: crate::cad::Settings,
+    },
+    /// A typed coordinate or value for the active CAD tool: `x;y`, `@dx;dy`,
+    /// `@distance<angle`, or a number (a distance, radius, angle or factor).
+    CadInput {
+        text: String,
+    },
+    /// Open the symbol editor (C2): `mode` edit (`symbol`), new (an empty symbol called `id`)
+    /// or duplicate (`symbol` copied as `id`). The project is out of reach until saved or
+    /// cancelled.
+    OpenSymbolEditor {
+        #[serde(default)]
+        symbol: String,
+        mode: String,
+        #[serde(default)]
+        id: String,
+    },
+    /// Open the component geometry editor (C2) on a product.
+    OpenComponentEditor {
+        product: String,
+    },
+    /// Import a DXF or SVG file into the open editor, read in the contained worker; `scale` is
+    /// a factor on the units as read (needed when they are unknown); `layers` maps source layers to
+    /// the editor's layers by name (others land on new layers).
+    WorkspaceImport {
+        file: String,
+        #[serde(default)]
+        scale: Option<f64>,
+        /// Only read and report (digest, units, bounds, losses, what was disabled).
+        #[serde(default)]
+        preview: bool,
+        #[serde(default)]
+        layers: BTreeMap<String, String>,
+    },
+    /// The open editor's properties: a symbol's (description, tag prefix, role, bridges …) or a
+    /// component's (mounting kind, depth, rotations, notes).
+    WorkspaceMeta {
+        record: serde_json::Value,
+    },
+    /// Add a named connection point whose wire leaves in `leaves`.
+    WorkspaceAddPoint {
+        name: String,
+        x: f64,
+        y: f64,
+        leaves: ecad_model::Direction,
+    },
+    /// Make this point the origin (insertion point): everything moves, one undo step.
+    WorkspaceSetOrigin {
+        x: f64,
+        y: f64,
+    },
+    /// Preview saving: a symbol change's impact, or what saving the component geometry does.
+    WorkspacePreview {
+        #[serde(default)]
+        remap: BTreeMap<String, String>,
+    },
+    /// Save the open editor through the registry (`add_symbol_definition`, `update_symbol` with
+    /// the previewed digest as `confirm`, `set_product_geometry` with `fields`): one undo step
+    /// in the project.
+    WorkspaceSave {
+        #[serde(default)]
+        remap: BTreeMap<String, String>,
+        #[serde(default)]
+        confirm: Option<String>,
+        #[serde(default)]
+        fields: bool,
+    },
+    /// Close the open editor without changing the project.
+    WorkspaceCancel,
+    /// Select these annotations on the shown page (empty: none).
+    CadSelect {
+        ids: Vec<uuid::Uuid>,
+    },
+    /// The keyboard modifiers held: shift adds to a CAD selection, the command key makes a
+    /// drag copy.
+    Modifiers {
+        shift: bool,
+        command: bool,
     },
     /// Open a functional module library folder (M16): its revisions become selectable.
     OpenModuleLibrary {
@@ -525,6 +608,8 @@ pub enum KeyName {
     Mirror,
     Undo,
     Redo,
+    /// Finish a CAD polyline or hatch, end a line chain.
+    Enter,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -748,6 +833,9 @@ pub struct Frame {
     pub revision: u64,
     /// The page in page millimetres; `None` when the UI already has this revision.
     pub base: Option<Vec<Primitive>>,
+    /// The raster images the canvas draws inside their frames (C1), with the base; pixels
+    /// from [`Session::image_rgba`].
+    pub images: Option<Vec<ecad_view::CanvasImage>>,
     pub overlays: Vec<Overlay>,
     pub view: Viewport,
     pub status: String,
@@ -821,6 +909,8 @@ pub struct Frame {
     pub modules: modules::ModulesInfo,
     /// The native CAD panel (C0).
     pub cad: cad::CadInfo,
+    /// The open symbol or component editor (C2), if any.
+    pub workspace: Option<geometry::WorkspaceInfo>,
     /// The window may close now.
     pub close: bool,
 }
@@ -910,9 +1000,13 @@ pub struct Session {
     /// The documentation window (M14).
     documentation: documentation::State,
     modules: modules::State,
+    /// The open symbol or component editor (C2).
+    workspace: Option<Box<geometry::Open>>,
 }
 
 pub mod cad;
+mod geometry;
+pub use geometry::WorkspaceInfo;
 mod documentation;
 mod layouts;
 mod library;
@@ -1014,6 +1108,7 @@ impl Session {
             lifecycle: Default::default(),
             documentation: Default::default(),
             modules: Default::default(),
+            workspace: None,
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -1026,6 +1121,11 @@ impl Session {
 
     pub fn editor(&self) -> &Editor {
         &self.editor
+    }
+
+    /// An image's pixels for the canvas (C1): width, height and RGBA rows from the top.
+    pub fn image_rgba(&self, object: &str, pixels: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
+        ecad_view::image_rgba(self.editor.project(), object, pixels)
     }
     pub fn view(&self) -> &Viewport {
         &self.view
@@ -1040,6 +1140,7 @@ impl Session {
 
     fn page_point(&mut self, x: f64, y: f64) -> Point {
         self.editor.hit_tolerance = HIT_PX / self.view.scale;
+        self.editor.set_pixel_size(1.0 / self.view.scale);
         self.view.to_page(x, y)
     }
 
@@ -1065,7 +1166,20 @@ impl Session {
         {
             return;
         }
+        if self.workspace_open() && !geometry::allowed(&ev) {
+            self.message = Some("A symbol or component editor is open: save or cancel it first".into());
+            return;
+        }
         match ev {
+            UiEvent::OpenSymbolEditor { symbol, mode, id } => self.open_symbol_editor(&symbol, &mode, &id),
+            UiEvent::OpenComponentEditor { product } => self.open_component_editor(&product),
+            ev @ (UiEvent::WorkspaceImport { .. }
+            | UiEvent::WorkspaceMeta { .. }
+            | UiEvent::WorkspaceAddPoint { .. }
+            | UiEvent::WorkspaceSetOrigin { .. }
+            | UiEvent::WorkspacePreview { .. }
+            | UiEvent::WorkspaceSave { .. }
+            | UiEvent::WorkspaceCancel) => self.workspace_event(ev),
             UiEvent::Resize { width, height } => {
                 self.view.width = width.max(1.0);
                 self.view.height = height.max(1.0);
@@ -1101,6 +1215,7 @@ impl Session {
                 KeyName::Mirror => Key::Mirror,
                 KeyName::Undo => Key::Undo,
                 KeyName::Redo => Key::Redo,
+                KeyName::Enter => Key::Enter,
             }),
             UiEvent::Tool { tool } => self.editor.set_tool(match tool.as_str() {
                 "select" => Tool::Select,
@@ -1108,6 +1223,13 @@ impl Session {
                 "box" => Tool::Box,
                 "rail" => Tool::Rail,
                 "duct" => Tool::Duct,
+                t if t.starts_with("cad:") => match crate::cad::CadTool::parse(t, self.editor.project()) {
+                    Some(tool) => Tool::Cad(tool),
+                    None => {
+                        self.message = Some(format!("No CAD tool `{t}`"));
+                        return;
+                    }
+                },
                 t if t.starts_with("place-on-panel:") => {
                     let id = &t["place-on-panel:".len()..];
                     match self.editor.project().devices.keys().find(|d| d.0.to_string() == id) {
@@ -1249,6 +1371,18 @@ impl Session {
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
+            UiEvent::CadSettings { settings } => {
+                if let Err(e) = self.editor.set_cad_settings(settings) {
+                    self.message = Some(e);
+                }
+            }
+            UiEvent::CadInput { text } => self.editor.cad_input(&text),
+            UiEvent::CadSelect { ids } => {
+                let ids: Vec<ecad_model::cad::AnnotationId> =
+                    ids.into_iter().map(ecad_model::cad::AnnotationId).collect();
+                self.editor.select_annotations(&ids);
+            }
+            UiEvent::Modifiers { shift, command } => self.editor.set_modifiers(shift, command),
             UiEvent::ModuleOp { op, args } => self.module_op(&op, &args),
             UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
             UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
@@ -2055,6 +2189,8 @@ impl Session {
                 Err(e) => (Some(Vec::new()), Some(e.to_string())),
             }
         };
+        let images =
+            base.as_ref().map(|_| ecad_view::canvas_images(editor.project(), editor.page()).unwrap_or_default());
         let project = editor.project();
         let status = base_error.or_else(|| self.message.clone()).unwrap_or_else(|| editor.status().to_owned());
         let prompt = self.pending.as_ref().map(|p| match p {
@@ -2066,6 +2202,7 @@ impl Session {
         Frame {
             revision,
             base,
+            images,
             overlays: editor.overlays(),
             view: self.view,
             status,
@@ -2078,6 +2215,7 @@ impl Session {
                 Tool::PlaceOnPanel(d) => format!("place-on-panel:{}", d.0),
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),
+                Tool::Cad(t) => t.name(),
             },
             placement_section: (!project.tag_scope.is_project())
                 .then(|| editor.placement_section().map(|id| project.section_designation(id)).unwrap_or_default()),
@@ -2230,6 +2368,7 @@ impl Session {
             documentation: self.documentation_info(),
             modules: self.modules_info(),
             cad: self.cad_info(),
+            workspace: self.workspace_info(),
             tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),

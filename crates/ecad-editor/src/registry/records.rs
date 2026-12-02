@@ -126,6 +126,35 @@ fn decode<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
     serde_json::from_value(args["record"].clone()).map_err(|e| format!("invalid record: {e}"))
 }
 
+/// Whether `record` can be added as a new symbol: a safe, unused id (case ignored), distinct
+/// named points, bridges that resolve, and the symbol editor's checks (C2).
+pub(super) fn check_new_symbol(p: &Project, record: &SymbolDef) -> Result<(), String> {
+    if record.id.0.is_empty()
+        || !record.id.0.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || record.id.0 == "."
+        || record.id.0 == ".."
+    {
+        return Err("invalid symbol id".into());
+    }
+    ecad_project::state::check_path(&format!("symbols/{}.json", record.id.0))?;
+    if p.symbols.keys().any(|id| id.0.eq_ignore_ascii_case(&record.id.0)) {
+        return Err("symbol id already exists (case-insensitive)".into());
+    }
+    let points: std::collections::BTreeSet<_> = record.connection_points.iter().map(|p| &p.name).collect();
+    if points.len() != record.connection_points.len()
+        || points.iter().any(|name| name.trim().is_empty())
+        || record.bridges.iter().any(|group| group.iter().any(|name| !points.contains(name)))
+    {
+        return Err("symbol connection points or bridge references are invalid".into());
+    }
+    // The symbol editor's checks (C2): one definition of a valid symbol.
+    let errors: Vec<String> = record.check().into_iter().filter(|i| i.error).map(|i| i.message).collect();
+    if !errors.is_empty() {
+        return Err(format!("symbol {}: {}", record.id.0, errors.join("; ")));
+    }
+    Ok(())
+}
+
 pub(super) fn command(p: &Project, name: &str, args: &Value) -> Result<Command, String> {
     Ok(match name {
         "add_page_exact" => {
@@ -199,24 +228,7 @@ pub(super) fn command(p: &Project, name: &str, args: &Value) -> Result<Command, 
         }
         "add_symbol_definition" => {
             let record: SymbolDef = decode(args)?;
-            if record.id.0.is_empty()
-                || !record.id.0.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                || record.id.0 == "."
-                || record.id.0 == ".."
-            {
-                return Err("invalid symbol id".into());
-            }
-            ecad_project::state::check_path(&format!("symbols/{}.json", record.id.0))?;
-            if p.symbols.keys().any(|id| id.0.eq_ignore_ascii_case(&record.id.0)) {
-                return Err("symbol id already exists (case-insensitive)".into());
-            }
-            let points: std::collections::BTreeSet<_> = record.connection_points.iter().map(|p| &p.name).collect();
-            if points.len() != record.connection_points.len()
-                || points.iter().any(|name| name.trim().is_empty())
-                || record.bridges.iter().any(|group| group.iter().any(|name| !points.contains(name)))
-            {
-                return Err("symbol connection points or bridge references are invalid".into());
-            }
+            check_new_symbol(p, &record)?;
             Command::AddSymbol(record)
         }
         "add_catalogue_part" => {
@@ -481,6 +493,9 @@ pub(super) const ADD_LOCATION_BOX: Def = Def {
     mcp: true,
 };
 
+/// A symbol definition record (also the symbol editor's `update_symbol` and `symbol_impact`).
+pub(super) const SYMBOL_SCHEMA: &str = r#"{"type":"object","properties":{"id":{"type":"string"},"description":{"type":"string"},"tag_prefix":{"type":"string"},"role":{"anyOf":[{"type":"object","properties":{"type":{"type":"string","enum":["Single"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Main"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Potential"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Interruption"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Terminal"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Contact"]},"kind":{"type":"string"}},"required":["type","kind"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["PlcChannel"]},"kind":{"type":"string"}},"required":["type","kind"],"additionalProperties":false}]},"bridged":{"type":"boolean"},"bridges":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"hide_tag":{"type":"boolean"},"hide_point_labels":{"type":"boolean"},"category":{"type":"string"},"graphics":{"type":"array","items":{"anyOf":[{"type":"object","properties":{"Line":{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"b":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"required":["a","b"],"additionalProperties":false}},"required":["Line"],"additionalProperties":false},{"type":"object","properties":{"Dashed":{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"b":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"required":["a","b"],"additionalProperties":false}},"required":["Dashed"],"additionalProperties":false},{"type":"object","properties":{"Circle":{"type":"object","properties":{"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"radius":{"type":"number"}},"required":["center","radius"],"additionalProperties":false}},"required":["Circle"],"additionalProperties":false},{"type":"object","properties":{"Text":{"type":"object","properties":{"at":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"height":{"type":"number"},"value":{"type":"string"}},"required":["at","height","value"],"additionalProperties":false}},"required":["Text"],"additionalProperties":false},{"type":"object","properties":{"Arc":{"type":"object","properties":{"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"radius":{"type":"number"},"start":{"type":"number"},"end":{"type":"number"}},"required":["center","radius","start","end"],"additionalProperties":false}},"required":["Arc"],"additionalProperties":false},{"type":"object","properties":{"Polyline":{"type":"object","properties":{"points":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"closed":{"type":"boolean"}},"required":["points"],"additionalProperties":false}},"required":["Polyline"],"additionalProperties":false},{"type":"object","properties":{"Rectangle":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"required":["min","max"],"additionalProperties":false}},"required":["Rectangle"],"additionalProperties":false},{"type":"object","properties":{"Filled":{"type":"object","properties":{"points":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}}},"required":["points"],"additionalProperties":false}},"required":["Filled"],"additionalProperties":false},{"type":"object","properties":{"Field":{"type":"object","properties":{"at":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"height":{"type":"number"},"field":{"type":"string","enum":["tag","description","product"]}},"required":["at","height","field"],"additionalProperties":false}},"required":["Field"],"additionalProperties":false}]}},"connection_points":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"leaves":{"type":"string","enum":["Up","Down","Left","Right"]}},"required":["name","at","leaves"],"additionalProperties":false}}},"required":["id","description","graphics","connection_points"],"additionalProperties":false}"#;
+
 pub(super) const ADD_SYMBOL_DEFINITION: Def = Def {
     name: "add_symbol_definition",
     title: "Add custom symbol definition",
@@ -488,9 +503,7 @@ pub(super) const ADD_SYMBOL_DEFINITION: Def = Def {
     class: Class::Global,
     args: &[Arg {
         name: "record",
-        kind: Kind::Structured(
-            r#"{"type":"object","properties":{"id":{"type":"string"},"description":{"type":"string"},"tag_prefix":{"type":"string"},"role":{"anyOf":[{"type":"object","properties":{"type":{"type":"string","enum":["Single"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Main"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Potential"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Interruption"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Terminal"]}},"required":["type"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["Contact"]},"kind":{"type":"string"}},"required":["type","kind"],"additionalProperties":false},{"type":"object","properties":{"type":{"type":"string","enum":["PlcChannel"]},"kind":{"type":"string"}},"required":["type","kind"],"additionalProperties":false}]},"bridged":{"type":"boolean"},"bridges":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"hide_tag":{"type":"boolean"},"hide_point_labels":{"type":"boolean"},"category":{"type":"string"},"graphics":{"type":"array","items":{"anyOf":[{"type":"object","properties":{"Line":{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"b":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"required":["a","b"],"additionalProperties":false}},"required":["Line"],"additionalProperties":false},{"type":"object","properties":{"Dashed":{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"b":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false}},"required":["a","b"],"additionalProperties":false}},"required":["Dashed"],"additionalProperties":false},{"type":"object","properties":{"Circle":{"type":"object","properties":{"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"radius":{"type":"number"}},"required":["center","radius"],"additionalProperties":false}},"required":["Circle"],"additionalProperties":false},{"type":"object","properties":{"Text":{"type":"object","properties":{"at":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"height":{"type":"number"},"value":{"type":"string"}},"required":["at","height","value"],"additionalProperties":false}},"required":["Text"],"additionalProperties":false}]}},"connection_points":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"leaves":{"type":"string","enum":["Up","Down","Left","Right"]}},"required":["name","at","leaves"],"additionalProperties":false}}},"required":["id","description","graphics","connection_points"],"additionalProperties":false}"#,
-        ),
+        kind: Kind::Structured(SYMBOL_SCHEMA),
         required: true,
         description: "Typed engineering record. Ids are UUIDs; references must resolve in the proposal's project.",
     }],

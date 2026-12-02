@@ -17,6 +17,7 @@ ecad-view = { workspace = true }
 eframe = { workspace = true }
 rfd = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

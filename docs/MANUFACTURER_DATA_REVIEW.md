@@ -176,6 +176,15 @@ verification, no asset fetching, no new project format, no CAD or connectivity e
   committed. These are interoperability and correctness observations, not qualified
   performance measurements or electrical safety approval.
 - Acceptance requires the exact published corrective head to pass all hosted checks
-  and to merge into main; the PR records the final evidence. MD4 remains deferred
-  until C2. Manufacturer-origin xChange, larger catalogues and broader mapping
+  and to merge into main; the PR records the final evidence. C2 is accepted; MD4
+  follows verified acceptance of MD1–MD3. Manufacturer-origin xChange, larger catalogues and broader mapping
   coverage remain limitations. Production gates #39, #51 and #61 stay open.
+
+### C2 integration
+
+PR #65 integrates accepted C2 main at `9090983`. Both catalogue and geometry workers
+retain their contained entry points. The `catalogue_updates_preserve_authored_c2_geometry_and_pinned_bytes`
+acceptance test uses the real contained catalogue worker and library take/publish paths:
+an edition update revises the library product without replacing the authored geometry
+object or changing a previously pinned project. MD4 geometry onboarding remains separate
+from catalogue ingestion.

@@ -687,6 +687,13 @@ layers, blocks with attributes and dimensions as model data with their own comma
 SVG exporter, D35); `cad.json`, page files and `objects/` store them (format 10). The symbols'
 `Graphic` keeps its format; symbol editing on the new geometry is C2.
 
+As implemented in C1 ([C1_REVIEW.md](C1_REVIEW.md)): the evidence needed no dedicated
+adapter. The tools' geometry (key points, intersections, perpendicular feet, grips, dimension
+status) is `ecad_model::cad::geometry`; tools, snapping (bounded per query), selection and grips
+are `ecad_editor::cad`; every gesture is one command batch; no format change. Snap tolerance is
+in screen pixels (10 by default); dimensions follow edits of the geometry they measure and are
+otherwise reported stale (owner decisions D-C1-1, D-C1-2 requested).
+
 **Electrical semantics stay independent of geometry** (D37):
 
 - connectivity lives in terminals, nodes and wires (4.5), never in where lines touch;

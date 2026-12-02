@@ -73,14 +73,14 @@ impl Session {
         match lifecycle::status(&self.dir) {
             Ok(s) => {
                 let closed = s.package_required && s.open.is_none();
-                self.editor.set_locked(closed.then(|| {
+                self.project_editor_mut().set_locked(closed.then(|| {
                     "An as-built baseline exists: engineering changes belong to a modification package. Open one (title and reason) in Engineering states, then make the change".to_owned()
                 }));
                 self.lifecycle.status = Some(s);
             }
             Err(e) => {
                 self.lifecycle.status = None;
-                self.editor
+                self.project_editor_mut()
                     .set_locked(Some("Engineering states cannot be read; resolve the error before editing".into()));
                 self.message = Some(format!("Engineering states can't be read: {e}"));
             }

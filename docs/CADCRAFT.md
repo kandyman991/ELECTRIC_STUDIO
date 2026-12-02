@@ -42,6 +42,11 @@ draw no raster images: the adapter draws a frame in the PDF (reported) and embed
 SVG itself. CADCraft's editing engine and its SVG reader are not used. See
 [C0_REVIEW.md](C0_REVIEW.md).
 
+C1 (interactive tools) adds no CADCraft use: snapping, grips and the tools' geometry are model
+functions (`ecad_model::cad::geometry`) and editor state (D30). The canvas's raster images are
+decoded by the same `cadcraft_io::raster::decode` as in C0. No upgrade or fork. See
+[C1_REVIEW.md](C1_REVIEW.md).
+
 ## What the M0 feasibility test showed
 
 - Both crates build as external git dependencies (about 9.5 minutes cold, seconds after).

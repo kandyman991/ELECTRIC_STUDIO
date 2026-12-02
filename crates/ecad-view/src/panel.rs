@@ -77,41 +77,55 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                 }
             }
             PanelItemKind::Device { device } => {
-                let known = project.layout_item_size(item).is_some();
-                let cutout = (panel.kind == LayoutKind::Door).then(|| project.device_cutout(*device)).flatten();
-                if !known {
-                    // Size unknown: a dashed outline one module wide, never a guessed size.
+                if project.layout_item_size(item).is_none() {
+                    // Unknown dimensions are never replaced with a guessed size.
                     dashed_rect(d, &layer, lo, hi)?;
-                } else if let Some(c) = cutout {
-                    // The front view, then the cut-out (dashed) and its holes.
-                    add_rect(d, &layer, lo, hi)?;
-                    let centre = map(project.layout_rect(item).centre());
-                    match c.shape {
-                        CutoutShape::Round { diameter } => {
-                            dashed_circle(d, &layer, centre, diameter / 2.0 / s)?;
-                        }
-                        CutoutShape::Rectangle { width, height } => {
-                            let (w, h) = if item.vertical { (height, width) } else { (width, height) };
-                            let half = Point::new(w / 2.0 / s, h / 2.0 / s);
-                            dashed_rect(
-                                d,
-                                &layer,
-                                Point::new(centre.x - half.x, centre.y - half.y),
-                                Point::new(centre.x + half.x, centre.y + half.y),
-                            )?;
-                        }
-                    }
-                    for hole in &c.holes {
-                        let (hx, hy) = rotate((hole.x, hole.y), item.rotation());
-                        add_circle(
-                            d,
-                            &layer,
-                            Point::new(centre.x + hx / s, centre.y + hy / s),
-                            hole.diameter / 2.0 / s,
-                        )?;
-                    }
                 } else {
-                    add_rect(d, &layer, lo, hi)?;
+                    let door = panel.kind == LayoutKind::Door;
+                    let geometry = layout_geometry(project, *device, door);
+                    let centre = project.layout_rect(item).centre();
+                    if !geometry
+                        .as_ref()
+                        .is_some_and(|g| if door { g.front_extent().is_some() } else { g.body().is_some() })
+                    {
+                        add_rect(d, &layer, lo, hi)?;
+                    }
+                    if let Some(g) = &geometry {
+                        draw_geometry(d, &layer, g, panel.kind, centre, item.rotation(), &map, s)?;
+                    }
+                    // Front-view artwork alone must not hide an existing, specified cut-out.
+                    if door
+                        && !geometry.as_ref().is_some_and(|g| !g.cutouts.is_empty())
+                        && let Some(c) = project.device_cutout(*device)
+                    {
+                        let centre = map(centre);
+                        match c.shape {
+                            CutoutShape::Round { diameter } => {
+                                dashed_circle(d, &layer, centre, diameter / 2.0 / s)?;
+                            }
+                            CutoutShape::Rectangle { width, height } => {
+                                let (w, h) = if item.vertical { (height, width) } else { (width, height) };
+                                let half = Point::new(w / 2.0 / s, h / 2.0 / s);
+                                dashed_rect(
+                                    d,
+                                    &layer,
+                                    Point::new(centre.x - half.x, centre.y - half.y),
+                                    Point::new(centre.x + half.x, centre.y + half.y),
+                                )?;
+                            }
+                        }
+                        if !geometry.as_ref().is_some_and(|g| !g.door_holes.is_empty()) {
+                            for hole in &c.holes {
+                                let (hx, hy) = rotate((hole.x, hole.y), item.rotation());
+                                add_circle(
+                                    d,
+                                    &layer,
+                                    Point::new(centre.x + hx / s, centre.y + hy / s),
+                                    hole.diameter / 2.0 / s,
+                                )?;
+                            }
+                        }
+                    }
                 }
                 // A device too narrow to write in is labelled with its neighbours, above them.
                 if !narrow(lo, hi) {
@@ -190,6 +204,100 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
         note = format!("{note}, {}", project.location_designation(l));
     }
     add_text(d, &tags, justified(Point::new(origin.x, origin.y - 3.0), 2.5, &note, HAlign::Left, VAlign::Top))
+}
+
+/// A door's authored geometry belongs to the same part as its specified cut-out.
+fn layout_geometry(
+    project: &Project,
+    device: ecad_model::DeviceId,
+    door: bool,
+) -> Option<ecad_model::component::ComponentGeometry> {
+    if door { project.door_component_geometry(device) } else { project.device_geometry(device) }
+}
+
+/// A component's authored geometry in a layout item (C2): on a plate (or machine layout) its
+/// footprint, mounting holes and dashed clearance envelope; on a door its front view, dashed
+/// cut-outs and door holes. Centred on the item as placed and turned with it.
+#[allow(clippy::too_many_arguments)]
+fn draw_geometry(
+    d: &mut Drawing,
+    layer: &cadcraft_doc::Common,
+    g: &ecad_model::component::ComponentGeometry,
+    kind: LayoutKind,
+    centre: Point,
+    rotation: u16,
+    map: &dyn Fn(Point) -> Point,
+    s: f64,
+) -> Result<()> {
+    use ecad_model::cad::geometry::{Curve, geometry};
+    let door = kind == LayoutKind::Door;
+    let local = if door {
+        g.door_origin()
+    } else {
+        g.body().map_or(Point::ZERO, |(lo, hi)| Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0))
+    };
+    let place = |p: Point| {
+        let (x, y) = rotate((p.x - local.x, p.y - local.y), rotation);
+        map(Point::new(centre.x + x, centre.y + y))
+    };
+    let cad = ecad_model::cad::Cad::default();
+    let curves = |d: &mut Drawing, shape: &ecad_model::cad::Shape, dashed: bool| -> Result<()> {
+        for c in geometry(&cad, shape, &ecad_model::cad::Transform::IDENTITY).curves {
+            match c {
+                Curve::Segment { a, b } if dashed => {
+                    for (p, q) in dash_pattern(place(a), place(b), 1.5, 2.5) {
+                        add_line(d, layer, p, q)?;
+                    }
+                }
+                Curve::Segment { a, b } => add_line(d, layer, place(a), place(b))?,
+                Curve::Circle { center, radius } if dashed => dashed_circle(d, layer, place(center), radius / s)?,
+                Curve::Circle { center, radius } => add_circle(d, layer, place(center), radius / s)?,
+                Curve::Arc { center, radius, start, end } => {
+                    let sweep = (end - start).rem_euclid(360.0);
+                    let center = place(center);
+                    let radius = radius / s;
+                    if sweep == 0.0 {
+                        if dashed {
+                            dashed_circle(d, layer, center, radius)?;
+                        } else {
+                            add_circle(d, layer, center, radius)?;
+                        }
+                    } else {
+                        // Keep the true curve in the layout and CAD export; do not facet it.
+                        let start = (start + f64::from(rotation)).rem_euclid(360.0);
+                        let shape = ecad_model::cad::Shape::Arc { center, radius, start, end: start + sweep };
+                        for entity in crate::cad::kinds(&shape) {
+                            d.add(&cadcraft_doc::Space::Model, layer.clone(), entity)
+                                .map_err(|e| crate::ViewError::Drawing(e.to_string()))?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    if door {
+        for i in &g.front.items {
+            curves(d, &i.shape, false)?;
+        }
+        for c in &g.cutouts {
+            curves(d, c, true)?;
+        }
+        for h in &g.door_holes {
+            add_circle(d, layer, place(h.at), h.diameter / 2.0 / s)?;
+        }
+    } else {
+        for i in &g.footprint.items {
+            curves(d, &i.shape, false)?;
+        }
+        for h in &g.mounting.holes {
+            add_circle(d, layer, place(h.at), h.diameter / 2.0 / s)?;
+        }
+        if let Some(e) = g.clearance {
+            curves(d, &ecad_model::cad::Shape::Rectangle { min: e.min, max: e.max }, true)?;
+        }
+    }
+    Ok(())
 }
 
 /// Tags written together, their common start once: `O3KA0/1/5/6`, `A3KA1/2`; tags with no
@@ -337,8 +445,43 @@ fn door_dimensions(
     let mut ys: Vec<f64> = Vec::new();
     for item in project.panel_items_on(page) {
         let PanelItemKind::Device { device } = item.kind else { continue };
-        let Some(c) = project.device_cutout(device) else { continue };
+        if project.layout_item_size(item).is_none() {
+            continue;
+        }
         let centre = project.layout_rect(item).centre();
+        if let Some(g) = layout_geometry(project, device, true)
+            && !g.cutouts.is_empty()
+        {
+            // Dimension the geometry actually drawn, never a conflicting old product cut-out.
+            let origin = g.door_origin();
+            let cad = ecad_model::cad::Cad::default();
+            let place = |p: Point| {
+                let (x, y) = rotate((p.x - origin.x, p.y - origin.y), item.rotation());
+                Point::new(centre.x + x, centre.y + y)
+            };
+            for cutout in &g.cutouts {
+                let Some((lo, hi)) = cad.bounds(cutout, &ecad_model::cad::Transform::IDENTITY) else { continue };
+                let (a, b) = (place(lo), place(hi));
+                let at = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                xs.push((at.x * 10.0).round() / 10.0);
+                ys.push((at.y * 10.0).round() / 10.0);
+                let width = (a.x - b.x).abs();
+                let height = (a.y - b.y).abs();
+                let size = match cutout {
+                    ecad_model::cad::Shape::Circle { radius, .. } => format!("Ø{}", fmt(radius * 2.0)),
+                    ecad_model::cad::Shape::Rectangle { .. } => format!("{}x{}", fmt(width), fmt(height)),
+                    _ => format!("Bounds {}x{}", fmt(width), fmt(height)),
+                };
+                let p = frame.to_paper(Point::new(a.x.max(b.x), a.y.min(b.y)));
+                add_text(
+                    d,
+                    &layer,
+                    justified(Point::new(p.x + 0.4, p.y - 0.4), 1.2, &size, HAlign::Left, VAlign::Top),
+                )?;
+            }
+            continue;
+        }
+        let Some(c) = project.device_cutout(device) else { continue };
         xs.push((centre.x * 10.0).round() / 10.0);
         ys.push((centre.y * 10.0).round() / 10.0);
         let size = match c.shape {
@@ -400,6 +543,39 @@ fn routes(d: &mut Drawing, project: &Project, page: PageId, frame: &ecad_model::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_arc_stays_a_native_scaled_rotated_arc() {
+        use cadcraft_doc::{EntityKind, Space};
+        use ecad_model::{
+            cad::{Item, Shape},
+            component::ComponentGeometry,
+        };
+        let mut d = Drawing::new_metric();
+        let mut g = ComponentGeometry::default();
+        g.footprint.items.push(Item {
+            shape: Shape::Arc { center: Point::ZERO, radius: 8.0, start: 5.0, end: 65.0 },
+            style: Default::default(),
+        });
+        draw_geometry(
+            &mut d,
+            &on("0"),
+            &g,
+            LayoutKind::Plate,
+            Point::ZERO,
+            90,
+            &|p| Point::new(p.x / 2.0, p.y / 2.0),
+            2.0,
+        )
+        .unwrap();
+        let mut items = d.space(&Space::Model).unwrap().iter();
+        let Some(entity) = items.next() else { panic!("expected native arc") };
+        let EntityKind::Arc(arc) = &entity.kind else { panic!("component curve was not a native arc") };
+        assert_eq!(arc.radius, 4.0);
+        assert!((arc.start.to_degrees() - 95.0).abs() < 1e-8);
+        assert!((arc.end.to_degrees() - 155.0).abs() < 1e-8);
+        assert!(items.next().is_none());
+    }
 
     #[test]
     fn narrow_devices_share_a_label_and_rails_hide_behind_devices() {

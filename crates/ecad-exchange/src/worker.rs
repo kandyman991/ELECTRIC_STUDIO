@@ -450,8 +450,19 @@ fn run_checked<T>(
 
 /// The supervised exchange: start, write, read, wait, kill, reap, clean up — all bounded.
 pub fn exchange(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Result<Exchange, String> {
+    exchange_as(program, WORKER_ARG, bytes, bounds)
+}
+
+/// [`exchange`] with another contained worker, started with `worker_arg` (the geometry import
+/// worker, C2): the same supervision, deadline, reply cap, kill and reaping.
+pub fn exchange_as(
+    program: &std::path::Path,
+    worker_arg: &str,
+    bytes: &[u8],
+    bounds: &Bounds,
+) -> Result<Exchange, String> {
     let start = Instant::now();
-    let mut args = vec![WORKER_ARG.to_owned()];
+    let mut args = vec![worker_arg.to_owned()];
     args.extend(bounds.args.iter().cloned());
     let options = ecad_isolation::Options {
         limits: bounds.limits,

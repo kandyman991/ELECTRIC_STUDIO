@@ -33,7 +33,39 @@ pub enum Graphic {
         height: f64,
         value: String,
     },
+    // ---- C2: written only by symbols that use them. A reader older than C2 refuses such a
+    // symbol file loudly (an unknown variant), never drops geometry silently.
+    /// Counter-clockwise from `start` to `end` degrees.
+    Arc {
+        center: Point,
+        radius: f64,
+        start: f64,
+        end: f64,
+    },
+    Polyline {
+        points: Vec<Point>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+    },
+    Rectangle {
+        min: Point,
+        max: Point,
+    },
+    /// A solid filled outline (an arrow head, a filled dot).
+    Filled {
+        points: Vec<Point>,
+    },
+    /// Where a drawing prints one of its fields: `tag`, `description` or `product`. A symbol
+    /// with a `tag` field prints the tag there instead of placing it by itself.
+    Field {
+        at: Point,
+        height: f64,
+        field: String,
+    },
 }
+
+/// The fields a symbol's [`Graphic::Field`] can print.
+pub const FIELDS: [&str; 3] = ["tag", "description", "product"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionPointDef {
@@ -167,7 +199,13 @@ impl SymbolDef {
                     pts.push(Point::new(center.x - radius, center.y - radius));
                     pts.push(Point::new(center.x + radius, center.y + radius));
                 }
-                Graphic::Text { at, .. } => pts.push(*at),
+                Graphic::Text { at, .. } | Graphic::Field { at, .. } => pts.push(*at),
+                Graphic::Arc { center, radius, .. } => {
+                    pts.push(Point::new(center.x - radius, center.y - radius));
+                    pts.push(Point::new(center.x + radius, center.y + radius));
+                }
+                Graphic::Polyline { points, .. } | Graphic::Filled { points } => pts.extend(points.iter().copied()),
+                Graphic::Rectangle { min, max } => pts.extend([*min, *max]),
             }
         }
         let first = *pts.first()?;

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 mod allocation;
 mod cad;
 pub mod documentation;
+mod geometry;
 pub mod layouts;
 pub mod lifecycle;
 mod modules;
@@ -426,6 +427,17 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(layouts::DEFS)
         .chain(modules::DEFS)
         .chain(cad::DEFS)
+        .chain(geometry::DEFS)
+}
+
+/// A DXF or SVG file a person named, refused above the import size limit (C2).
+pub fn geometry_read_file(path: &str) -> Result<Vec<u8>, String> {
+    geometry::read_file(path)
+}
+
+/// A symbol or component geometry entry (C2).
+pub fn geometry_operation(name: &str) -> bool {
+    geometry::contains(name)
 }
 
 /// A native CAD entry (C0).
@@ -569,6 +581,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if cad::contains(name) {
         return cad::query(p, name, args);
     }
+    if geometry::contains(name) {
+        return geometry::query(ctx, p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -650,6 +665,9 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     }
     if cad::contains(name) {
         return changed(p, def, cad::lower(p, name, args)?);
+    }
+    if geometry::contains(name) {
+        return changed(p, def, geometry::lower(ctx, p, name, args)?);
     }
     if documentation::contains(name) {
         return changed(p, def, documentation::lower(ctx.dir.as_deref(), p, name, args)?);

@@ -205,6 +205,14 @@ impl Project {
             .copied()
     }
 
+    /// Authored door geometry uses the same product as the canonical door information.
+    pub fn door_component_geometry(&self, device: DeviceId) -> Option<crate::component::ComponentGeometry> {
+        if let Some(part) = self.door_product(device) {
+            return self.product_geometry(part.id).ok().flatten();
+        }
+        self.device_geometry(device)
+    }
+
     /// The device's cut-out, if its door product has one.
     pub fn device_cutout(&self, device: DeviceId) -> Option<&Cutout> {
         self.door_product(device).and_then(|p| p.cutout.as_ref())
@@ -768,6 +776,58 @@ impl Project {
                 let mut cut: Vec<(PanelItemId, Rect)> = Vec::new();
                 for i in &solids {
                     let PanelItemKind::Device { device } = i.kind else { continue };
+                    if let Some(g) = self.door_component_geometry(device)
+                        && (!g.cutouts.is_empty() || !g.door_holes.is_empty())
+                    {
+                        let (front, outlines, drilling) = self.authored_door_bounds(i, &g);
+                        let mut bounds = outlines;
+                        if g.cutouts.is_empty() {
+                            if let Some(c) = self.device_cutout(device) {
+                                let mut outline = c.clone();
+                                outline.holes.clear();
+                                bounds.push(self.cutout_rect(i, &outline));
+                            } else if self.device_mounting(device) == Some(Mounting::DoorCutout) {
+                                out.push(f(
+                                    "missing-geometry",
+                                    page,
+                                    vec![i.id],
+                                    vec![device],
+                                    format!("{} has no cut-out data", self.item_name(i)),
+                                ));
+                            }
+                        }
+                        if bounds.iter().any(|r| !front.contains(r)) {
+                            out.push(f(
+                                "invalid-cutout",
+                                page,
+                                vec![i.id],
+                                vec![device],
+                                format!("{}: an authored cut-out extends outside its front", self.item_name(i)),
+                            ));
+                        }
+                        if bounds.iter().chain(&drilling).any(|r| !usable.contains(r)) {
+                            out.push(f(
+                                "invalid-cutout",
+                                page,
+                                vec![i.id],
+                                vec![device],
+                                format!(
+                                    "{}: its authored cut-out or drilling leaves the usable door area",
+                                    self.item_name(i)
+                                ),
+                            ));
+                        }
+                        // One combined box per device keeps the overlap checks bounded as in M15.
+                        if let Some(r) = bounds.into_iter().chain(drilling).reduce(|a, b| {
+                            Rect::new(
+                                Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+                                Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+                            )
+                        }) {
+                            cut.push((i.id, r));
+                        }
+                        continue;
+                    }
                     let Some(c) = self.device_cutout(device) else {
                         if self.device_mounting(device) == Some(Mounting::DoorCutout) {
                             out.push(f(
@@ -916,6 +976,48 @@ impl Project {
             at = self.structure.locations.get(&l).and_then(|l| l.parent);
         }
         out
+    }
+
+    /// Conservative bounds in door coordinates for exactly the outlines and holes drawn.
+    fn authored_door_bounds(
+        &self,
+        item: &PanelItem,
+        geometry: &crate::component::ComponentGeometry,
+    ) -> (Rect, Vec<Rect>, Vec<Rect>) {
+        let front = self.layout_rect(item);
+        let centre = front.centre();
+        let origin = geometry.door_origin();
+        let place = |p: Point| {
+            let (x, y) = (p.x - origin.x, p.y - origin.y);
+            let (x, y) = match item.rotation() % 360 {
+                90 => (-y, x),
+                180 => (-x, -y),
+                270 => (y, -x),
+                _ => (x, y),
+            };
+            Point::new(centre.x + x, centre.y + y)
+        };
+        let bounds = |(a, b)| {
+            let (a, b) = (place(a), place(b));
+            Rect::new(Point::new(a.x.min(b.x), a.y.min(b.y)), Point::new(a.x.max(b.x), a.y.max(b.y)))
+        };
+        let cad = crate::cad::Cad::default();
+        let outlines = geometry
+            .cutouts
+            .iter()
+            .filter_map(|shape| cad.bounds(shape, &crate::cad::Transform::IDENTITY))
+            .map(bounds)
+            .collect();
+        let drilling = geometry
+            .door_holes
+            .iter()
+            .map(|hole| {
+                let at = place(hole.at);
+                let r = hole.diameter / 2.0;
+                Rect::new(Point::new(at.x - r, at.y - r), Point::new(at.x + r, at.y + r))
+            })
+            .collect();
+        (geometry.front_extent().map_or(front, bounds), outlines, drilling)
     }
 
     /// A door item's cut-out extent (with its holes) on the door, centred on its front view.
@@ -1301,6 +1403,33 @@ mod tests {
         assert!((r.min.x - (115.0 - 11.25)).abs() < 1e-9 && (r.max.y - (415.0 + 13.6)).abs() < 1e-9, "{r:?}");
         let rules: Vec<&str> = p.layout_findings().iter().filter(|f| f.page == door).map(|f| f.rule).collect();
         assert!(!rules.iter().any(|r| *r == "invalid-cutout" || *r == "panel-overlap"), "{rules:?}");
+        // An authored asset changes what is checked, even if the canonical fields are kept.
+        let mut authored = p.clone();
+        let mut part = authored.door_product(s1).unwrap().clone();
+        let geometry = crate::component::ComponentGeometry {
+            cutouts: vec![crate::cad::Shape::Circle { center: Point::ZERO, radius: 11.25 }],
+            door_holes: vec![crate::component::Drill { at: Point::new(-111.0, 0.0), diameter: 3.2 }],
+            ..Default::default()
+        };
+        let object = crate::product::Object::new(geometry.to_bytes().unwrap());
+        part.assets.push(crate::product::Asset {
+            role: crate::component::ROLE.into(),
+            name: "test.geometry.json".into(),
+            sha256: object.name(),
+            size: geometry.to_bytes().unwrap().len() as u64,
+        });
+        authored
+            .apply(Command::Batch(vec![
+                Command::AddObjects(BTreeMap::from([(object.name(), object)])),
+                Command::UpdatePart(part),
+            ]))
+            .unwrap();
+        assert_eq!(authored.device_cutout(s1), p.device_cutout(s1));
+        assert!(
+            authored.layout_findings().iter().any(|f| f.rule == "invalid-cutout"
+                && f.items.contains(&a.id)
+                && f.message.contains("drilling leaves"))
+        );
         // Overlapping cut-outs; then one into the margin.
         p.apply(Command::UpdatePanelItem(PanelItem { at: Point::new(120.0, 405.0), ..b.clone() })).unwrap();
         assert!(p.layout_findings().iter().any(|f| f.rule == "invalid-cutout" && f.message.contains("overlap")));

@@ -805,6 +805,15 @@ pub enum Command {
     AddSymbol(SymbolDef),
     /// Remove a symbol nothing is drawn with.
     RemoveSymbol(SymbolId),
+    /// Replace a symbol's definition (C2.2), renaming connection points by `remap` (old name →
+    /// new name) in every drawing using it. Refused while
+    /// [`crate::symbol_edit::impact`] reports anything unresolved: a removed point still in use,
+    /// an ambiguous or colliding rename, a change of role or bridges of a symbol in use.
+    UpdateSymbol {
+        symbol: SymbolDef,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        remap: BTreeMap<String, String>,
+    },
     /// Add a part to the catalogue (its number must be new).
     AddPart(Part),
     /// Replace a catalogue entry with the same number.
@@ -1098,6 +1107,8 @@ pub enum ModelError {
     CoreInUse(String, String),
     #[error("symbol `{0}` already exists")]
     DuplicateSymbol(String),
+    #[error("symbol {0} can't be changed this way: {1}")]
+    SymbolChange(String, String),
     #[error("symbol `{0}` is used by {1}")]
     SymbolInUse(String, String),
     #[error("part number must not be empty")]
@@ -2844,6 +2855,10 @@ impl Project {
                 let id = symbol.id.clone();
                 self.symbols.insert(id.clone(), symbol);
                 Ok(Command::RemoveSymbol(id))
+            }
+            Command::UpdateSymbol { symbol, remap } => {
+                finite(&symbol)?;
+                self.update_symbol(symbol, remap)
             }
             Command::RemoveSymbol(id) => {
                 if let Some(f) = self.functions.values().find(|f| f.symbol == id) {

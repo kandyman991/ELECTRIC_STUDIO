@@ -271,3 +271,67 @@ fn manufacturer_catalogues_cannot_use_noncommercial_table_profiles() {
     }
     assert_eq!(library::open(&l.dir).unwrap().manifest, l.manifest);
 }
+
+#[test]
+fn catalogue_updates_preserve_authored_c2_geometry_and_pinned_bytes() {
+    use ecad_model::cad::{Item, Shape, Style};
+    use ecad_model::component::{self, ComponentGeometry, View};
+    use ecad_model::product::{Asset, LibraryRef, sha256_hex};
+    use ecad_model::{Command, Point, Project};
+    if !worker_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let actor = Actor::person();
+    let l = library::create(&dir.path().join("library"), "Manufacturers", &actor.label()).unwrap();
+    let feed = workflow::profile_for(&l, "Test feed", |_| {});
+    let l = apply(&l, &plan(&l, "source.xml", XML, &feed, &Decisions::default()));
+    let mut part = l.catalogue.products.values().find(|p| p.number == "00017").unwrap().clone();
+    let id = part.id;
+    let geometry = ComponentGeometry {
+        footprint: View {
+            items: vec![Item {
+                shape: Shape::Rectangle { min: Point::ZERO, max: Point::new(22.0, 40.0) },
+                style: Style::default(),
+            }],
+        },
+        ..ComponentGeometry::default()
+    };
+    let bytes = geometry.to_bytes().unwrap();
+    let asset = Asset {
+        role: component::ROLE.into(),
+        name: "authored.geometry.json".into(),
+        sha256: sha256_hex(&bytes),
+        size: bytes.len() as u64,
+    };
+    part.assets.push(asset.clone());
+    let l =
+        library::commit(&l.dir, library::Change { products: vec![part], assets: vec![bytes.clone()], ..l.change() })
+            .unwrap();
+    let project_dir = dir.path().join("project");
+    let mut project = Project::new("Pinned geometry");
+    project
+        .apply(Command::SetLibraries(vec![LibraryRef {
+            id: l.id(),
+            name: l.manifest.name.clone(),
+            path: l.dir.to_string_lossy().into_owned(),
+        }]))
+        .unwrap();
+    let context = workflow::Context::load(&project_dir, &project, &actor);
+    let args = serde_json::json!({"product": format!("id:{}", id.0)});
+    let take = ecad_editor::registry::lower_with(&context, &project, "take_product", &args).unwrap();
+    project.apply(Command::Batch(take.commands)).unwrap();
+    ecad_project::save(&project, &project_dir).unwrap();
+    assert_eq!(project.product_geometry(id).unwrap(), Some(geometry.clone()));
+
+    let update = XML.replace("<FVALUE>16</FVALUE>", "<FVALUE>20</FVALUE>");
+    let incoming = plan(&l, "next.xml", &update, &feed, &Decisions::default());
+    assert_eq!(incoming.count(Action::Update), 1);
+    let l = apply(&l, &incoming);
+    assert_eq!(l.catalogue.products[&id].geometry_asset(), Some(&asset));
+    assert_eq!(l.object(&asset.sha256).unwrap(), bytes);
+    let loaded = ecad_project::load(&project_dir).unwrap();
+    assert_eq!(loaded.parts[&id], project.parts[&id]);
+    assert_eq!(loaded.product_geometry(id).unwrap(), Some(geometry));
+    assert!(library::verify(&l.dir, false).unwrap().intact());
+}
