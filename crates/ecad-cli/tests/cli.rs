@@ -639,3 +639,22 @@ fn documentation_status_preview_and_issued_documents_from_the_command_line() {
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     assert!(text(&o).contains("issued-artifact"), "{}", text(&o));
 }
+
+#[test]
+fn layout_status_from_the_command_line() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = sample(root.path(), "conveyor");
+    let o = ecad(&["layout", &dir]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("L1     plate"), "{}", text(&o));
+    let o = ecad(&["layout", &dir, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["layouts"]["blocking"], 0, "{v}");
+    // Placing is global: a dry run only; --apply is refused.
+    let o = ecad(&["run", &dir, "place_unplaced", "--apply"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    // An ordinary layout edit applies within the automation scope or previews.
+    let o = ecad(&["run", &dir, "set_layout", "page=L1", "location=+CAB.P"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("dry run"), "{}", text(&o));
+}

@@ -695,7 +695,9 @@ pub fn panel_cut_list(project: &Project) -> Vec<CutRow> {
             let what = match &item.kind {
                 ecad_model::PanelItemKind::Rail => "rail TS 35".to_owned(),
                 ecad_model::PanelItemKind::Duct { width, depth } => format!("duct {width} x {depth}"),
-                ecad_model::PanelItemKind::Device { .. } => continue,
+                ecad_model::PanelItemKind::Device { .. }
+                | ecad_model::PanelItemKind::Product { .. }
+                | ecad_model::PanelItemKind::Location { .. } => continue,
             };
             // Linked to a product (M9): ordered by it; otherwise the number as entered.
             let part = match item.product.and_then(|id| project.parts.get(&id)) {
@@ -704,6 +706,29 @@ pub fn panel_cut_list(project: &Project) -> Vec<CutRow> {
             };
             out.push(CutRow { page: page.name.clone(), item: what, part, length: item.length });
         }
+    }
+    out
+}
+
+/// Cable lengths (M15), one row per cable by tag, in metres: the length calculated along its
+/// route (only when the route is complete), the entered allowance, their total, and the
+/// installed length a person entered, always in their own columns. An unknown length is empty,
+/// with the reason; nothing is estimated.
+pub fn cable_lengths_csv(project: &Project) -> String {
+    let m = |v: Option<f64>| v.map(|v| format!("{:.2}", v / 1000.0)).unwrap_or_default();
+    let mut out = String::from("cable,state,route_m,allowance_m,total_m,installed_m,note\n");
+    for l in project.cable_lengths() {
+        let fields = [
+            l.tag.clone(),
+            l.state.to_owned(),
+            m(l.route),
+            if l.allowance > 0.0 { m(Some(l.allowance)) } else { String::new() },
+            m(l.total),
+            m(l.installed),
+            l.why.clone(),
+        ];
+        out += &fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",");
+        out.push('\n');
     }
     out
 }
@@ -780,7 +805,7 @@ pub fn wire_totals_csv(rows: &[WireTotalRow]) -> String {
 }
 
 /// Report names, as `ecad report` takes them and as their file names (`<name>.csv`).
-pub const REPORTS: [&str; 10] = [
+pub const REPORTS: [&str; 11] = [
     "wire-list",
     "bom",
     "terminal-diagram",
@@ -791,6 +816,7 @@ pub const REPORTS: [&str; 10] = [
     "panel-cut-list",
     "wire-totals",
     "netlist",
+    "cable-lengths",
 ];
 
 /// The netlist: every endpoint of every net, with what it is and where it is drawn. One row per
@@ -876,6 +902,7 @@ pub fn csv(project: &Project, name: &str) -> Result<Option<String>, ModelError> 
         "panel-cut-list" => panel_cut_list_csv(&panel_cut_list(project)),
         "wire-totals" => wire_totals_csv(&wire_totals(project)),
         "netlist" => netlist_csv(project)?,
+        "cable-lengths" => cable_lengths_csv(project),
         _ => return Ok(None),
     }))
 }
@@ -908,6 +935,11 @@ pub fn all_csv(project: &Project) -> Result<Vec<(&'static str, String)>, ModelEr
     // With a panel layout, even if no wire could be measured: then not_estimated says so.
     if !project.panels.is_empty() {
         files.push(("wire-totals.csv", wire_totals_csv(&wire_totals(project))));
+    }
+    // M15: with a machine layout or an entered cable length, the cable lengths; projects without
+    // either issue exactly what they did before.
+    if !project.cable_routes.is_empty() || project.panels.values().any(|p| p.kind == ecad_model::LayoutKind::Machine) {
+        files.push(("cable-lengths.csv", cable_lengths_csv(project)));
     }
     Ok(files)
 }
@@ -989,7 +1021,7 @@ mod tests {
         use ecad_model::{Command, Panel, PanelItem, PanelItemKind, WireLengthSettings, geometry::Point};
         let mut p = ecad_model::sample::with_contacts().unwrap();
         let page = ecad_model::sample::PAGE_1;
-        p.apply(Command::SetPanel { page, panel: Some(Panel { width: 500.0, height: 500.0 }) }).unwrap();
+        p.apply(Command::SetPanel { page, panel: Some(Panel::new(500.0, 500.0)) }).unwrap();
         p.apply(Command::SetWireLengthSettings(WireLengthSettings { spare_per_end: 0.0, round_to: 0.0 })).unwrap();
         // A layout without any device on it: totals still come, all not estimated.
         let names: Vec<&str> = all_csv(&p).unwrap().iter().map(|(n, _)| *n).collect();
@@ -1005,6 +1037,7 @@ mod tests {
                 at: Point::new(x, 100.0),
                 length: 0.0,
                 vertical: false,
+                turned: false,
                 part: String::new(),
                 product: None,
             };

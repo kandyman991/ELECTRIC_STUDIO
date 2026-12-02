@@ -381,7 +381,7 @@ mod tests {
     fn placed(tags: &[&str]) -> Project {
         let mut p = crate::sample::with_potentials().unwrap();
         let page = crate::sample::PAGE_1;
-        p.apply(Command::SetPanel { page, panel: Some(Panel { width: 1000.0, height: 1000.0 }) }).unwrap();
+        p.apply(Command::SetPanel { page, panel: Some(Panel::new(1000.0, 1000.0)) }).unwrap();
         for (k, tag) in tags.iter().enumerate() {
             let device = p.devices.values().find(|d| d.tag == *tag).unwrap().id;
             let item = PanelItem {
@@ -391,6 +391,7 @@ mod tests {
                 at: Point::new(100.0 + 200.0 * k as f64, 100.0),
                 length: 0.0,
                 vertical: false,
+                turned: false,
                 part: String::new(),
                 product: None,
             };
@@ -450,6 +451,7 @@ mod tests {
             at: Point::new(500.0, 100.0),
             length: 0.0,
             vertical: false,
+            turned: false,
             part: String::new(),
             product: None,
         }))

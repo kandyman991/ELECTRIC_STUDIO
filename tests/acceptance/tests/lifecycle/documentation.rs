@@ -53,17 +53,30 @@ fn doc_rows(p: &Project, kind: DocKind) -> Vec<Vec<String>> {
 
 /// Both interruption states of a real save (staged files only; journal written and one file
 /// renamed): reopening recovers exactly the committed or the new documentation set.
-fn interrupted_save(before: &[(PathBuf, Vec<u8>)], after: &[(PathBuf, Vec<u8>)], old: &Project, new: &Project) {
+pub(super) fn interrupted_save(
+    before: &[(PathBuf, Vec<u8>)],
+    after: &[(PathBuf, Vec<u8>)],
+    old: &Project,
+    new: &Project,
+) {
+    interrupted_save_of(before, after, old, new, "documentation.json");
+}
+
+/// [`interrupted_save`] for a save that rewrites `rewritten` (M15: `cable-routes.json`).
+pub(super) fn interrupted_save_of(
+    before: &[(PathBuf, Vec<u8>)],
+    after: &[(PathBuf, Vec<u8>)],
+    old: &Project,
+    new: &Project,
+    rewritten: &str,
+) {
     let was: BTreeMap<_, _> = before.iter().map(|(p, b)| (p, b)).collect();
     let now: BTreeMap<_, _> = after.iter().map(|(p, b)| (p, b)).collect();
     let object = |p: &Path| p.starts_with(".ecad/objects") || p.starts_with("objects");
     let replace: Vec<_> =
         now.iter().filter(|(p, b)| !object(p) && was.get(*p) != Some(*b)).map(|(p, _)| (*p).clone()).collect();
     let delete: Vec<_> = was.keys().filter(|p| !object(p) && !now.contains_key(*p)).map(|p| (*p).clone()).collect();
-    assert!(
-        replace.iter().any(|p| p.ends_with("documentation.json")),
-        "the documentation set is rewritten: {replace:?}"
-    );
+    assert!(replace.iter().any(|p| p.ends_with(rewritten)), "{rewritten} is rewritten: {replace:?}");
     for publish in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

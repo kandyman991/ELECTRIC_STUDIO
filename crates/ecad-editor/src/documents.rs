@@ -262,25 +262,42 @@ fn terminals(project: &Project) -> Vec<Produced> {
 }
 
 fn cables(project: &Project) -> Vec<Produced> {
+    // M15: with a machine layout or an entered length, each cable's lengths on its first row,
+    // calculated and entered apart; projects without either keep the M14 columns.
+    let lengths =
+        !project.cable_routes.is_empty() || project.panels.values().any(|p| p.kind == ecad_model::LayoutKind::Machine);
+    let by_tag: BTreeMap<String, ecad_model::layouts::CableLength> =
+        project.cable_lengths().into_iter().map(|l| (l.tag.clone(), l)).collect();
+    let m = |v: Option<f64>| v.map(|v| format!("{:.2}", v / 1000.0)).unwrap_or_default();
+    let mut first = BTreeSet::new();
     let rows: Vec<Row> = ecad_reports::cable_list(project)
         .into_iter()
         .map(|r| {
-            row(
-                format!("{}|{}|{}", r.cable, r.core, r.wire),
-                vec![
-                    r.cable,
-                    r.kind,
-                    r.cores.to_string(),
-                    if r.shielded { "yes".into() } else { String::new() },
-                    r.core,
-                    r.wire,
-                    r.from,
-                    r.to,
-                ],
-            )
+            let mut cells = vec![
+                r.cable.clone(),
+                r.kind,
+                r.cores.to_string(),
+                if r.shielded { "yes".into() } else { String::new() },
+                r.core.clone(),
+                r.wire.clone(),
+                r.from,
+                r.to,
+            ];
+            if lengths {
+                match by_tag.get(&r.cable).filter(|_| first.insert(r.cable.clone())) {
+                    Some(l) => cells.extend([
+                        l.route.map_or_else(|| project.doc_label("unknown"), |t| m(Some(t))),
+                        if l.allowance > 0.0 { m(Some(l.allowance)) } else { String::new() },
+                        m(l.total),
+                        m(l.installed),
+                    ]),
+                    None => cells.extend([String::new(), String::new(), String::new(), String::new()]),
+                }
+            }
+            row(format!("{}|{}|{}", r.cable, r.core, r.wire), cells)
         })
         .collect();
-    let columns = vec![
+    let mut columns = vec![
         col(project, "cable", "Cable", 1.0),
         col(project, "type", "Type", 1.6),
         col(project, "cores", "Cores", 0.6),
@@ -290,6 +307,14 @@ fn cables(project: &Project) -> Vec<Produced> {
         col(project, "from", "From", 2.2),
         col(project, "to", "To", 2.2),
     ];
+    if lengths {
+        columns.extend([
+            col(project, "route", "Route m (calculated)", 1.0),
+            col(project, "allowance", "Allowance m", 0.8),
+            col(project, "total", "Total m", 0.8),
+            col(project, "installed", "Installed m (entered)", 0.9),
+        ]);
+    }
     let title = project.doc_label("Cable list");
     paginate(project, DocKind::Cables, "", (title.clone(), title), columns, unique(rows), Vec::new())
 }

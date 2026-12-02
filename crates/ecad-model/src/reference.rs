@@ -170,7 +170,7 @@ fn cabinet_layout(b: &mut Builder) -> Result<()> {
     const H: f64 = 1870.0;
     b.page("L7", "Inner cabinet layout", "Layout interno quadro")?;
     let page = b.page;
-    b.p.apply(Command::SetPanel { page, panel: Some(Panel { width: W, height: H }) })?;
+    b.p.apply(Command::SetPanel { page, panel: Some(Panel::new(W, H)) })?;
     let item = |b: &mut Builder, kind: PanelItemKind, x: f64, y: f64, length: f64, vertical: bool| {
         let id = PanelItemId::from_u128(b.id());
         b.p.apply(Command::AddPanelItem(PanelItem {
@@ -180,6 +180,7 @@ fn cabinet_layout(b: &mut Builder) -> Result<()> {
             at: Point::new(x, y),
             length,
             vertical,
+            turned: false,
             part: String::new(),
             product: None,
         }))

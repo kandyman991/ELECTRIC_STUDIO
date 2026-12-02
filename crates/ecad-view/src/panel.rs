@@ -1,8 +1,12 @@
-//! Layout pages: the mounting plate at a standard scale, with its ducts, rails and device
-//! footprints and the tags written on them.
+//! Layout pages: the mounting plate, door or machine at a standard scale, with its ducts, rails,
+//! device footprints or front views, mechanical components, locations and the tags written on
+//! them; on a door the cut-outs, mounting holes and their dimensions, on a machine the cable
+//! routes with their lengths (M15).
 
-use crate::{LAYER_PANEL, LAYER_TAGS, Result, add_line, add_rect, add_text, dash_pattern, justified, on};
+use crate::{LAYER_PANEL, LAYER_TAGS, Result, add_circle, add_line, add_rect, add_text, dash_pattern, justified, on};
 use cadcraft_doc::{Drawing, HAlign, VAlign};
+use ecad_model::LayoutKind;
+use ecad_model::product::CutoutShape;
 use ecad_model::{PageId, Panel, PanelItemKind, Point, Project};
 use std::f64::consts::FRAC_PI_2;
 
@@ -73,17 +77,41 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                 }
             }
             PanelItemKind::Device { device } => {
-                let (_, known) = project.device_size(*device);
-                if known {
+                let known = project.layout_item_size(item).is_some();
+                let cutout = (panel.kind == LayoutKind::Door).then(|| project.device_cutout(*device)).flatten();
+                if !known {
+                    // Size unknown: a dashed outline one module wide, never a guessed size.
+                    dashed_rect(d, &layer, lo, hi)?;
+                } else if let Some(c) = cutout {
+                    // The front view, then the cut-out (dashed) and its holes.
                     add_rect(d, &layer, lo, hi)?;
-                } else {
-                    // Size unknown: a dashed outline one module wide.
-                    let corners = [lo, Point::new(hi.x, lo.y), hi, Point::new(lo.x, hi.y), lo];
-                    for side in corners.windows(2) {
-                        for (a, b) in dash_pattern(side[0], side[1], 1.0, 1.8) {
-                            add_line(d, &layer, a, b)?;
+                    let centre = map(project.layout_rect(item).centre());
+                    match c.shape {
+                        CutoutShape::Round { diameter } => {
+                            dashed_circle(d, &layer, centre, diameter / 2.0 / s)?;
+                        }
+                        CutoutShape::Rectangle { width, height } => {
+                            let (w, h) = if item.vertical { (height, width) } else { (width, height) };
+                            let half = Point::new(w / 2.0 / s, h / 2.0 / s);
+                            dashed_rect(
+                                d,
+                                &layer,
+                                Point::new(centre.x - half.x, centre.y - half.y),
+                                Point::new(centre.x + half.x, centre.y + half.y),
+                            )?;
                         }
                     }
+                    for hole in &c.holes {
+                        let (hx, hy) = rotate((hole.x, hole.y), item.rotation());
+                        add_circle(
+                            d,
+                            &layer,
+                            Point::new(centre.x + hx / s, centre.y + hy / s),
+                            hole.diameter / 2.0 / s,
+                        )?;
+                    }
+                } else {
+                    add_rect(d, &layer, lo, hi)?;
                 }
                 // A device too narrow to write in is labelled with its neighbours, above them.
                 if !narrow(lo, hi) {
@@ -91,7 +119,37 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                     label_in(d, &tags, mid, pw, ph, &tag, 2.0)?;
                 }
             }
+            PanelItemKind::Product { product } => {
+                if project.layout_item_size(item).is_some() {
+                    add_rect(d, &layer, lo, hi)?;
+                } else {
+                    dashed_rect(d, &layer, lo, hi)?;
+                }
+                let label = project.parts.get(product).map(|p| p.number.clone()).unwrap_or_default();
+                label_in(d, &tags, mid, pw, ph, &label, 1.8)?;
+            }
+            PanelItemKind::Location { location } => {
+                if project.layout_item_size(item).is_some() {
+                    add_rect(d, &layer, lo, hi)?;
+                    let inset = 0.6_f64.min(pw / 4.0).min(ph / 4.0);
+                    add_rect(
+                        d,
+                        &layer,
+                        Point::new(lo.x + inset, lo.y + inset),
+                        Point::new(hi.x - inset, hi.y - inset),
+                    )?;
+                } else {
+                    dashed_rect(d, &layer, lo, hi)?;
+                }
+                label_in(d, &tags, mid, pw, ph, &project.location_designation(*location), 2.5)?;
+            }
         }
+    }
+    if panel.kind == LayoutKind::Door {
+        door_dimensions(d, project, page, panel, &frame)?;
+    }
+    if panel.kind == LayoutKind::Machine {
+        routes(d, project, page, &frame)?;
     }
 
     // Runs of narrow devices side by side share one label above them: `A3KA1 A3KA2`.
@@ -122,7 +180,15 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
     }
     flush(d, &mut run)?;
 
-    let note = format!("Plate {} x {} mm, scale 1:{}", fmt(panel.width), fmt(panel.height), fmt(s));
+    let what = match panel.kind {
+        LayoutKind::Plate => "Plate",
+        LayoutKind::Door => "Door",
+        LayoutKind::Machine => "Machine",
+    };
+    let mut note = format!("{what} {} x {} mm, scale 1:{}", fmt(panel.width), fmt(panel.height), fmt(s));
+    if let Some(l) = panel.location {
+        note = format!("{note}, {}", project.location_designation(l));
+    }
     add_text(d, &tags, justified(Point::new(origin.x, origin.y - 3.0), 2.5, &note, HAlign::Left, VAlign::Top))
 }
 
@@ -197,6 +263,138 @@ fn label_in(
 fn fmt(v: f64) -> String {
     let s = format!("{}", (v * 100.0).round() / 100.0);
     s.replace('.', ",")
+}
+
+fn dashed_rect(d: &mut Drawing, layer: &cadcraft_doc::Common, lo: Point, hi: Point) -> Result<()> {
+    let corners = [lo, Point::new(hi.x, lo.y), hi, Point::new(lo.x, hi.y), lo];
+    for side in corners.windows(2) {
+        for (a, b) in dash_pattern(side[0], side[1], 1.0, 1.8) {
+            add_line(d, layer, a, b)?;
+        }
+    }
+    Ok(())
+}
+
+/// A dashed circle as 24 short arcs drawn as chords, every other one.
+fn dashed_circle(d: &mut Drawing, layer: &cadcraft_doc::Common, c: Point, r: f64) -> Result<()> {
+    let n = 24;
+    for k in (0..n).step_by(2) {
+        let a = |k: usize| std::f64::consts::TAU * k as f64 / n as f64;
+        add_line(
+            d,
+            layer,
+            Point::new(c.x + r * a(k).cos(), c.y + r * a(k).sin()),
+            Point::new(c.x + r * a(k + 1).cos(), c.y + r * a(k + 1).sin()),
+        )?;
+    }
+    Ok(())
+}
+
+fn rotate((x, y): (f64, f64), degrees: u16) -> (f64, f64) {
+    match degrees % 360 {
+        90 => (-y, x),
+        180 => (-x, -y),
+        270 => (y, -x),
+        _ => (x, y),
+    }
+}
+
+/// A door's manufacturing dimensions: overall width and height, and ordinate dimensions of
+/// every cut-out centre from the door's lower-left corner (values in mm, on the door), with each
+/// cut-out's size beside it.
+fn door_dimensions(
+    d: &mut Drawing,
+    project: &Project,
+    page: PageId,
+    panel: Panel,
+    frame: &ecad_model::panel::PanelFrame,
+) -> Result<()> {
+    let layer = on(crate::LAYER_TAGS);
+    let s = frame.scale;
+    let o = frame.origin;
+    let (w, h) = (panel.width / s, panel.height / s);
+    // Overall sizes: below and to the left.
+    let y = o.y - 9.0;
+    add_line(d, &layer, Point::new(o.x, y), Point::new(o.x + w, y))?;
+    for x in [o.x, o.x + w] {
+        add_line(d, &layer, Point::new(x, y - 1.0), Point::new(x, y + 1.0))?;
+    }
+    add_text(
+        d,
+        &layer,
+        justified(Point::new(o.x + w / 2.0, y - 0.6), 1.8, &fmt(panel.width), HAlign::Center, VAlign::Top),
+    )?;
+    let x = o.x - 9.0;
+    add_line(d, &layer, Point::new(x, o.y), Point::new(x, o.y + h))?;
+    for yy in [o.y, o.y + h] {
+        add_line(d, &layer, Point::new(x - 1.0, yy), Point::new(x + 1.0, yy))?;
+    }
+    let mut t = justified(Point::new(x - 0.6, o.y + h / 2.0), 1.8, &fmt(panel.height), HAlign::Center, VAlign::Bottom);
+    t.rotation = FRAC_PI_2;
+    add_text(d, &layer, t)?;
+    // Ordinates of the cut-out centres.
+    let mut xs: Vec<f64> = Vec::new();
+    let mut ys: Vec<f64> = Vec::new();
+    for item in project.panel_items_on(page) {
+        let PanelItemKind::Device { device } = item.kind else { continue };
+        let Some(c) = project.device_cutout(device) else { continue };
+        let centre = project.layout_rect(item).centre();
+        xs.push((centre.x * 10.0).round() / 10.0);
+        ys.push((centre.y * 10.0).round() / 10.0);
+        let size = match c.shape {
+            CutoutShape::Round { diameter } => format!("Ø{}", fmt(diameter)),
+            CutoutShape::Rectangle { width, height } => format!("{}x{}", fmt(width), fmt(height)),
+        };
+        let r = project.cutout_rect(item, c);
+        let p = frame.to_paper(Point::new(r.max.x, r.min.y));
+        add_text(d, &layer, justified(Point::new(p.x + 0.4, p.y - 0.4), 1.2, &size, HAlign::Left, VAlign::Top))?;
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    let y = o.y - 3.0;
+    for vx in xs {
+        let px = o.x + vx / s;
+        add_line(d, &layer, Point::new(px, o.y), Point::new(px, y))?;
+        let mut t = justified(Point::new(px, y - 0.4), 1.4, &fmt(vx), HAlign::Right, VAlign::Middle);
+        t.rotation = FRAC_PI_2;
+        add_text(d, &layer, t)?;
+    }
+    let x = o.x - 3.0;
+    for vy in ys {
+        let py = o.y + vy / s;
+        add_line(d, &layer, Point::new(o.x, py), Point::new(x, py))?;
+        add_text(d, &layer, justified(Point::new(x - 0.4, py), 1.4, &fmt(vy), HAlign::Right, VAlign::Middle))?;
+    }
+    Ok(())
+}
+
+/// Cable routes on a machine layout: each a polyline labelled with its tag and length (metres,
+/// calculated) or "length unknown".
+fn routes(d: &mut Drawing, project: &Project, page: PageId, frame: &ecad_model::panel::PanelFrame) -> Result<()> {
+    let layer = on(LAYER_PANEL);
+    let tags = on(crate::LAYER_TAGS);
+    for (cable, r) in project.cable_routes.iter().filter(|(_, r)| r.page == Some(page)) {
+        let pts: Vec<Point> = r.points.iter().map(|p| frame.to_paper(*p)).collect();
+        for w in pts.windows(2) {
+            add_line(d, &layer, w[0], w[1])?;
+        }
+        let Some(seg) = pts.windows(2).max_by(|a, b| {
+            let l = |w: &[Point]| (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+            l(a).total_cmp(&l(b))
+        }) else {
+            continue;
+        };
+        let mid = Point::new((seg[0].x + seg[1].x) / 2.0, (seg[0].y + seg[1].y) / 2.0);
+        let l = project.cable_length(*cable);
+        let text = match l.total {
+            Some(t) => format!("{} {} m", l.tag, fmt(t / 1000.0)),
+            None => format!("{} length unknown", l.tag),
+        };
+        add_text(d, &tags, justified(Point::new(mid.x, mid.y + 0.6), 1.6, &text, HAlign::Center, VAlign::Bottom))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

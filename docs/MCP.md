@@ -68,6 +68,11 @@ app with the global confirmation. Languages, translations and cell refinements
 (`prepare_set_documentation_language`, `prepare_set_translation`, `prepare_set_document_cell`)
 change texts only. See [Documentation set](DOCUMENTATION.md).
 
+Layout edits (`prepare_place_on_layout`, `prepare_move_layout_item`, `prepare_set_cable_route`,
+`prepare_set_cable_lengths` …) never change connectivity; `prepare_place_unplaced` (placing the
+not-placed equipment into free rail space) is global and needs the person's global
+confirmation in the app. See [Layouts](LAYOUTS.md).
+
 Use `prepare_instantiate_circuit` to propose a circuit with explicit terminal or node port
 bindings. The ordinary desktop proposal review applies it in one step. See
 [Circuit templates](CIRCUIT-TEMPLATES.md) for the request format.
@@ -86,6 +91,9 @@ Queries:
 | `run_checks` | Errors and warnings with their locations |
 | `documentation_status` | Every document sheet as current, stale, missing, orphaned or deleted, and the documentation findings (M14) |
 | `preview_document` | A documentation page's title, columns and rows as printed |
+| `layout_status` | Every plate, door and machine layout with its location, the not-placed-yet equipment and where it belongs, and the layout findings (M15) |
+| `layout_items` | One layout's items: outline (mm), rotation, clearances, mounting rail, cut-out |
+| `cable_lengths` | Every cable's calculated route length, entered allowance and installed length, or why it is unknown |
 | `issued_documents` | A baseline's issued documents with SHA-256 and size, as recorded (never regenerated) |
 | `release_check` | The shared release-validation policy: whether the project can be released, and why not (with the documentation rules and the issued-document checks, M14) |
 | `report` | A report as CSV |

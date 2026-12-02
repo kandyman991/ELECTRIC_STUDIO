@@ -753,6 +753,12 @@ fn add_rect(d: &mut Drawing, common: &Common, lo: Point, hi: Point) -> Result<()
     Ok(())
 }
 
+fn add_circle(d: &mut Drawing, common: &Common, center: Point, radius: f64) -> Result<()> {
+    d.add(&Space::Model, common.clone(), EntityKind::Circle(Circle { center: v(center), radius }))
+        .map(|_| ())
+        .map_err(|e| ViewError::Drawing(e.to_string()))
+}
+
 fn add_text(d: &mut Drawing, common: &Common, t: Text) -> Result<()> {
     d.add(&Space::Model, common.clone(), EntityKind::Text(t)).map(|_| ()).map_err(|e| ViewError::Drawing(e.to_string()))
 }

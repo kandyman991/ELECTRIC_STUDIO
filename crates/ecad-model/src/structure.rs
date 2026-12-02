@@ -802,6 +802,14 @@ impl Project {
                 if self.boxes.values().any(|b| b.location == Some(id)) {
                     return Err(ModelError::StructureInUse(designation, "a location box shows it".into()));
                 }
+                if self.panels.values().any(|p| p.location == Some(id))
+                    || self
+                        .panel_items
+                        .values()
+                        .any(|i| i.kind == crate::panel::PanelItemKind::Location { location: id })
+                {
+                    return Err(ModelError::StructureInUse(designation, "a layout shows it".into()));
+                }
                 let l = self.structure.locations.remove(&id).ok_or(ModelError::NoLocation(id))?;
                 if !retire {
                     return Ok(Command::AddLocation(l));

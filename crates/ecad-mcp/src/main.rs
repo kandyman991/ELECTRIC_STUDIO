@@ -16,6 +16,18 @@ usage:
   ecad-mcp --help | --version";
 
 fn main() -> ExitCode {
+    // On a thread with a stack of its own: an unoptimised build's deepest model operations need
+    // more than Windows' 1 MB main-thread stack.
+    match std::thread::Builder::new().name("ecad-mcp".into()).stack_size(32 * 1024 * 1024).spawn(serve) {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::from(2)),
+        Err(e) => {
+            eprintln!("ecad-mcp: can't start: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn serve() -> ExitCode {
     // A copy of this program started to read an outside DWG does that and nothing else.
     if let Some(code) = ecad_view::worker::serve_if_asked() {
         return ExitCode::from(u8::try_from(code).unwrap_or(2));

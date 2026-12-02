@@ -132,6 +132,7 @@ impl Editor {
             at,
             length,
             vertical,
+            turned: false,
             part: String::new(),
             product: None,
         };
@@ -156,6 +157,7 @@ impl Editor {
             at,
             length: 0.0,
             vertical: false,
+            turned: false,
             part: String::new(),
             product: None,
         };
@@ -225,7 +227,7 @@ impl Editor {
         page.description = "Panel layout".into();
         let id = page.id;
         let label = format!("Add layout page {}", page.name);
-        let panel = Some(Panel { width, height });
+        let panel = Some(Panel::new(width, height));
         // Inserted with a key of its own: no other page changes (D25).
         let mut cmds = self.project.insert_page(Some(self.page), page);
         cmds.push(Command::SetPanel { page: id, panel });
@@ -238,7 +240,7 @@ impl Editor {
         if !self.on_layout_page() {
             return Ok(());
         }
-        let panel = Some(Panel { width, height });
+        let panel = self.project.panels.get(&self.page).map(|p| Panel { width, height, ..*p });
         if self.project.panels.get(&self.page).copied() == panel {
             return Ok(());
         }
@@ -269,6 +271,10 @@ impl Editor {
             PanelItemKind::Device { device } => self.project.device(*device).map(|d| d.tag.clone()).unwrap_or_default(),
             PanelItemKind::Rail => "rail".into(),
             PanelItemKind::Duct { width, depth } => format!("duct {width} x {depth}"),
+            PanelItemKind::Product { product } => {
+                self.project.parts.get(product).map(|p| p.number.clone()).unwrap_or_default()
+            }
+            PanelItemKind::Location { location } => self.project.location_designation(*location),
         }
     }
 

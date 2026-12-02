@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 mod allocation;
 pub mod documentation;
+pub mod layouts;
 pub mod lifecycle;
 pub mod products;
 mod records;
@@ -420,6 +421,7 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(templates::DEFS)
         .chain(lifecycle::DEFS)
         .chain(documentation::DEFS)
+        .chain(layouts::DEFS)
 }
 
 pub fn requirement_operation(name: &str) -> bool {
@@ -483,6 +485,18 @@ pub fn validate(def: &Def, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// An operation's commands, refused when they change nothing. Out of line (and boxed) so the
+/// project copy stays off the lowering function's frame (Windows' 1 MB main stack, debug).
+#[inline(never)]
+fn changed(p: &Project, def: &Def, (commands, result): (Vec<Command>, Value)) -> Result<Lowered, String> {
+    let mut scratch = Box::new(p.clone());
+    scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
+    if *scratch == *p {
+        return Err(format!("{}: nothing to change", def.title));
+    }
+    Ok(Lowered { label: def.title.to_owned(), commands, result })
+}
+
 fn s<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
@@ -531,6 +545,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     }
     if documentation::contains(name) {
         return documentation::query(ctx.dir.as_deref(), p, name, args);
+    }
+    if layouts::contains(name) {
+        return layouts::query(p, name, args);
     }
     match name {
         "project_overview" => Ok(queries::overview(p)),
@@ -605,14 +622,11 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     ) {
         return templates::lower(p, name, args);
     }
+    if layouts::contains(name) {
+        return changed(p, def, layouts::lower(p, name, args)?);
+    }
     if documentation::contains(name) {
-        let (commands, result) = documentation::lower(ctx.dir.as_deref(), p, name, args)?;
-        let mut scratch = p.clone();
-        scratch.apply(Command::Batch(commands.clone())).map_err(|e| e.to_string())?;
-        if scratch == *p {
-            return Err(format!("{}: nothing to change", def.title));
-        }
-        return Ok(Lowered { label: def.title.to_owned(), commands, result });
+        return changed(p, def, documentation::lower(ctx.dir.as_deref(), p, name, args)?);
     }
     if products::is_product(name) {
         let (commands, result) = products::command(ctx, p, name, args)?;

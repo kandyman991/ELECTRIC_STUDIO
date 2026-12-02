@@ -1,11 +1,14 @@
-//! Panel layout: a page can show a mounting plate at scale instead of a schematic, with DIN
-//! rails, cable ducts and the cabinet's devices drawn as their real footprints.
+//! Layouts: a page can show a cabinet mounting plate, a cabinet door or a machine at scale
+//! instead of a schematic (M5, extended in M15): DIN rails, cable ducts, mechanical
+//! components, the devices drawn as their real footprints or front views, locations (a cabinet,
+//! a junction box) on a machine, and cable routes.
 //!
-//! Coordinates on a plate are millimetres from its lower-left corner. A device's footprint comes
-//! from the sizes of its catalogue parts (see [`Project::device_size`]).
+//! Coordinates on a layout are millimetres from its lower-left corner. A device's footprint comes
+//! from the sizes of its catalogue parts (see [`Project::device_size`]); a missing size is
+//! reported, never invented (the drawing marks a placeholder).
 
 use crate::geometry::Point;
-use crate::project::{DeviceId, PageId, PanelItemId, Project};
+use crate::project::{CableId, DeviceId, LocationId, PageId, PanelItemId, Project};
 use crate::symbol::Role;
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +17,68 @@ pub const RAIL_WIDTH: f64 = 35.0;
 /// The footprint drawn for a device whose parts have no size, in mm (one module wide).
 pub const UNKNOWN_SIZE: (f64, f64) = (18.0, 45.0);
 
-/// The mounting plate shown on a layout page.
+/// What a layout page shows (M15). A page saved before M15 is a plate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayoutKind {
+    /// A cabinet mounting plate: rails, ducts, device footprints.
+    #[default]
+    Plate,
+    /// A cabinet door: device front views, cut-outs and mounting holes, dimensions.
+    Door,
+    /// A machine: field devices, junction boxes and cabinets as locations, cable routes, over an
+    /// underlay of the machine drawing.
+    Machine,
+}
+
+impl LayoutKind {
+    pub const ALL: [LayoutKind; 3] = [LayoutKind::Plate, LayoutKind::Door, LayoutKind::Machine];
+    pub fn is_plate(&self) -> bool {
+        *self == LayoutKind::Plate
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            LayoutKind::Plate => "plate",
+            LayoutKind::Door => "door",
+            LayoutKind::Machine => "machine",
+        }
+    }
+    pub fn parse(s: &str) -> Option<LayoutKind> {
+        LayoutKind::ALL.into_iter().find(|k| k.name() == s.trim())
+    }
+}
+
+/// The layout shown on a layout page: its outline, what it is and where it is installed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panel {
-    /// Plate width and height in mm.
+    /// Plate, door or machine area width and height in mm.
     pub width: f64,
     pub height: f64,
+    #[serde(default, skip_serializing_if = "LayoutKind::is_plate")]
+    pub kind: LayoutKind,
+    /// The canonical location the layout shows (`+CAB.P`, `+CAB.D`, `+CONV`): devices installed
+    /// there or below it, not yet placed, are its "not placed yet" equipment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationId>,
+    /// The band along every edge that can't take equipment or cut-outs, mm: the usable
+    /// mounting area is the outline less this margin.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub margin: f64,
+}
+
+impl Panel {
+    /// A plate of this size, no location, no margin: what layouts were before M15.
+    pub fn new(width: f64, height: f64) -> Self {
+        Panel { width, height, kind: LayoutKind::Plate, location: None, margin: 0.0 }
+    }
+    /// Whether it uses anything a format 7 reader doesn't know.
+    pub fn is_extended(&self) -> bool {
+        !self.kind.is_plate() || self.location.is_some() || self.margin != 0.0
+    }
+    /// The usable area (`min`, `max`), mm.
+    pub fn usable(&self) -> (Point, Point) {
+        (Point::new(self.margin, self.margin), Point::new(self.width - self.margin, self.height - self.margin))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,8 +88,15 @@ pub enum PanelItemKind {
     Rail,
     /// A cable duct, `width` across and `depth` deep (`60 x 80`).
     Duct { width: f64, depth: f64 },
-    /// A device's footprint.
+    /// A device's footprint (plate, machine) or front view (door).
     Device { device: DeviceId },
+    /// A mechanical component or accessory that is no device (an end stop, a bracket, a
+    /// terminal marker carrier, a fan grille), drawn with its product's size (M15). Counted in
+    /// the BOM through its location's products, never through the layout.
+    Product { product: crate::ProductId },
+    /// A location shown on a machine layout (a cabinet, a junction box), drawn with the size
+    /// of its enclosure product (M15): cable routes start and end at it for the devices inside.
+    Location { location: LocationId },
 }
 
 /// Something on a mounting plate.
@@ -47,6 +113,10 @@ pub struct PanelItem {
     /// Runs up the plate instead of across (a device is turned a quarter).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vertical: bool,
+    /// Turned half a turn (M15): with `vertical`, the four orientations. A turn swaps which
+    /// side each clearance is on; the outline is the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
     /// The catalogue part of a rail or duct, for the cut list, by number as people read it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub part: String,
@@ -57,6 +127,44 @@ pub struct PanelItem {
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+impl PanelItem {
+    /// Whether it uses anything a format 7 reader doesn't know.
+    pub fn is_extended(&self) -> bool {
+        self.turned || matches!(self.kind, PanelItemKind::Product { .. } | PanelItemKind::Location { .. })
+    }
+    /// Its rotation in degrees counter-clockwise: 0, 90, 180 or 270.
+    pub fn rotation(&self) -> u16 {
+        u16::from(self.vertical) * 90 + u16::from(self.turned) * 180
+    }
+}
+
+/// A cable's route on a machine layout and its lengths (M15). Lengths are millimetres; reports
+/// print metres. The route length is calculated from the points; the allowance and the
+/// installed length are entered by a person and always shown apart from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CableRoute {
+    pub cable: CableId,
+    /// The machine layout the route is drawn on, with its points (layout mm), at least two.
+    /// None: no route drawn (only an allowance or installed length entered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Point>,
+    /// Added to the route length for terminations, loops and rises in the cabinet, mm.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub allowance: f64,
+    /// A length entered by a person (measured on site, specified), mm: never calculated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<f64>,
+}
+
+impl CableRoute {
+    /// The calculated length along the points, mm.
+    pub fn route_length(&self) -> f64 {
+        self.points.windows(2).map(|w| ((w[1].x - w[0].x).powi(2) + (w[1].y - w[0].y).powi(2)).sqrt()).sum()
+    }
 }
 
 /// Scales a plate is drawn at, largest drawing first (1:1, 1:2 …).
@@ -133,7 +241,8 @@ impl Project {
         let rank = |i: &PanelItem| match i.kind {
             PanelItemKind::Duct { .. } => 0,
             PanelItemKind::Rail => 1,
-            PanelItemKind::Device { .. } => 2,
+            PanelItemKind::Location { .. } | PanelItemKind::Product { .. } => 2,
+            PanelItemKind::Device { .. } => 3,
         };
         items.sort_by(|a, b| {
             (rank(a), -a.at.y, a.at.x).partial_cmp(&(rank(b), -b.at.y, b.at.x)).unwrap_or(std::cmp::Ordering::Equal)
@@ -163,13 +272,10 @@ impl Project {
         if width > 0.0 && height > 0.0 { ((width, height), true) } else { (UNKNOWN_SIZE, false) }
     }
 
-    /// An item's box on its plate (`min`, `max`), in mm.
+    /// An item's box on its plate (`min`, `max`), in mm. An item whose size is unknown gets
+    /// [`UNKNOWN_SIZE`] for drawing; [`Project::layout_item_size`] says whether it is known.
     pub fn panel_item_rect(&self, item: &PanelItem) -> (Point, Point) {
-        let (along, across) = match &item.kind {
-            PanelItemKind::Rail => (item.length, RAIL_WIDTH),
-            PanelItemKind::Duct { width, .. } => (item.length, *width),
-            PanelItemKind::Device { device } => self.device_size(*device).0,
-        };
+        let (along, across) = self.layout_item_size(item).unwrap_or(UNKNOWN_SIZE);
         let (w, h) = if item.vertical { (across, along) } else { (along, across) };
         (item.at, Point::new(item.at.x + w, item.at.y + h))
     }
@@ -186,18 +292,24 @@ impl Project {
         let mut out: Vec<&crate::Device> = self
             .devices
             .values()
-            .filter(|d| !d.parts.is_empty() && self.needs_part(d.id) && self.panel_item_of(d.id).is_none())
+            .filter(|d| {
+                // Drawn devices that need a product, and (M15) devices not drawn yet that have
+                // one: a template instance's or a retrofit's equipment before generation.
+                let candidate = self.needs_part(d.id) || self.functions_of(d.id).next().is_none();
+                !d.parts.is_empty() && candidate && self.panel_item_of(d.id).is_none()
+            })
             .collect();
         out.sort_by(|a, b| a.tag.cmp(&b.tag));
         out.into_iter().map(|d| d.id).collect()
     }
 
-    /// Pairs of device footprints on a page that overlap (touching is fine).
+    /// Pairs of device, component or location outlines on a page that overlap (touching is
+    /// fine).
     pub fn panel_overlaps(&self, page: PageId) -> Vec<(PanelItemId, PanelItemId)> {
         let devices: Vec<(PanelItemId, (Point, Point))> = self
             .panel_items_on(page)
             .into_iter()
-            .filter(|i| matches!(i.kind, PanelItemKind::Device { .. }))
+            .filter(|i| i.kind.is_solid())
             .map(|i| (i.id, self.panel_item_rect(i)))
             .collect();
         let mut out = Vec::new();
@@ -212,7 +324,8 @@ impl Project {
         out
     }
 
-    /// Items on a page that stick out of its plate.
+    /// Items on a page that stick out of its plate, or (M15) of its usable area: devices,
+    /// components and locations inside the margin, rails and ducts outside the outline.
     pub fn panel_off_plate(&self, page: PageId) -> Vec<PanelItemId> {
         let Some(panel) = self.panels.get(&page) else { return Vec::new() };
         self.panel_items_on(page)
@@ -220,7 +333,8 @@ impl Project {
             .filter(|i| {
                 let (lo, hi) = self.panel_item_rect(i);
                 let eps = 0.01;
-                lo.x < -eps || lo.y < -eps || hi.x > panel.width + eps || hi.y > panel.height + eps
+                let m = if i.kind.is_solid() { panel.margin } else { 0.0 };
+                lo.x < m - eps || lo.y < m - eps || hi.x > panel.width - m + eps || hi.y > panel.height - m + eps
             })
             .map(|i| i.id)
             .collect()
@@ -250,6 +364,7 @@ mod tests {
             at: Point::new(x, y),
             length,
             vertical: false,
+            turned: false,
             part: String::new(),
             product: None,
         };
@@ -258,8 +373,7 @@ mod tests {
             p.apply(Command::AddPanelItem(item(PanelItemKind::Rail, 0.0, 0.0, 100.0))),
             Err(ModelError::NoPanel(_))
         ));
-        let undo_panel =
-            p.apply(Command::SetPanel { page, panel: Some(Panel { width: 300.0, height: 200.0 }) }).unwrap();
+        let undo_panel = p.apply(Command::SetPanel { page, panel: Some(Panel::new(300.0, 200.0)) }).unwrap();
         assert!(matches!(
             p.apply(Command::AddPanelItem(item(PanelItemKind::Rail, 0.0, 0.0, 0.0))),
             Err(ModelError::InvalidPanelSize)
