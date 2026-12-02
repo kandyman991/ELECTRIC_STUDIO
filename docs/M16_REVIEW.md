@@ -260,3 +260,15 @@ Clippy (`--workspace --all-targets --locked -- -D warnings`) and workspace tests
 unit tests, six functional-module acceptance tests, format-9 atomic persistence and the
 cumulative second-zone retrofit. Corrective exact-head hosted CI remains required before
 merge; no production gate is waived.
+
+## 14. Formal acceptance (2 Dec 2026)
+
+**Accepted and merged.** PR #62 was merged at `1db179a05e698604d302210e2b8c0126ad2e1aec`
+after all six hosted jobs passed on exact corrective head
+`22e2e49e159c60c164a244df8ba2f51cb569603e`.
+[CI](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46849461928);
+[Windows build](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46849462196).
+Local validation: 583 passed, 0 failed, 3 ignored. F01–F06 are closed and D-M16-1–6 are
+approved. This final disposition supersedes earlier pending-status statements in this record.
+C0 — CAD geometry model is authorized next; no implementation is started by this acceptance.
+Production release remains gated on #39, #51 and #61, including C1/C2.
