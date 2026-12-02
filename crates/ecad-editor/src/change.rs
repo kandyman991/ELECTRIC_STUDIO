@@ -739,6 +739,21 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             pages.insert(item.page);
         }
     }
+    // C0: a page whose annotations change; every page with an insert of a changed block, or
+    // with an annotation on a changed layer.
+    for (id, a) in before.annotations.iter().chain(&after.annotations) {
+        if before.annotations.get(id) != after.annotations.get(id) {
+            pages.insert(a.page);
+        }
+    }
+    for a in after.annotations.values() {
+        let layer_changed = a.style.layer.is_some_and(|l| before.cad.layers.get(&l) != after.cad.layers.get(&l));
+        let block_changed = matches!(&a.shape, ecad_model::cad::Shape::Insert { block, .. }
+            if before.cad.blocks.get(block) != after.cad.blocks.get(block));
+        if layer_changed || block_changed {
+            pages.insert(a.page);
+        }
+    }
     // M15: a cable route's page changes when the route does.
     for (cable, r) in before.cable_routes.iter().chain(&after.cable_routes) {
         if before.cable_routes.get(cable) != after.cable_routes.get(cable)
@@ -765,6 +780,9 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("nodes", before.nodes != after.nodes),
         ("circuit template instances", before.template_instances != after.template_instances),
         ("functional module instances", before.module_instances != after.module_instances),
+        ("CAD layers", before.cad.layers != after.cad.layers),
+        ("CAD blocks", before.cad.blocks != after.cad.blocks),
+        ("page annotations", before.annotations != after.annotations),
         ("generated device schematics", before.device_schematics != after.device_schematics),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),

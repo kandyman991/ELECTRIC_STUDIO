@@ -385,6 +385,7 @@ impl Project {
             || self.boxes.values().any(|b| docs.contains_key(&b.page))
             || self.panels.keys().any(|p| docs.contains_key(p))
             || self.underlays.keys().any(|p| docs.contains_key(p))
+            || self.annotations.values().any(|a| docs.contains_key(&a.page))
         {
             return Err(invalid("a documentation page holds nothing else: draw on a schematic page"));
         }
@@ -502,6 +503,7 @@ fn validate_page(p: &Project, page: PageId, d: &DocPage) -> Result<(), ModelErro
         || p.panels.contains_key(&page)
         || p.boxes.values().any(|b| b.page == page)
         || p.underlays.contains_key(&page)
+        || p.annotations.values().any(|a| a.page == page)
     {
         return Err(invalid("a documentation page holds nothing else"));
     }
@@ -1017,6 +1019,33 @@ mod tests {
             p.pages_in_order().iter().map(|page| format!("{}:{}", page.name, page.order)).collect();
         assert_eq!(p.pages_in_order().last().unwrap().name, "D3a", "{names:?}");
         p.validate_documentation().unwrap();
+    }
+
+    #[test]
+    fn native_cad_cannot_bypass_generated_document_page_ownership() {
+        use crate::cad::{Annotation, AnnotationId, Shape, Style};
+        let mut p = sample();
+        let key = DocKey::new(DocKind::Cover, "", 1);
+        let produced = vec![Produced { key: key.clone(), content: content("Cover", &[]) }];
+        let commands = plan(&p, &produced, &Scope::all()).unwrap().commands;
+        p.apply(Command::Batch(commands)).unwrap();
+        let page = key.page_id();
+        let document = p.documentation.pages[&page].clone();
+        let annotation = Annotation {
+            id: AnnotationId::from_u128(123),
+            page,
+            shape: Shape::Line { a: crate::Point::ZERO, b: crate::Point::new(1.0, 0.0) },
+            style: Style::default(),
+            order: 0,
+        };
+        let before = p.clone();
+        assert!(p.apply(Command::AddAnnotation(Box::new(annotation.clone()))).is_err());
+        assert_eq!(p, before);
+        p.apply(Command::PutDocumentPage { page, document: None }).unwrap();
+        p.apply(Command::AddAnnotation(Box::new(annotation))).unwrap();
+        let before = p.clone();
+        assert!(p.apply(Command::PutDocumentPage { page, document: Some(Box::new(document)) }).is_err());
+        assert_eq!(p, before);
     }
 
     #[test]

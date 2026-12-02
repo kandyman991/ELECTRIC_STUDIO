@@ -256,6 +256,9 @@ mod layouts;
 #[path = "lifecycle/modules.rs"]
 mod modules;
 
+#[path = "lifecycle/cad.rs"]
+mod cad;
+
 /// Reconstruct both interruption states from the exact real approval transaction
 /// (engineering files, revision manifest, approval and history). This exercises
 /// the production recovery path rather than just saving an equivalent project.

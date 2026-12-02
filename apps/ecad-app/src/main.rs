@@ -15,6 +15,7 @@ use ecad_editor::{
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
+mod cad;
 mod modules;
 mod requirements;
 
@@ -78,6 +79,9 @@ struct App {
     /// The functional module window (M16) and its fields.
     show_modules: bool,
     module_fields: modules::Fields,
+    /// The native CAD window (C0).
+    show_cad: bool,
+    cad_fields: cad::Fields,
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
@@ -471,6 +475,13 @@ impl App {
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
             if ui.selectable_label(self.show_requirements, "Requirements").clicked() {
                 self.show_requirements = !self.show_requirements;
+            }
+            if ui
+                .selectable_label(self.show_cad, "CAD")
+                .on_hover_text("Graphical layers and blocks of the native CAD annotations")
+                .clicked()
+            {
+                self.show_cad = !self.show_cad;
             }
             if ui
                 .selectable_label(self.show_modules, "Modules")
@@ -3023,6 +3034,9 @@ impl eframe::App for App {
             if self.show_modules {
                 self.modules_window(&ctx, &frame);
             }
+            if self.show_cad {
+                self.cad_window(&ctx, &frame);
+            }
             if self.show_proposals {
                 self.proposals_window(&ctx, &frame);
             }
@@ -3107,6 +3121,8 @@ fn main() -> eframe::Result {
                 requirement_fields: Default::default(),
                 show_modules: false,
                 module_fields: Default::default(),
+                show_cad: false,
+                cad_fields: Default::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),
                 show_states: false,

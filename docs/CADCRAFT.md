@@ -30,6 +30,18 @@ not cover, so we never use them.
    `ECAD_UPDATE_GOLDEN=1 cargo test -p ecad-view --test golden` and explain them in the PR.
 6. Update the table above.
 
+## What C0 reuses (native CAD)
+
+Native CAD geometry (C0) is model data; CADCraft draws and exports it behind the adapter:
+`Line`, `LwPolyline`, `Arc`, `Circle`, `Text`, `Hatch` (solid and user pattern lines), `Image`
+with `Rasters` and `cadcraft_io::raster::decode`, layers with colour, linetype
+(`standard_linetypes_for`), lineweight, on and locked, `Block`/`Insert`/`AttDef`/`Attrib`,
+`Dimension` (drawn by `dim_draw`, text from the model), the renderer, and the PDF, DXF, DWG and
+SVG (`cadcraft_io::svg::export_list`, craft-svg) writers. At this pin the PDF and SVG writers
+draw no raster images: the adapter draws a frame in the PDF (reported) and embeds the PNG in the
+SVG itself. CADCraft's editing engine and its SVG reader are not used. See
+[C0_REVIEW.md](C0_REVIEW.md).
+
 ## What the M0 feasibility test showed
 
 - Both crates build as external git dependencies (about 9.5 minutes cold, seconds after).

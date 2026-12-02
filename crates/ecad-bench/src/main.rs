@@ -264,6 +264,10 @@ fn validated_rows(doc: &Value) -> Result<std::collections::BTreeMap<String, &Val
             "render" => numeric.push("primitives"),
             _ => {}
         }
+        // Projects with native CAD geometry (C0) also count their annotations.
+        if counts.contains_key("annotations") {
+            numeric.push("annotations");
+        }
         for field in numeric.iter().copied() {
             if counts.get(field).and_then(Value::as_u64).is_none() {
                 return Err(format!("{k}: missing or invalid count {field}"));

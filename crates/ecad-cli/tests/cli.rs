@@ -85,9 +85,13 @@ fn export_writes_what_only_asks_for() {
             "wire-list.csv"
         ]
     );
-    let o = ecad(&["export", &plc, out.to_str().unwrap(), "--only", "svg"]);
+    // SVG is an export format since C0; an unknown one is still refused.
+    let o = ecad(&["export", &plc, out.to_str().unwrap(), "--only", "gif"]);
     assert_eq!(o.status.code(), Some(2));
-    assert!(text(&o).contains("unknown format `svg`"), "{}", text(&o));
+    assert!(text(&o).contains("unknown format `gif`"), "{}", text(&o));
+    let o = ecad(&["export", &plc, out.to_str().unwrap(), "--only", "svg"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(out.join("page-1.svg").is_file());
 }
 
 #[test]
@@ -719,4 +723,30 @@ fn functional_module_library_and_instantiation_from_the_command_line() {
     assert_eq!(ecad_project::load(&project_dir).unwrap(), before);
     let o = ecad(&["run", name, "remove_module", &format!("id={id}"), "--apply"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+}
+
+#[test]
+fn native_cad_exports_svg_and_reports_lossy_conversions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = sample(dir.path(), "cad");
+    let out = dir.path().join("out");
+    let o = ecad(&["export", &project, out.to_str().unwrap(), "--only", "svg,pdf,dxf"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let svg = std::fs::read_to_string(out.join("page-1.svg")).unwrap();
+    assert!(svg.contains("width=\"420mm\"") && svg.contains("data:image/png;base64,"));
+    let report = std::fs::read_to_string(out.join("export-report.txt")).unwrap();
+    assert!(report.contains("drawings.pdf") && report.contains("images/"), "{report}");
+    // The image the DXF references is written beside it, inside the export folder.
+    let images: Vec<_> = std::fs::read_dir(out.join("images")).unwrap().collect();
+    assert_eq!(images.len(), 1);
+    // The CAD queries and a dry run of an edit, which changes nothing.
+    let o = ecad(&["query", &project, "list_cad_layers"]);
+    assert!(o.status.success() && text(&o).contains("Construction"), "{}", text(&o));
+    let before = ecad_project::load(Path::new(&project)).unwrap();
+    let record = r#"record={"shape":{"type":"circle","center":{"x":0,"y":0},"radius":5}}"#;
+    let o = ecad(&["run", &project, "add_annotation", "page=1", record, "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(ecad_project::load(Path::new(&project)).unwrap() == before, "a dry run changes nothing");
+    let bad = r#"record={"shape":{"type":"circle","center":{"x":0,"y":0},"radius":0}}"#;
+    assert_eq!(ecad(&["run", &project, "add_annotation", "page=1", bad]).status.code(), Some(2));
 }

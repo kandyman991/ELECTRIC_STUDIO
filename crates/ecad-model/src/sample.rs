@@ -541,3 +541,165 @@ pub fn library_overview() -> Result<Project> {
     }
     Ok(p)
 }
+
+/// An 8 x 4 pixel PNG (a two-colour mark): the sample company logo's picture.
+pub const LOGO_PNG: [u8; 80] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 4, 8, 6, 0, 0, 0, 179, 205, 126,
+    240, 0, 0, 0, 23, 73, 68, 65, 84, 120, 218, 99, 16, 209, 232, 249, 143, 140, 63, 244, 136, 160, 96, 6, 218, 43, 0,
+    0, 105, 115, 69, 97, 85, 20, 64, 35, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+pub const CAD_NOTES: crate::cad::LayerId = crate::cad::LayerId::from_u128(0xc01);
+pub const CAD_LOGO: crate::cad::LayerId = crate::cad::LayerId::from_u128(0xc02);
+pub const CAD_HIDDEN: crate::cad::LayerId = crate::cad::LayerId::from_u128(0xc03);
+pub const LOGO_BLOCK: crate::cad::BlockId = crate::cad::BlockId::from_u128(0xc10);
+/// The logo insert on page 1.
+pub const LOGO_INSERT: crate::cad::AnnotationId = crate::cad::AnnotationId::from_u128(0xc20);
+/// The annotation rectangle the horizontal dimension measures.
+pub const CAD_FRAME: crate::cad::AnnotationId = crate::cad::AnnotationId::from_u128(0xc21);
+
+/// The start circuit with native CAD geometry (C0): three layers (one hidden), every entity
+/// kind, a company logo block with an image and attributes, and dimensions. Positions below are
+/// millimetres from the sheet's lower-left corner.
+pub fn with_cad() -> Result<Project> {
+    use crate::cad::*;
+    use std::collections::BTreeMap;
+    let mut p = start_circuit()?;
+    let image = crate::product::Object::new(LOGO_PNG.to_vec());
+    let object = image.name();
+    p.apply(Command::AddObjects([(object.clone(), image)].into()))?;
+    let mut notes = Layer::new(CAD_NOTES, "Notes");
+    notes.color = [200, 30, 30];
+    notes.line_style = LineStyle::Dashed;
+    notes.order = 10;
+    let mut logo = Layer::new(CAD_LOGO, "Logo");
+    logo.color = [20, 40, 140];
+    logo.line_weight = 35;
+    logo.order = 20;
+    let mut hidden = Layer::new(CAD_HIDDEN, "Construction");
+    hidden.visible = false;
+    for l in [notes, logo, hidden] {
+        p.apply(Command::PutCadLayer(Box::new(l)))?;
+    }
+    let item = |shape| Item { shape, style: Style::default() };
+    let attribute = |at: Point, height: f64, default: &str, prompt: &str| AttributeDef {
+        at,
+        height,
+        default: default.into(),
+        prompt: prompt.into(),
+        visible: true,
+        align: Align::Left,
+    };
+    let block = Block {
+        id: LOGO_BLOCK,
+        name: "Company logo".into(),
+        description: "Logo with company name and drawing author".into(),
+        items: vec![
+            item(Shape::Rectangle { min: Point::new(0.0, 0.0), max: Point::new(60.0, 20.0) }),
+            item(Shape::Image { min: Point::new(2.0, 2.0), width: 32.0, height: 16.0, object, pixels: [8, 4] }),
+        ],
+        attributes: BTreeMap::from([
+            ("COMPANY".to_owned(), attribute(Point::new(36.0, 12.0), 3.5, "Example", "Company")),
+            ("DRAWN".to_owned(), attribute(Point::new(36.0, 5.0), 2.5, "", "Drawn by")),
+        ]),
+    };
+    p.apply(Command::PutCadBlock(Box::new(block)))?;
+    let on = |layer: Option<LayerId>| Style { layer, ..Style::default() };
+    let mut n = 0xc30;
+    let mut add = |p: &mut Project, id: Option<AnnotationId>, shape: Shape, style: Style| -> Result<()> {
+        n += 1;
+        let id = id.unwrap_or(AnnotationId::from_u128(n));
+        p.apply(Command::AddAnnotation(Box::new(Annotation { id, page: PAGE_1, shape, style, order: n as u64 })))
+            .map(|_| ())
+    };
+    // Sheet coordinates: millimetres from the sheet's lower-left corner.
+    let origin = p.sheet.origin;
+    let pt = |x: f64, y: f64| Point::new(origin.x + x, origin.y + y);
+    add(
+        &mut p,
+        Some(CAD_FRAME),
+        Shape::Rectangle { min: pt(250.0, 150.0), max: pt(330.0, 200.0) },
+        on(Some(CAD_NOTES)),
+    )?;
+    add(&mut p, None, Shape::Line { a: pt(250.0, 140.0), b: pt(330.0, 140.0) }, on(None))?;
+    add(
+        &mut p,
+        None,
+        Shape::Polyline { points: vec![pt(340.0, 150.0), pt(360.0, 170.0), pt(380.0, 150.0)], closed: false },
+        Style { color: Some([0, 120, 0]), line_weight: Some(50), ..on(Some(CAD_NOTES)) },
+    )?;
+    add(
+        &mut p,
+        None,
+        Shape::Arc { center: pt(290.0, 175.0), radius: 10.0, start: 0.0, end: 180.0 },
+        on(Some(CAD_NOTES)),
+    )?;
+    add(&mut p, None, Shape::Circle { center: pt(360.0, 190.0), radius: 8.0 }, on(Some(CAD_NOTES)))?;
+    add(
+        &mut p,
+        None,
+        Shape::Text {
+            at: pt(250.0, 205.0),
+            height: 3.5,
+            value: "Cabinet note".into(),
+            rotation: 0.0,
+            align: Align::Left,
+        },
+        on(Some(CAD_NOTES)),
+    )?;
+    add(
+        &mut p,
+        None,
+        Shape::Hatch {
+            boundary: vec![pt(255.0, 155.0), pt(275.0, 155.0), pt(275.0, 165.0), pt(255.0, 165.0)],
+            fill: Fill::Lines { angle: 45.0, spacing: 2.0 },
+        },
+        on(Some(CAD_NOTES)),
+    )?;
+    add(
+        &mut p,
+        None,
+        Shape::Hatch { boundary: vec![pt(305.0, 155.0), pt(325.0, 155.0), pt(315.0, 165.0)], fill: Fill::Solid },
+        Style { color: Some([150, 150, 150]), ..on(Some(CAD_NOTES)) },
+    )?;
+    let dimension = |kind, a, b, c, offset| Dimension {
+        kind,
+        a,
+        b,
+        c,
+        offset,
+        text_height: 2.5,
+        precision: 0,
+        text: None,
+        measures: None,
+    };
+    add(
+        &mut p,
+        None,
+        Shape::Dimension(Dimension {
+            measures: Some(CAD_FRAME),
+            ..dimension(DimensionKind::Horizontal, pt(250.0, 150.0), pt(330.0, 150.0), None, -20.0)
+        }),
+        on(Some(CAD_NOTES)),
+    )?;
+    add(
+        &mut p,
+        None,
+        Shape::Dimension(dimension(DimensionKind::Radius, pt(360.0, 190.0), pt(368.0, 190.0), None, 0.0)),
+        on(Some(CAD_NOTES)),
+    )?;
+    add(
+        &mut p,
+        Some(LOGO_INSERT),
+        Shape::Insert {
+            block: LOGO_BLOCK,
+            at: pt(340.0, 215.0),
+            rotation: 0.0,
+            scale: 1.0,
+            values: BTreeMap::from([("DRAWN".to_owned(), "Engineer".to_owned())]),
+        },
+        on(Some(CAD_LOGO)),
+    )?;
+    add(&mut p, None, Shape::Line { a: pt(20.0, 20.0), b: pt(400.0, 280.0) }, on(Some(CAD_HIDDEN)))?;
+    Ok(p)
+}

@@ -28,7 +28,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// The representative projects.
-pub const PROJECTS: [&str; 3] = ["conveyor", "reference", "synthetic"];
+pub const PROJECTS: [&str; 4] = ["conveyor", "reference", "synthetic", "cad"];
 
 /// The workloads, each run in a process of its own.
 pub const WORKLOADS: [&str; 8] = ["open", "save", "edit", "check", "netlist", "hash", "render", "pdf"];
@@ -60,6 +60,14 @@ impl Size {
         }
     }
 
+    /// Annotations and logo inserts in the `cad` project's large drawing (C0).
+    pub fn cad(self) -> (usize, usize) {
+        match self {
+            Size::Smoke => (2_000, 200),
+            Size::Full => (50_000, 5_000),
+        }
+    }
+
     /// Points in the synthetic project's generated underlay.
     pub fn underlay_points(self) -> usize {
         match self {
@@ -83,6 +91,7 @@ pub fn project(name: &str, size: Size, underlay: Option<&Path>) -> Result<Projec
         "conveyor" => ecad_model::conveyor::conveyor().map_err(err),
         "reference" => ecad_model::reference::reference_project().map_err(err),
         "scoped" => synthetic_project(size.copies(), true),
+        "cad" => cad_drawing(size),
         "synthetic" => {
             let mut p = synthetic(size.copies())?;
             let shapes = match underlay {
@@ -98,6 +107,75 @@ pub fn project(name: &str, size: Size, underlay: Option<&Path>) -> Result<Projec
         }
         _ => Err(format!("unknown project `{name}` ({})", PROJECTS.join(", "))),
     }
+}
+
+/// A large native CAD drawing (C0): the CAD sample with `n` mixed annotations (lines,
+/// polylines, circles, texts, hatches, dimensions) and `m` inserts of the logo block (a frame,
+/// an image and two attributes each) in a grid, all on page 1. Deterministic ids.
+pub fn cad_drawing(size: Size) -> Result<Project> {
+    use ecad_model::cad::{Annotation, AnnotationId, Dimension, DimensionKind, Fill, Shape, Style};
+    let (n, m) = size.cad();
+    let mut p = ecad_model::sample::with_cad().map_err(err)?;
+    let page = ecad_model::sample::PAGE_1;
+    let o = p.sheet.origin;
+    let mut commands = Vec::with_capacity(n + m);
+    for i in 0..n {
+        let x = o.x + 20.0 + (i % 100) as f64 * 3.8;
+        let y = o.y + 40.0 + ((i / 100) % 60) as f64 * 3.5;
+        let at = Point::new(x, y);
+        let shape = match i % 6 {
+            0 => Shape::Line { a: at, b: Point::new(x + 3.0, y + 2.0) },
+            1 => Shape::Polyline {
+                points: vec![at, Point::new(x + 1.0, y + 2.0), Point::new(x + 3.0, y)],
+                closed: false,
+            },
+            2 => Shape::Circle { center: at, radius: 1.2 },
+            3 => Shape::Text { at, height: 1.8, value: format!("N{i}"), rotation: 0.0, align: Default::default() },
+            4 => Shape::Hatch {
+                boundary: vec![at, Point::new(x + 3.0, y), Point::new(x + 3.0, y + 2.0)],
+                fill: if i % 12 == 4 { Fill::Solid } else { Fill::Lines { angle: 45.0, spacing: 0.5 } },
+            },
+            _ => Shape::Dimension(Dimension {
+                kind: DimensionKind::Aligned,
+                a: at,
+                b: Point::new(x + 3.0, y + 1.0),
+                c: None,
+                offset: 1.0,
+                text_height: 1.0,
+                precision: 1,
+                text: None,
+                measures: None,
+            }),
+        };
+        let id = AnnotationId(Uuid::from_u128(0xca_0000_0000 + i as u128));
+        commands.push(Command::AddAnnotation(Box::new(Annotation {
+            id,
+            page,
+            shape,
+            style: Style::default(),
+            order: i as u64,
+        })));
+    }
+    for j in 0..m {
+        let at = Point::new(o.x + 10.0 + (j % 20) as f64 * 20.0, o.y + 30.0 + (j / 20 % 25) as f64 * 10.0);
+        let shape = Shape::Insert {
+            block: ecad_model::sample::LOGO_BLOCK,
+            at,
+            rotation: (j % 4) as f64 * 90.0,
+            scale: 0.25,
+            values: BTreeMap::from([("DRAWN".to_owned(), format!("E{j}"))]),
+        };
+        let id = AnnotationId(Uuid::from_u128(0xcb_0000_0000 + j as u128));
+        commands.push(Command::AddAnnotation(Box::new(Annotation {
+            id,
+            page,
+            shape,
+            style: Style { layer: Some(ecad_model::sample::CAD_LOGO), ..Style::default() },
+            order: (n + j) as u64,
+        })));
+    }
+    p.apply(Command::Batch(commands)).map_err(err)?;
+    Ok(p)
 }
 
 /// The conveyor `copies` times over, as one project: a line of identical machines. Copy `k`
@@ -315,6 +393,7 @@ pub fn project_counts(p: &Project) -> Result<BTreeMap<String, serde_json::Value>
         ("contentHash", p.content_hash().map_err(err)?.into()),
     ]
     .into_iter()
+    .chain((!p.annotations.is_empty()).then(|| ("annotations", p.annotations.len().into())))
     .map(|(k, v): (&str, serde_json::Value)| (k.to_owned(), v))
     .collect())
 }

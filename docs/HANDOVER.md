@@ -14,7 +14,8 @@ merged PR.
   architectural issue needs a decision.
 - **Previously accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
 - **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
-- **Latest accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). **Next authorized milestone: C0 — CAD geometry model.** Production gates #39/#51/#61 remain mandatory.
+- **Latest accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). **Next authorized milestone: C1 — interactive CAD drawing tools, grips and snapping.** Start from updated main; C2 is not authorized by this decision. Production gates #39/#51/#61 remain mandatory.
+- **Previously accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51). M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
   M9 formally accepted on 30 Nov 2026: PR #53 merged at `e56bb67a` after all six exact-head checks passed at `40e774f1` and independent focused verification of F04. F01–F09 closed; D45–D48 preserved. PR #32 closed without merging. See "M9 final acceptance" below, [LIBRARY.md](LIBRARY.md) and [M9 reconciliation](M9_RECONCILIATION.md).
@@ -57,6 +58,26 @@ merged PR.
   M13 retrofit; shares `prepared_retrofit_original` and `retrofit::extension` with the M13
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
+
+## C0 native CAD geometry (accepted)
+
+- **Model:** `ecad_model::cad` (shapes, layers, styles and inheritance, blocks with attributes,
+  dimensions, transforms, bounds, limits); commands `PutCadLayer`, `RemoveCadLayer`,
+  `PutCadBlock`, `RemoveCadBlock`, `AddAnnotation`, `UpdateAnnotation`, `RemoveAnnotation`,
+  `SetCad`, applied out of line in `apply_cad`. Images in the M9 object store (object closure).
+  Sample `ecad_model::sample::with_cad`.
+- **Adapter:** `ecad_view::cad` (CADCraft layers, linetypes, blocks, `AttDef`/`Attrib`,
+  dimensions, hatches, images through `cadcraft_io::raster::decode`), `page_svg` (CADCraft SVG
+  exporter + physical size + embedded images), `export_notes`, `Formats::svg`,
+  `export-report.txt`, `images/` beside DXF/DWG.
+- **Persistence:** format 10, `cad.json`, page files' `annotations`, `load_cad`.
+- **Interfaces:** `registry/cad.rs` (3 queries, 8 edits, `add_cad_image` import not on MCP),
+  `ecad query`, `ecad export --only svg`, `ecad new-sample <dir> cad`, `session/cad.rs`
+  (`UiEvent::CadOp`), the app's CAD window. Benchmark project `cad`.
+- **Tests:** `ecad_model::cad::tests`, `crates/ecad-view/tests/cad.rs`, golden
+  `with_cad_page1.{dxf,png,svg}`, `ecad_project` format 10 test,
+  `tests/acceptance/tests/native_cad.rs`, cumulative `tests/acceptance/tests/lifecycle/cad.rs`.
+- **Accepted:** owner decisions D-C0-1–5, including frame/report PDF behavior for development only. F01–F05 closed. The remaining limitations in [C0_REVIEW.md](C0_REVIEW.md) and production requirements in #61 are not waived. C1 must retain model ownership, exact undo and electrical invariants; no arbitrary-angle rotation of projected dimensions or arbitrary generated-document overlays without an explicit validated policy.
 
 ## M16 functional modules (accepted)
 

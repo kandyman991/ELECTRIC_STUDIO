@@ -127,3 +127,20 @@ fn dxf_output_is_deterministic() {
     let p = start_circuit().unwrap();
     assert_eq!(ecad_view::page_dxf(&p, PAGE_1).unwrap(), ecad_view::page_dxf(&p, PAGE_1).unwrap());
 }
+
+/// C0: native CAD geometry (layers, every entity kind, a logo block with an image and
+/// attributes, dimensions) on the start circuit, as DXF, PNG and SVG.
+#[test]
+fn native_cad_annotations() {
+    let p = ecad_model::sample::with_cad().unwrap();
+    check(&p, "with_cad_page1");
+    let svg = ecad_view::page_svg(&p, PAGE_1).unwrap();
+    let path = golden("with_cad_page1.svg");
+    if updating() {
+        std::fs::write(&path, &svg).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (run with ECAD_UPDATE_GOLDEN=1)", path.display()));
+    assert!(svg == want, "with_cad_page1.svg differs from the golden file");
+}

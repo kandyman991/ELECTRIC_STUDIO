@@ -18,6 +18,7 @@ use ecad_model::{Command, Project};
 use serde_json::{Value, json};
 
 mod allocation;
+mod cad;
 pub mod documentation;
 pub mod layouts;
 pub mod lifecycle;
@@ -424,6 +425,12 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(documentation::DEFS)
         .chain(layouts::DEFS)
         .chain(modules::DEFS)
+        .chain(cad::DEFS)
+}
+
+/// A native CAD entry (C0).
+pub fn cad_operation(name: &str) -> bool {
+    cad::contains(name)
 }
 
 /// A functional module entry (M16).
@@ -559,6 +566,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if modules::contains(name) {
         return modules::query(p, name, args);
     }
+    if cad::contains(name) {
+        return cad::query(p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -637,6 +647,9 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     }
     if modules::contains(name) {
         return modules::lower(p, name, args);
+    }
+    if cad::contains(name) {
+        return changed(p, def, cad::lower(p, name, args)?);
     }
     if documentation::contains(name) {
         return changed(p, def, documentation::lower(ctx.dir.as_deref(), p, name, args)?);
