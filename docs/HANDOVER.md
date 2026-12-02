@@ -15,7 +15,7 @@ merged PR.
 - **Previously accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
 - **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
 - **Previously accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
-- **Latest accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **C2 — symbol and component geometry editors: implemented on branch `c2-geometry-editors`, awaiting independent review** ([evidence](C2_REVIEW.md)); not accepted, no later milestone authorized. Built from main `6efd0f7`. PR #65 remains separate; coordinate before shared library/geometry interface changes; MD4 remains deferred until C2 acceptance. Production gates #39/#51/#61 remain mandatory.
+- **Latest accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **C2 accepted:** [PR #67](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/67) merged at `9090983` on 2 Dec 2026. All six hosted checks passed on corrective head `449c9d0`; 671 Legion tests passed, zero failed, three ignored. D-C2-1–6 approved; the Windows manual checklist is deferred to #61 (not passed). [Evidence](C2_REVIEW.md). PR #65 remains separate; MD4 follows its verified acceptance. Production gates #39/#51/#61/#63 remain mandatory.
 - **Previously accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51). M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
@@ -60,7 +60,7 @@ merged PR.
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
-## C2 symbol and component geometry editors (implemented, awaiting independent review)
+## C2 symbol and component geometry editors (accepted)
 
 - **Model:** `symbol::Graphic` gains `Arc`, `Polyline`, `Rectangle`, `Filled`, `Field` (D-C2-1,
   no format change); `symbol_edit` (lossless `Graphic` ↔ `cad::Shape`, `SymbolDef::check`,
@@ -80,8 +80,8 @@ merged PR.
 - **Tests:** `tests/acceptance/tests/lifecycle/geometry.rs` (22-item cumulative scenario, MCP),
   `crates/ecad-cli/tests/geometry_worker.rs`, unit tests in each module. Fixtures in
   `tests/fixtures/c2/` are synthetic.
-- **Owner decisions requested:** D-C2-1…6 ([C2_REVIEW.md §8](C2_REVIEW.md)). Windows manual
-  checklist §10 unverified. #39/#51/#61/#63 open.
+- **Owner decisions:** D-C2-1–6 approved ([C2_REVIEW.md §8](C2_REVIEW.md)). Windows manual
+  checklist §10 explicitly deferred to #61, not passed. #39/#51/#61/#63 open.
 
 ## C1 interactive CAD tools (accepted)
 
@@ -105,6 +105,21 @@ merged PR.
 - **Tests:** `ecad_model::cad::geometry::tests`, `ecad_editor::cad::tests`,
   `tests/acceptance/tests/lifecycle/cad_tools.rs`, MCP and CLI extensions. Final corrected-source validation: 635 local tests passed; all six exact-head hosted checks passed.
 - **Open production gates:** Windows manual checklist (C1_REVIEW §6, deferred by owner to #61), PDF raster embedding (#61), qualified performance and dense drawing snap accuracy (#39/#51). D-C1-1/2 approved. C2 authorized.
+
+## MD1–MD3 manufacturer catalogue interoperability (acceptance on verified merge of PR #65)
+
+- Structured BMEcat 2005/ETIM 4.0–5.0 and ETIM xChange 2.0 full imports use the
+  contained M9 worker, exact manufacturer order numbers, source-only unknown data,
+  bounded ETIM 8.0/10.0 mappings, preview, conflicts, immutable revisions and
+  transactional reports. No automatic verification or asset download.
+- Independent review F01–F05 corrected on the C0-integrated branch. Local
+  formatting, strict Clippy and 621 tests passed (0 failed, 3 ignored); the
+  independent IXF audit and both real BMEcat catalogue reruns passed. Exact
+  hosted evidence and merge authorization are recorded in [PR #65](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/65).
+- [Review](MANUFACTURER_DATA_REVIEW.md), [guide](MANUFACTURER_IMPORT.md) and
+  [tracking issue #63](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/63).
+  MD4 follows verified acceptance of MD1–MD3. Real manufacturer xChange data is
+  unverified, the file-size limit remains 64 MiB, and mapping remains selective. #39/#51/#61 remain mandatory production gates.
 
 ## C0 native CAD geometry (accepted)
 

@@ -350,6 +350,14 @@ impl Session {
             }
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if matches!(
+            ecad_exchange::products::format_of(&name),
+            Ok(ecad_exchange::products::Format::Bmecat | ecad_exchange::products::Format::XChange)
+        ) {
+            self.message =
+                Some("Import manufacturer catalogues through Component library and review the products there".into());
+            return;
+        }
         let profile = ImportProfile { source: name.clone(), ..ImportProfile::default() };
         let parsed = match ecad_exchange::products::read(&bytes, &name, &profile) {
             Ok(p) => p,

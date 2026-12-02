@@ -1334,6 +1334,7 @@ dependencies = [
  "calamine",
  "ecad-isolation",
  "ecad-model",
+ "roxmltree",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
