@@ -618,6 +618,215 @@
         1396119503
       ],
       "workload": "pdf"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "loadedDevices": 2,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 22328,
+      "project": "cad",
+      "setupPeakKib": 21520,
+      "size": "smoke",
+      "timesNs": [
+        5493724,
+        5902392,
+        5571472
+      ],
+      "workload": "open"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "saved": true,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 21572,
+      "project": "cad",
+      "setupPeakKib": 19204,
+      "size": "smoke",
+      "timesNs": [
+        59498994,
+        10049068,
+        9187393
+      ],
+      "workload": "save"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "findings": 0,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 19348,
+      "project": "cad",
+      "setupPeakKib": 19224,
+      "size": "smoke",
+      "timesNs": [
+        184106,
+        50680,
+        43475
+      ],
+      "workload": "edit"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "errors": 0,
+        "findings": 0,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 19420,
+      "project": "cad",
+      "setupPeakKib": 19296,
+      "size": "smoke",
+      "timesNs": [
+        159127,
+        63896,
+        42622
+      ],
+      "workload": "check"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "unresolved": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 19276,
+      "project": "cad",
+      "setupPeakKib": 19276,
+      "size": "smoke",
+      "timesNs": [
+        20354,
+        6622,
+        4545
+      ],
+      "workload": "netlist"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "hash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 19572,
+      "project": "cad",
+      "setupPeakKib": 19208,
+      "size": "smoke",
+      "timesNs": [
+        7634623,
+        8014107,
+        7237445
+      ],
+      "workload": "hash"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "primitives": 12211,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 25852,
+      "project": "cad",
+      "setupPeakKib": 19156,
+      "size": "smoke",
+      "timesNs": [
+        18183772,
+        15120785,
+        15212360
+      ],
+      "workload": "render"
+    },
+    {
+      "counts": {
+        "annotations": 2212,
+        "contentHash": "sha256:94ced452f2a478ea402a0f31f61791353fb44dd92833eb0c9ea38afe657bc6f4",
+        "devices": 2,
+        "drawings": 4,
+        "nets": 3,
+        "nodes": 2,
+        "pages": 1,
+        "pdfNonEmpty": true,
+        "terminals": 4,
+        "underlayPoints": 0,
+        "wires": 3
+      },
+      "iterations": 3,
+      "peakKib": 27376,
+      "project": "cad",
+      "setupPeakKib": 19216,
+      "size": "smoke",
+      "timesNs": [
+        49063123,
+        50739550,
+        50048367
+      ],
+      "workload": "pdf"
     }
   ],
   "size": "smoke"

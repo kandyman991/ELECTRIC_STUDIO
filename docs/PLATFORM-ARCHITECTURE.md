@@ -681,6 +681,12 @@ application** (D37). Approved scope (D11, D37):
   implementation shows those functions aren't enough. No abstraction is introduced ahead of
   that evidence.
 
+As implemented in C0 ([NATIVE-CAD.md](NATIVE-CAD.md)): `ecad_model::cad` holds annotations,
+layers, blocks with attributes and dimensions as model data with their own commands;
+`ecad_view::cad` maps them onto CADCraft for rendering, PDF, DXF, DWG and SVG (CADCraft's own
+SVG exporter, D35); `cad.json`, page files and `objects/` store them (format 10). The symbols'
+`Graphic` keeps its format; symbol editing on the new geometry is C2.
+
 **Electrical semantics stay independent of geometry** (D37):
 
 - connectivity lives in terminals, nodes and wires (4.5), never in where lines touch;

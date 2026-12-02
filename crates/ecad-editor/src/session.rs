@@ -139,6 +139,13 @@ pub enum UiEvent {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// A native CAD edit (C0) named as the registry names it (`put_cad_layer`,
+    /// `add_annotation`, `transform_annotations` …): one undo step.
+    CadOp {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
     /// Open a functional module library folder (M16): its revisions become selectable.
     OpenModuleLibrary {
         path: PathBuf,
@@ -812,6 +819,8 @@ pub struct Frame {
     pub documentation: documentation::DocumentationInfo,
     /// The functional module panel (M16).
     pub modules: modules::ModulesInfo,
+    /// The native CAD panel (C0).
+    pub cad: cad::CadInfo,
     /// The window may close now.
     pub close: bool,
 }
@@ -903,6 +912,7 @@ pub struct Session {
     modules: modules::State,
 }
 
+pub mod cad;
 mod documentation;
 mod layouts;
 mod library;
@@ -1238,6 +1248,7 @@ impl Session {
             }
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
+            UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
             UiEvent::ModuleOp { op, args } => self.module_op(&op, &args),
             UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
             UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
@@ -1689,7 +1700,11 @@ impl Session {
             .and_then(|files| {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 for (name, bytes) in &files {
-                    std::fs::write(dir.join(name), bytes).map_err(|e| format!("{}: {e}", dir.join(name).display()))?;
+                    let path = dir.join(name);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                    }
+                    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 Ok(files.len())
             });
@@ -2214,6 +2229,7 @@ impl Session {
             lifecycle: self.lifecycle_info(),
             documentation: self.documentation_info(),
             modules: self.modules_info(),
+            cad: self.cad_info(),
             tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),
@@ -2665,15 +2681,15 @@ mod tests {
     }
 
     #[test]
-    fn drawings_are_exported_as_pdf_dxf_dwg_and_png() {
+    fn drawings_are_exported_as_pdf_dxf_dwg_png_and_svg() {
         let (dir, mut s) = session();
         let out = dir.path().join("drawings");
         s.handle(UiEvent::ExportDrawings { path: out.clone() });
         assert_eq!(
             s.frame(None, [0, 0, 0]).status,
-            format!("Wrote drawings.pdf and 3 page files to {}", out.display())
+            format!("Wrote drawings.pdf and 4 page files to {}", out.display())
         );
-        for name in ["drawings.pdf", "page-1.dxf", "page-1.dwg", "page-1.png"] {
+        for name in ["drawings.pdf", "page-1.dxf", "page-1.dwg", "page-1.png", "page-1.svg"] {
             assert!(std::fs::metadata(out.join(name)).is_ok_and(|m| m.len() > 1000), "{name}");
         }
     }

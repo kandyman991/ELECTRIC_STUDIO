@@ -10,6 +10,7 @@ workload.
 | `conveyor` | The M7 acceptance project (`ecad new-sample <dir> conveyor`): 50 devices, 6 pages. |
 | `reference` | The reference project (`ecad new-sample <dir> reference`). |
 | `synthetic` | The conveyor replicated as a line of machines, with an underlay behind page 1. `smoke`: 4 copies (200 devices, 24 pages), 20 000 underlay points. `full`: 40 copies (2 000 devices, 240 pages), 400 000 points. `--underlay <file>` uses a real DXF or DWG instead (local only, never committed). |
+| `cad` | Native CAD geometry (C0): the CAD sample with a large drawing on page 1, mixed lines, polylines, circles, texts, hatches and dimensions, plus repeated inserts of the logo block (frame, image, two attributes; turned and scaled). `smoke`: 2 000 annotations and 200 inserts. `full`: 50 000 annotations and 5 000 inserts. Rows count `annotations`. |
 
 Workloads: `open` (load from disk), `save`, `edit` (move a drawing, then run the checks, as the
 editor does), `check`, `netlist`, `hash`, `render` (every page's primitives), `pdf` (the whole

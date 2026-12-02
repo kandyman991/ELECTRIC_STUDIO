@@ -1143,6 +1143,10 @@ impl crate::Project {
                 out.entry(a.sha256.clone()).or_insert_with(|| format!("{}: {} `{}`", p.label(), a.role, a.name));
             }
         }
+        // Native CAD images (C0) live in the same object store.
+        for name in self.cad.image_objects(&self.annotations) {
+            out.entry(name).or_insert_with(|| "CAD: image".to_owned());
+        }
         out
     }
 

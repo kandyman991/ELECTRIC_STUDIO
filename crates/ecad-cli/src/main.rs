@@ -31,9 +31,9 @@ usage:
       --json    print the result as JSON instead
       --strict  fail on warnings too
   ecad export <project-dir> <out-dir> [--only <formats>] [--release]
-      Write drawings.pdf (all pages), a DXF, DWG and PNG per page, the reports as CSV,
+      Write drawings.pdf (all pages), a DXF, DWG, PNG and SVG per page, the reports as CSV,
       and the PLC channels as a TIA Portal tag table (tia-plc-tags.xlsx).
-      --only    a comma-separated subset of: pdf, dxf, dwg, png, reports
+      --only    a comma-separated subset of: pdf, dxf, dwg, png, svg, reports
       --release refuse unless the release validation passes; otherwise the export is a
                 draft (unreleased)
   ecad report <project-dir> <report>
@@ -48,7 +48,7 @@ usage:
       read in a separate worker process.
   ecad remove-underlay <project-dir> <page> [--apply]
       Take a page's underlay away.
-  ecad new-sample <project-dir> [start|contacts|potentials|terminals|plc|power|library|reference|conveyor]
+  ecad new-sample <project-dir> [start|contacts|potentials|terminals|plc|power|library|reference|conveyor|cad]
       Write a sample project (default: start).
   ecad numbering <project-dir> [--json]
       List the numbering policies, capacities, reserved and retired identifiers.
@@ -63,6 +63,9 @@ usage:
       Preview renumbering; nothing changes. Renumbering is a global operation: prepare it
       (`ecad prepare <dir> renumber_devices`), have it approved in the app, then apply it
       with `ecad apply`.
+  ecad query <project-dir> <query> [name=value...]
+      Run any query of the engineering registry and print its JSON (list_cad_layers,
+      list_annotations page=1, list_module_instances …).
   ecad run <project-dir> <operation> [name=value...] [--apply] [--json]
       Run any operation of the engineering registry (`ecad operations` lists them).
   ecad structure <project-dir> [--json]
@@ -128,7 +131,7 @@ found ambiguous mappings (kept apart, nothing merged) needs --accept-conversion.
 exit codes: 0 done, 1 check failed, 2 the command couldn't run";
 
 /// What `--only` can name.
-const PARTS: [&str; 5] = ["pdf", "dxf", "dwg", "png", "reports"];
+const PARTS: [&str; 6] = ["pdf", "dxf", "dwg", "png", "svg", "reports"];
 
 /// Say on stderr when a save is about to upgrade an older project's format.
 /// Before a save: say when it upgrades an older project's format, and refuse to save a
@@ -411,6 +414,7 @@ fn selection(only: Option<&str>) -> Result<(Formats, bool), String> {
             "dxf" => formats.dxf = true,
             "dwg" => formats.dwg = true,
             "png" => formats.png = true,
+            "svg" => formats.svg = true,
             "reports" => reports = true,
             other => return Err(format!("unknown format `{other}` in --only (use {})", PARTS.join(", "))),
         }
@@ -425,6 +429,9 @@ fn export(project: &Project, out: &Path, formats: Formats, reports: bool) -> Res
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let write = |name: &str, bytes: &[u8]| {
         let path = out.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("wrote {}", path.display());
         Ok::<(), String>(())
@@ -646,9 +653,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 Some("library") => sample::library_overview(),
                 Some("reference") => ecad_model::reference::reference_project(),
                 Some("conveyor") => ecad_model::conveyor::conveyor(),
+                Some("cad") => sample::with_cad(),
                 Some(other) => {
                     return Err(format!(
-                        "unknown sample `{other}` (use start, contacts, potentials, terminals, plc, power, library, reference, conveyor)"
+                        "unknown sample `{other}` (use start, contacts, potentials, terminals, plc, power, library, reference, conveyor, cad)"
                     ));
                 }
             }
@@ -741,6 +749,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         ["structure", dir] => {
             flags(&["--json"])?;
             structure(dir, a.json)
+        }
+        ["query", dir, name, kv @ ..] => {
+            flags(&["--json"])?;
+            let project = load(Path::new(dir))?;
+            let result = ecad_editor::registry::query(&project, name, &op_args(name, kv)?)?;
+            println!("{}", serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
         }
         ["requirements", dir, kv @ ..] => {
             flags(&["--json"])?;

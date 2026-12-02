@@ -261,6 +261,17 @@ record and its relative drawing are kept in `circuit-templates.json` (format 6).
 instantiation uses the existing registry, change preview, safety review and lifecycle gate.
 See [Circuit templates](CIRCUIT-TEMPLATES.md).
 
+## Native CAD geometry (C0)
+
+`ecad_model::cad` owns page annotations (line, polyline, arc, circle, rectangle, text, hatch,
+image, dimension, block insert), layers with attribute inheritance and a deterministic rendering
+order, and blocks with attributes, with validation and resource limits (cycles, nesting,
+expansion, points, text, image size). Eight commands with exact inverses edit them; none touches
+connectivity, devices or numbering. `ecad_view::cad` is the single mapping onto CADCraft entities
+for the screen, PNG, PDF, DXF, DWG and SVG (`page_svg`), with `export_notes` listing lossy
+conversions. Storage: `cad.json`, the page files' `annotations`, images in `objects/` (format
+10). See [Native CAD](NATIVE-CAD.md) and [C0_REVIEW.md](C0_REVIEW.md).
+
 ## Functional modules (M16)
 
 `ecad_model::modules` composes circuit templates into a machine unit: typed parameters,

@@ -588,6 +588,20 @@ pub enum Command {
     /// Functional module instances (M16): loading, adding (last in an instantiation batch,
     /// after what the module created), removing, and an explicit parameter or revision update.
     SetModuleInstances(crate::modules::Instances),
+    /// Native CAD (C0): layers, block definitions and page annotations. Graphics only: none of
+    /// these reads or changes connectivity, devices or numbering.
+    PutCadLayer(Box<crate::cad::Layer>),
+    RemoveCadLayer(crate::cad::LayerId),
+    PutCadBlock(Box<crate::cad::Block>),
+    RemoveCadBlock(crate::cad::BlockId),
+    AddAnnotation(Box<crate::cad::Annotation>),
+    UpdateAnnotation(Box<crate::cad::Annotation>),
+    RemoveAnnotation(crate::cad::AnnotationId),
+    /// Loading `cad.json` and the page files' annotations, validated together.
+    SetCad {
+        cad: Box<crate::cad::Cad>,
+        annotations: BTreeMap<crate::cad::AnnotationId, crate::cad::Annotation>,
+    },
     AddModuleInstance(Box<crate::modules::Instance>),
     RemoveModuleInstance(uuid::Uuid),
     UpdateModuleInstance(Box<crate::modules::Instance>),
@@ -898,6 +912,8 @@ pub enum ModelError {
     Template(#[from] crate::templates::TemplateError),
     #[error(transparent)]
     Module(#[from] crate::modules::ModuleError),
+    #[error(transparent)]
+    Cad(#[from] crate::cad::CadError),
     #[error("{0} is reserved: unreserve it first")]
     IdentifierReserved(String),
     #[error("{0} is retired: reclaim it first")]
@@ -1185,6 +1201,12 @@ pub struct Project {
     pub requirements: crate::requirements::Requirements,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub template_instances: crate::templates::Instances,
+    /// Native CAD layers and block definitions (C0, `cad.json`).
+    #[serde(default, skip_serializing_if = "crate::cad::Cad::is_empty")]
+    pub cad: crate::cad::Cad,
+    /// Graphical annotations on pages (C0; saved in the page files).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<crate::cad::AnnotationId, crate::cad::Annotation>,
     /// Functional module instances with their pinned definitions (M16, `modules.json`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub module_instances: crate::modules::Instances,
@@ -2073,6 +2095,14 @@ impl Project {
                 crate::templates::validate_instances(&instances)?;
                 Ok(Command::SetTemplateInstances(std::mem::replace(&mut self.template_instances, instances)))
             }
+            cmd @ (Command::PutCadLayer(_)
+            | Command::RemoveCadLayer(_)
+            | Command::PutCadBlock(_)
+            | Command::RemoveCadBlock(_)
+            | Command::AddAnnotation(_)
+            | Command::UpdateAnnotation(_)
+            | Command::RemoveAnnotation(_)
+            | Command::SetCad { .. }) => self.apply_cad(cmd),
             cmd @ (Command::SetModuleInstances(_)
             | Command::AddModuleInstance(_)
             | Command::RemoveModuleInstance(_)
@@ -2449,6 +2479,7 @@ impl Project {
                     || self.panels.contains_key(&id)
                     || self.underlays.contains_key(&id)
                     || self.documentation.pages.contains_key(&id)
+                    || self.annotations.values().any(|a| a.page == id)
                 {
                     return Err(ModelError::PageNotEmpty(name));
                 }

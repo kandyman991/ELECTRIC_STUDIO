@@ -270,7 +270,7 @@ pub fn regenerate(project: &Project, kind: &str) -> Option<Vec<u8>> {
         return ecad_reports::csv(project, name).ok().flatten().map(String::into_bytes);
     }
     if let Some(name) = kind.strip_prefix("drawings:") {
-        let formats = ecad_view::Formats { pdf: name.ends_with(".pdf"), dxf: false, dwg: false, png: false };
+        let formats = ecad_view::Formats { pdf: name.ends_with(".pdf"), ..ecad_view::Formats::NONE };
         return ecad_view::drawing_files(project, formats).ok()?.into_iter().find(|(n, _)| n == name).map(|(_, b)| b);
     }
     match kind {
@@ -288,7 +288,7 @@ pub fn issue_documents(project: &Project) -> Result<Vec<(String, String, Vec<u8>
         let stem = name.trim_end_matches(".csv");
         out.push((format!("reports/{name}"), format!("report:{stem}"), csv.into_bytes()));
     }
-    let formats = ecad_view::Formats { pdf: true, dxf: false, dwg: false, png: false };
+    let formats = ecad_view::Formats { pdf: true, ..ecad_view::Formats::NONE };
     for (name, bytes) in ecad_view::drawing_files(project, formats).map_err(|e| e.to_string())? {
         out.push((format!("drawings/{name}"), format!("drawings:{name}"), bytes));
     }
