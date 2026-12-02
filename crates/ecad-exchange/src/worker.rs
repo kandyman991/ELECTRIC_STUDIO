@@ -25,8 +25,9 @@
 //!
 //! In production there is no in-process parse: without a worker an import is refused.
 
-use crate::products::{HEADER_SEARCH, MAX_CELLS, MAX_COLUMNS, MAX_FILE, MAX_ROWS, Sheet, parse_workbook};
+use crate::products::{Format, HEADER_SEARCH, MAX_CELLS, MAX_COLUMNS, MAX_FILE, MAX_ROWS, Sheet, parse_workbook};
 use ecad_isolation::Limits;
+use ecad_model::catalogue::Parsed;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -34,6 +35,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub const WORKER_ARG: &str = "--table-worker";
+const BMECAT_ARG: &str = "--catalogue=bmecat";
+const XCHANGE_ARG: &str = "--catalogue=xchange";
+
+fn catalogue_format(args: &[String]) -> Option<Format> {
+    args.iter().find_map(|arg| match arg.as_str() {
+        BMECAT_ARG => Some(Format::Bmecat),
+        XCHANGE_ARG => Some(Format::XChange),
+        _ => None,
+    })
+}
 /// The whole exchange with the worker: request, parse, reply, exit.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// The reply's bytes; see [`MAX_TEXT`] for the text it carries.
@@ -92,9 +103,15 @@ pub fn serve_if_asked() -> Option<i32> {
         return Some(misbehave_for_test(&kind, &contained));
     }
     Some(match contained {
-        Ok(_) => serve(std::io::stdin().lock(), std::io::stdout().lock()),
+        Ok(_) => serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogue_format(&rest)),
         Err(why) => {
-            let reply = serde_json::json!({ "error": format!("the import worker can't be contained here ({why}): workbook import refused; save the sheet as CSV") });
+            let advice = if catalogue_format(&rest).is_some() {
+                "manufacturer catalogue import refused"
+            } else {
+                "workbook import refused; save the sheet as CSV"
+            };
+            let reply =
+                serde_json::json!({ "error": format!("the import worker can't be contained here ({why}): {advice}") });
             let mut out = std::io::stdout().lock();
             let _ = serde_json::to_writer(&mut out, &reply);
             let _ = out.flush();
@@ -149,6 +166,34 @@ pub fn read_workbook(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
     }
 }
 
+/// Parse one structured catalogue with the same containment as workbook imports.
+pub fn read_catalogue(
+    bytes: &[u8],
+    format: Format,
+    cancel: Option<std::sync::Arc<AtomicBool>>,
+) -> Result<Parsed, String> {
+    let arg = match format {
+        Format::Bmecat => BMECAT_ARG,
+        Format::XChange => XCHANGE_ARG,
+        _ => return Err("not a manufacturer catalogue".into()),
+    };
+    if bytes.len() > MAX_FILE {
+        return Err(format!("catalogue exceeds {} MiB; ask for a smaller full export", MAX_FILE >> 20));
+    }
+    if !supported() {
+        return Err("manufacturer catalogue import requires Windows or Linux worker containment".into());
+    }
+    if cancel.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("the import was cancelled".into());
+    }
+    let program = worker().ok_or("no import worker is set: manufacturer catalogue import refused")?;
+    let bounds =
+        Bounds { max_reply: crate::manufacturer::MAX_REPLY, args: vec![arg.into()], cancel, ..Bounds::default() };
+    let parsed = run_checked(&program, bytes, &bounds, parse_reply::<Parsed>)?;
+    crate::manufacturer::check(&parsed)?;
+    Ok(parsed)
+}
+
 /// The parent's bounds on one exchange (smaller in tests).
 #[derive(Clone, Debug)]
 pub struct Bounds {
@@ -177,7 +222,7 @@ impl Default for Bounds {
     }
 }
 
-fn serve(mut input: impl Read, mut output: impl Write) -> i32 {
+fn serve(mut input: impl Read, mut output: impl Write, format: Option<Format>) -> i32 {
     let mut request = Vec::new();
     if input.by_ref().take(MAX_FILE as u64 + 1).read_to_end(&mut request).is_err() {
         return 2;
@@ -187,6 +232,19 @@ fn serve(mut input: impl Read, mut output: impl Write) -> i32 {
     }
     let (reply, code) = if request.len() > MAX_FILE {
         (serde_json::json!({ "error": "the file is too big" }), 4)
+    } else if let Some(format) = format {
+        // Serialize directly to the supervised pipe, without duplicating a complete reply.
+        let result = crate::manufacturer::parse(&request, format);
+        let reply = match &result {
+            Ok(parsed) => Reply { ok: Some(parsed), error: None },
+            Err(why) => Reply { ok: None, error: Some(why.chars().take(2000).collect()) },
+        };
+        return match serde_json::to_writer(&mut output, &reply)
+            .and_then(|()| output.flush().map_err(serde_json::Error::io))
+        {
+            Ok(()) => 0,
+            Err(_) => 2,
+        };
     } else {
         // Admitted again here, in full: the worker trusts nothing it is sent.
         match crate::products::admit_workbook(&request)
@@ -325,23 +383,29 @@ pub fn check_sheets(sheets: &[Sheet]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_reply(reply: &[u8]) -> Result<Vec<Sheet>, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Reply {
-        ok: Option<Vec<Sheet>>,
-        error: Option<String>,
-    }
-    let r: Reply =
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reply<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ok: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn parse_reply<T: serde::de::DeserializeOwned>(reply: &[u8]) -> Result<T, String> {
+    let r: Reply<T> =
         serde_json::from_slice(reply).map_err(|_| "the import worker gave a reply that isn't one".to_owned())?;
     match (r.ok, r.error) {
-        (Some(sheets), None) => match check_sheets(&sheets) {
-            Ok(()) => Ok(sheets),
-            Err(_) => Err("the import worker's reply is out of bounds".into()),
-        },
+        (Some(value), None) => Ok(value),
         (None, Some(e)) => Err(e.chars().take(2000).collect()),
         _ => Err("the import worker gave a reply that isn't one".into()),
     }
+}
+
+fn workbook_reply(reply: &[u8]) -> Result<Vec<Sheet>, String> {
+    let sheets: Vec<Sheet> = parse_reply(reply)?;
+    check_sheets(&sheets).map_err(|_| "the import worker's reply is out of bounds".to_owned())?;
+    Ok(sheets)
 }
 
 /// What one exchange produced, before the reply is parsed: the raw reply and how the worker
@@ -354,13 +418,22 @@ pub struct Exchange {
 
 /// One exchange with the worker `program`, within `bounds`: the sheets, or why not.
 pub fn run(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Result<Vec<Sheet>, String> {
+    run_checked(program, bytes, bounds, workbook_reply)
+}
+
+fn run_checked<T>(
+    program: &std::path::Path,
+    bytes: &[u8],
+    bounds: &Bounds,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
     let x = exchange(program, bytes, bounds)?;
     let reply = x.reply?;
     match x.exit {
         Some(e) if e.success => {}
         Some(e) => {
             // The worker's own explanation, when it gave one, for a refusal it reported.
-            if let Err(why) = parse_reply(&reply)
+            if let Err(why) = parse(&reply)
                 && why.contains("can't be contained")
             {
                 return Err(why);
@@ -372,7 +445,7 @@ pub fn run(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Result<V
     if reply.is_empty() {
         return Err("the import worker gave no reply".into());
     }
-    parse_reply(&reply)
+    parse(&reply)
 }
 
 /// The supervised exchange: start, write, read, wait, kill, reap, clean up — all bounded.
@@ -411,7 +484,7 @@ pub fn exchange(program: &std::path::Path, bytes: &[u8], bounds: &Bounds) -> Res
             break Err("the import was cancelled".into());
         }
         if left().is_zero() {
-            break Err(format!("the workbook took over {} s to read; stopped", bounds.deadline.as_secs()));
+            break Err(format!("the import took over {} s to read; stopped", bounds.deadline.as_secs()));
         }
         let got = rx.recv_timeout(left().min(Duration::from_millis(20)));
         reader_done |= got.is_ok();
@@ -479,11 +552,11 @@ mod tests {
 
     #[test]
     fn replies_are_untrusted() {
-        assert!(parse_reply(b"{}").is_err());
-        assert!(parse_reply(b"not json").is_err());
-        assert!(parse_reply(br#"{"ok":[],"extra":1}"#).is_err());
-        assert_eq!(parse_reply(br#"{"error":"bad"}"#).unwrap_err(), "bad");
-        assert_eq!(parse_reply(br#"{"ok":[]}"#).unwrap(), vec![]);
+        assert!(workbook_reply(b"{}").is_err());
+        assert!(workbook_reply(b"not json").is_err());
+        assert!(workbook_reply(br#"{"ok":[],"extra":1}"#).is_err());
+        assert_eq!(workbook_reply(br#"{"error":"bad"}"#).unwrap_err(), "bad");
+        assert_eq!(workbook_reply(br#"{"ok":[]}"#).unwrap(), vec![]);
         // Aggregate text over the bound.
         let big = crate::products::Cell::text(&"x".repeat(1 << 20));
         let rows: Vec<(usize, Vec<crate::products::Cell>)> = (1..=65).map(|i| (i, vec![big.clone()])).collect();
@@ -493,7 +566,7 @@ mod tests {
     #[test]
     fn the_worker_side_admits_again() {
         let mut out = Vec::new();
-        assert_eq!(serve(&b"PK\x03\x04 nope"[..], &mut out), 0);
-        assert!(parse_reply(&out).is_err());
+        assert_eq!(serve(&b"PK\x03\x04 nope"[..], &mut out, None), 0);
+        assert!(workbook_reply(&out).is_err());
     }
 }

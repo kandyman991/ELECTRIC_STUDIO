@@ -12,6 +12,7 @@
 
 pub mod archive;
 pub mod csv;
+mod manufacturer;
 pub mod package;
 pub mod products;
 pub mod tia;

@@ -68,6 +68,8 @@ my-library/
 
 ## Imports (`ecad-exchange`: `products.rs`, `csv.rs`, `zipsafe.rs`, `worker.rs`; `ecad-model`: `catalogue.rs`)
 
+For BMEcat XML and ETIM xChange JSON, see [Manufacturer catalogue import](MANUFACTURER_IMPORT.md).
+
 1. **Read** CSV (`,` `;` or tab; UTF-8, UTF-16, Windows-1252, decoding losses reported) or
    Excel (`.xlsx`, `.xlsm`) into neutral candidates: no ids, no matching. Column titles are
    recognised in English, Italian, German and French, or mapped by the profile; the header is

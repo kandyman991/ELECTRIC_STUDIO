@@ -1,0 +1,54 @@
+{
+  "SchemaVersion": "2.0",
+  "CatalogueId": "Demo-20",
+  "CatalogueVersion": "1.0",
+  "CatalogueType": "FULL",
+  "CatalogueValidityStart": "2026-12-01",
+  "Language": ["en-GB", "it-IT"],
+  "Supplier": [{
+    "SupplierName": "Different Distributor",
+    "SupplierIdGln": "9876543210982",
+    "Product": [{
+      "ProductIdentification": {
+        "ManufacturerName": "Demo Manufacturer",
+        "ManufacturerProductNumber": "00017",
+        "ManufacturerIdGln": "0123456789012",
+        "ProductGtin": ["04012345678901"]
+      },
+      "ProductDetails": {
+        "ProductDescriptions": [
+          {"DescriptionLanguage":"it-IT","MinimalProductDescription":"Interruttore"},
+          {"DescriptionLanguage":"en-GB","MinimalProductDescription":"Example breaker"}
+        ]
+      },
+      "EtimClassification": [{
+        "EtimReleaseVersion": "10.0",
+        "EtimClassCode": "EC000042",
+        "EtimClassVersion": 9,
+        "EtimFeatures": [
+          {"EtimFeatureCode":"EF000227","EtimValueNumeric":"16"},
+          {"EtimFeatureCode":"EF000228","EtimValueNumeric":"230"},
+          {"EtimFeatureCode":"EF008618","EtimValueNumeric":"2"},
+          {"EtimFeatureCode":"EF005474","EtimValueCode":"EV006405"},
+          {"EtimFeatureCode":"EF000416","EtimValueRangeLower":"50","EtimValueRangeUpper":"60"}
+        ]
+      }],
+      "ProductRelations": [{
+        "RelationType": "ACCESSORY",
+        "RelatedProducts": [{"RelatedManufacturerProductNumber":"00018","RelatedProductQuantity":1}]
+      }],
+      "ProductAttachments": [{
+        "AttachmentType": "ATX012",
+        "AttachmentDetails": [{"AttachmentUri":"https://example.invalid/datasheet.pdf"}]
+      }],
+      "TradeItem": [{
+        "ItemIdentification": {"SupplierItemNumber":"00092","ItemGtin":["09876543210982"]},
+        "Ordering": {"OrderUnit":"C62","MinimumOrderQuantity":"1","OrderStepSize":"1"},
+        "Pricing": [{"PriceQuantity":"1","PriceUnit":"C62"}],
+        "PackagingUnit": [{
+          "PackagingIdentification": {"PackagingGtin":["09876543210012"],"PackagingTypeCode":"BX"}
+        }]
+      }]
+    }]
+  }]
+}

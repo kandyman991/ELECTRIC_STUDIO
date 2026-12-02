@@ -2131,7 +2131,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Import list");
-                    ui.add(egui::TextEdit::singleline(&mut f.import_path).hint_text("file.csv or .xlsx").desired_width(160.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.import_path).hint_text("CSV, Excel, XML or JSON").desired_width(160.0));
                     ui.add(egui::TextEdit::singleline(&mut f.source).hint_text("source").desired_width(100.0));
                     if ui.button("Preview").clicked() {
                         events.push(UiEvent::LibraryImport {

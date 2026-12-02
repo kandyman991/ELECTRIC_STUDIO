@@ -194,6 +194,10 @@ impl Candidate {
 /// What a parser read from a file, before any matching.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Parsed {
+    /// Structured manufacturer catalogues supply exact manufacturer order numbers.
+    /// Their trade identifiers and historical aliases cannot establish identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manufacturer_catalogue: bool,
     pub candidates: Vec<Candidate>,
     /// Rows left out by the parser, with why.
     pub rejected: Vec<Rejected>,
@@ -526,8 +530,41 @@ pub fn plan_import(
         warnings: parsed.notes.clone(),
     };
     let mut claimed: BTreeMap<ProductId, usize> = BTreeMap::new();
+    let mut exact_numbers = BTreeMap::<_, Vec<_>>::new();
+    let mut similar_numbers = BTreeMap::<_, Vec<_>>::new();
+    let mut named_makers = BTreeMap::<String, BTreeSet<_>>::new();
+    let mut new_maker_positions = BTreeMap::new();
+    if parsed.manufacturer_catalogue {
+        for maker in cat.manufacturers.values() {
+            for name in std::iter::once(&maker.name).chain(&maker.aliases) {
+                named_makers.entry(crate::product::normalise_maker(name)).or_default().insert(maker.id);
+            }
+        }
+        for p in cat.products.values() {
+            exact_numbers.entry((p.manufacturer_id, p.number.as_str())).or_default().push(p.id);
+            similar_numbers.entry((p.manufacturer_id, normalise_number(&p.number))).or_default().push(p);
+        }
+    }
+    let mut duplicates = BTreeSet::new();
+    if parsed.manufacturer_catalogue {
+        let mut first = BTreeMap::new();
+        for c in &parsed.candidates {
+            let maker = crate::product::normalise_maker(&c.manufacturer);
+            if let Some(matches) = named_makers.get(&maker)
+                && matches.len() == 1
+                && let Some(id) = matches.first()
+                && let Some(previous) = first.insert((*id, c.number()), c.row)
+            {
+                duplicates.extend([previous, c.row]);
+            }
+        }
+    }
     for c in &parsed.candidates {
         let reject = |plan: &mut ImportPlan, why: String| plan.rejected.push(Rejected { row: c.row, why });
+        if duplicates.contains(&c.row) {
+            reject(&mut plan, "duplicate manufacturer order number after manufacturer alias resolution".into());
+            continue;
+        }
         let number = c.number();
         let maker_text = if c.manufacturer.trim().is_empty() {
             profile.manufacturer.clone().unwrap_or_default()
@@ -538,22 +575,37 @@ pub fn plan_import(
         let maker: Option<Manufacturer> = if maker_text.trim().is_empty() {
             None
         } else {
-            let known: Vec<&Manufacturer> = cat
-                .makers_named(&maker_text)
-                .into_iter()
-                .chain(plan.new_manufacturers.iter().filter(|m| m.answers_to(&maker_text)))
-                .collect();
+            let normalized = crate::product::normalise_maker(&maker_text);
+            let known: Vec<&Manufacturer> = if parsed.manufacturer_catalogue {
+                named_makers
+                    .get(&normalized)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| {
+                        cat.manufacturers.get(id).or_else(|| {
+                            let position = new_maker_positions.get(id)?;
+                            plan.new_manufacturers.get(*position)
+                        })
+                    })
+                    .collect()
+            } else {
+                cat.makers_named(&maker_text)
+                    .into_iter()
+                    .chain(plan.new_manufacturers.iter().filter(|m| m.answers_to(&maker_text)))
+                    .collect()
+            };
             match known.as_slice() {
                 [one] => Some((*one).clone()),
                 [] => {
                     let m = Manufacturer {
-                        id: ManufacturerId(derived(
-                            cat.id,
-                            &["manufacturer", &crate::product::normalise_maker(&maker_text)],
-                        )),
+                        id: ManufacturerId(derived(cat.id, &["manufacturer", &normalized])),
                         name: maker_text.trim().to_owned(),
                         aliases: Vec::new(),
                     };
+                    if parsed.manufacturer_catalogue {
+                        named_makers.entry(normalized).or_default().insert(m.id);
+                        new_maker_positions.insert(m.id, plan.new_manufacturers.len());
+                    }
                     plan.new_manufacturers.push(m.clone());
                     Some(m)
                 }
@@ -578,7 +630,9 @@ pub fn plan_import(
             (!c.source_key.is_empty()).then(|| state.and_then(|s| s.keys.get(&c.source_key)).copied()).flatten();
         let mut found: Vec<ProductId> = Vec::new();
         let mut renumbered = None;
-        if let Some(id) = by_key {
+        if parsed.manufacturer_catalogue {
+            found.extend(exact_numbers.get(&(maker_id, number.as_str())).into_iter().flatten().copied());
+        } else if let Some(id) = by_key {
             if cat.products.contains_key(&id) {
                 found.push(id);
             } else {
@@ -640,8 +694,16 @@ pub fn plan_import(
                 // Likely duplicates: the same maker's number written differently.
                 let norm = normalise_number(&number);
                 if !norm.is_empty() {
-                    for p in cat.products.values().filter(|p| p.manufacturer_id == maker_id) {
-                        if normalise_number(&p.number) == norm && p.number != number {
+                    let similar: Vec<&Part> = if parsed.manufacturer_catalogue {
+                        similar_numbers.get(&(maker_id, norm)).into_iter().flatten().take(10).copied().collect()
+                    } else {
+                        cat.products
+                            .values()
+                            .filter(|p| p.manufacturer_id == maker_id && normalise_number(&p.number) == norm)
+                            .collect()
+                    };
+                    for p in similar {
+                        if p.number != number {
                             plan.likely_duplicates.push(LikelyDuplicate {
                                 row: c.row,
                                 number: number.clone(),
@@ -693,7 +755,26 @@ pub fn plan_import(
                 }
                 let base = state.and_then(|s| s.imported.get(&id)).and_then(|o| cat.snapshots.get(o));
                 let ours = ours_part.fields();
-                let merge: Merge = merge3(base, &ours, &theirs, true);
+                let mut merge = merge3(base, &ours, &theirs, true);
+                if parsed.manufacturer_catalogue {
+                    // Verification can be added without editing the value against the last
+                    // import. A changed verified field still requires an explicit decision.
+                    merge.taken.retain(|key| {
+                        if !ours_part.is_verified(key) {
+                            return true;
+                        }
+                        let previous = ours.get(key).cloned();
+                        merge.fields.extend(previous.clone().map(|value| (key.clone(), value)));
+                        merge.conflicts.push(crate::product::Conflict {
+                            field: key.clone(),
+                            base: base.and_then(|b| b.get(key)).cloned(),
+                            ours: previous,
+                            theirs: theirs.get(key).cloned(),
+                        });
+                        false
+                    });
+                    merge.conflicts.sort_by(|a, b| a.field.cmp(&b.field));
+                }
                 let choices: BTreeMap<String, Choice> = merge
                     .conflicts
                     .iter()

@@ -452,6 +452,8 @@ fn row(
 pub enum Format {
     Csv,
     Workbook,
+    Bmecat,
+    XChange,
 }
 
 pub fn format_of(file_name: &str) -> Result<Format, String> {
@@ -460,16 +462,26 @@ pub fn format_of(file_name: &str) -> Result<Format, String> {
     match ext.as_str() {
         "csv" | "txt" | "tsv" => Ok(Format::Csv),
         "xlsx" | "xlsm" => Ok(Format::Workbook),
+        "xml" => Ok(Format::Bmecat),
+        "json" => Ok(Format::XChange),
         "xls" | "xlsb" | "ods" => Err(format!(
             "`.{ext}` files aren't read (binary and other workbook formats stay out of the import path): save it as .xlsx or .csv"
         )),
-        _ => Err(format!("`{file_name}`: use a .csv, .txt, .tsv, .xlsx or .xlsm file")),
+        _ => {
+            Err(format!("`{file_name}`: use a .csv, .txt, .tsv, .xlsx, .xlsm, BMEcat .xml or ETIM xChange .json file"))
+        }
     }
 }
 
 /// Read a list (`file_name` decides the format) with `profile`.
 pub fn read(bytes: &[u8], file_name: &str, profile: &ImportProfile) -> Result<Parsed, String> {
     match format_of(file_name)? {
+        format @ (Format::Bmecat | Format::XChange) => {
+            if !profile.kind.is_commercial() {
+                return Err("manufacturer catalogues require a commercial product import profile".into());
+            }
+            crate::worker::read_catalogue(bytes, format, None)
+        }
         Format::Csv => {
             let (text, notes) = csv::decode(bytes, &csv::LIMITS).map_err(|e| e.to_string())?;
             let rows = csv::records(&text, csv::detect_separator(&text), &csv::LIMITS).map_err(|e| e.to_string())?;

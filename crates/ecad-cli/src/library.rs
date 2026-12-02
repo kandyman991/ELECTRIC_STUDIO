@@ -21,7 +21,7 @@ pub const USAGE: &str = "\
   ecad library show <library-dir> [<product>] [--json]
       The library's products, or one product with its revision, provenance and verification.
   ecad library search <library-dir> <words>... [--json]
-  ecad library import <library-dir> <list.csv|.xlsx> --source <name> [--manufacturer <m>]
+  ecad library import <library-dir> <list.csv|.xlsx|.xml|.json> --source <name> [--manufacturer <m>]
         [--sheet <s>] [--header-row <n>] [--map <title>=<field>]... [--kind generic|custom]
         [--decimal comma|point] [--drop-unknown] [--decide <product>/<field>=ours|theirs]...
         [--same <row>=same:<product>]... [--apply --expect <plan-hash>] [--json]
