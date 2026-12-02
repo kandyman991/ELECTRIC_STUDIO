@@ -1,9 +1,8 @@
 # C1 interactive CAD tools: review evidence
 
-Status: **implemented and locally validated; hosted CI on the PR's exact head is reported in the
-PR conversation. Not formally accepted.** C1 stops at the independent milestone review boundary.
+Status: **formally accepted 2 Dec 2026**, PR #66 merged at `781e410`, validated head `0b15592`. See §11 for final acceptance and owner-approved Windows manual deferral.
 
-- C2 and AI1 are not started. Manufacturer data (PR #65) is untouched.
+- C2 authorized, not started. AI1 not started. Manufacturer data (PR #65) remains separate; MD4 deferred until C2 acceptance.
 - Production gates [#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39),
   [#51](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/51) and
   [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61) remain open. C1 does not make
@@ -149,7 +148,7 @@ Ordinary implementation decisions taken:
 - Mirroring is refused (the model has uniform scale only), not approximated.
 - Copying a dimension whose measured geometry isn't copied makes the copy free.
 
-**Owner decisions requested:**
+**Owner decisions (approved 2 Dec 2026; see §11):**
 
 - **D-C1-1. Stale dimensions block release.** Implemented: `stale-dimension` is a *warning* in
   the checks (editing continues) and a *blocker* in the common release gate (all release paths).
@@ -168,7 +167,7 @@ Ordinary implementation decisions taken:
 
 No new project format, no persistence change, no security boundary change.
 
-## 6. Manual Windows acceptance checklist (unverified)
+## 6. Manual Windows acceptance checklist (unverified; owner-deferred to #61)
 
 Not executed: no Windows desktop session was available. Each item is **unverified** until a
 person runs it on Windows with `electric-studio` and the conveyor sample (`ecad new-sample <dir>
@@ -289,3 +288,28 @@ Final corrected-source workspace validation on the Legion, 2026-12-02:
 `cargo test --workspace --locked --no-fail-fast`: 635 passed, 0 failed, 3 ignored
 across 58 suites. The cumulative CAD acceptance also passed in this run.
 Exact-head hosted CI is required before merge; no acceptance or release gate is waived.
+
+
+## 11. Formal acceptance — 2 Dec 2026
+
+PR #66 merged at `781e410e83b932c3f8630340f11f81f608e2c051`, exact reviewed head
+`0b155923934267cbbd983742aa26dc65365123b0`. Independent review F01–F08 and CI230
+dimension association correction resolved. Local validation 635 passed, 0 failed,
+3 ignored, 58 suites; original failing test passed 8 additional repetitions.
+[CI #231](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46920029474)
+and [Windows build #211](https://github.com/kandyman991/ELECTRIC_STUDIO/actions/runs/46920029562)
+completed successfully, all six checks on that exact head. Since the merge's parent
+main was the tested branch's base, the merged source is identical to that head.
+
+[Owner decision record](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825):
+- D-C1-1 approved: stale dimensions warn during editing and block common release.
+- D-C1-2 approved: supported edits carry measuring dimensions atomically, respecting
+  locks and exact undo; ambiguous dimensions stay free and unsupported following
+  becomes stale. No persistent feature associativity claimed.
+- Manual Windows checklist explicitly deferred to mandatory production gate #61.
+  Compilation and automated Windows tests passed; GUI acceptance has not been run.
+
+C1 technical acceptance is not manufacturing or production acceptance. The outstanding
+checklist, PDF raster fidelity, dense snap completeness/latency and qualified resource
+tests remain tracked in #61/#39/#51. No production gate waived. C2 is authorized from
+accepted main; PR #65 remains a separate manufacturer-data track; MD4 waits for C2.

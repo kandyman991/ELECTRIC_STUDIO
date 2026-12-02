@@ -14,7 +14,8 @@ merged PR.
   architectural issue needs a decision.
 - **Previously accepted milestone:** M13 incremental schematic generation, PR #58 merged at `b06c548` (M12 circuit templates before it, PR #57 at `2caa580`). See [M13 review](M13_REVIEW.md).
 - **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
-- **Latest accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). **C1 — interactive CAD drawing tools, grips and snapping — implemented on `c1-interactive-cad-tools`, awaiting independent review** ([evidence](C1_REVIEW.md)); not accepted. C2 is not authorized. Production gates #39/#51/#61 remain mandatory.
+- **Previously accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
+- **Latest accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **Next authorized milestone: C2 — symbol and component geometry editors.** Start from updated main. PR #65 remains separate; coordinate before shared library/geometry interface changes; MD4 remains deferred until C2 acceptance. Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51). M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
   S1 — baselines, engineering states and change impact; PR #54 merged at `0005f0c` and formally accepted on 30 Nov 2026. All six exact-head checks passed at `7963ee3`; F01–F09 closed. See "S1 final acceptance" below.
@@ -59,7 +60,7 @@ merged PR.
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
-## C1 interactive CAD tools (implemented, awaiting review)
+## C1 interactive CAD tools (accepted)
 
 - **Model:** `ecad_model::cad::geometry` (curves, key points, click areas, intersections,
   perpendicular feet, grips, dimension status, `follow`, `reconcile`), `Project::stale_dimensions`,
@@ -71,17 +72,16 @@ merged PR.
 - **Interfaces:** registry `annotation_details`, `copy_annotations`, `edit_annotation_grip`,
   `align_annotations`, `distribute_annotations`, `reconcile_dimension`, `detach_dimension`
   (edits are MCP proposals only); `transform_annotations` now carries measuring dimensions
-  (D-C1-2, owner decision requested). Session `UiEvent::{Tool "cad:…", CadSettings, CadInput,
+  (D-C1-2, owner approved). Session `UiEvent::{Tool "cad:…", CadSettings, CadInput,
   CadSelect, Modifiers}`, `KeyName::Enter`, `Frame.cad`, `Frame.images`, `Session::image_rgba`.
-- **Rules and exports:** `stale-dimension` (check warning, release blocker; D-C1-1 requested),
+- **Rules and exports:** `stale-dimension` (check warning, release blocker; D-C1-1 approved),
   export notes list stale dimensions; `ecad_view::canvas_images`, `image_rgba`.
 - **App:** CAD window (palette, typed coordinates, snaps, layers with active layer and order,
   properties, align/distribute, stale list), overlays, canvas raster images, shortcuts
   (L, P, C, T, D, Enter, F3, F8; R and M with an annotation selection).
 - **Tests:** `ecad_model::cad::geometry::tests`, `ecad_editor::cad::tests`,
-  `tests/acceptance/tests/lifecycle/cad_tools.rs`, MCP and CLI extensions. 629 local tests.
-- **Open:** Windows manual checklist (C1_REVIEW §6), PDF raster embedding (#61), qualified
-  performance (#39/#51), D-C1-1 and D-C1-2.
+  `tests/acceptance/tests/lifecycle/cad_tools.rs`, MCP and CLI extensions. Final corrected-source validation: 635 local tests passed; all six exact-head hosted checks passed.
+- **Open production gates:** Windows manual checklist (C1_REVIEW §6, deferred by owner to #61), PDF raster embedding (#61), qualified performance and dense drawing snap accuracy (#39/#51). D-C1-1/2 approved. C2 authorized.
 
 ## C0 native CAD geometry (accepted)
 
