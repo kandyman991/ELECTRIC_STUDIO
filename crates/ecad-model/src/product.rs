@@ -1205,6 +1205,10 @@ impl crate::Project {
             out.extend(l.products.iter().map(|r| r.product));
         }
         out.extend(self.panel_items.values().filter_map(|i| i.product));
+        out.extend(self.panel_items.values().filter_map(|i| match i.kind {
+            crate::panel::PanelItemKind::Product { product } => Some(product),
+            _ => None,
+        }));
         out
     }
 
@@ -1241,13 +1245,20 @@ impl crate::Project {
             }
         }
         for item in self.panel_items.values() {
-            if let Some(product) = item.product
+            let product = match item.kind {
+                crate::panel::PanelItemKind::Product { product } => Some(product),
+                _ => item.product,
+            };
+            if let Some(product) = product
                 && let Some(why) = placeholder(&product)
             {
                 let page = self.page(item.page).map(|p| p.name.clone()).unwrap_or_default();
                 out.push(Unresolved {
                     device: crate::DeviceId::NONE,
-                    designation: format!("layout {page} {}", item.part),
+                    designation: format!(
+                        "layout {page} {}",
+                        self.parts.get(&product).map_or_else(|| item.part.clone(), crate::Part::label)
+                    ),
                     product,
                     why,
                 });

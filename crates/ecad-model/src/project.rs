@@ -2887,6 +2887,12 @@ impl Project {
                     .map(|d| d.tag.as_str())
                     .chain(self.panel_items.values().filter(|i| i.product == Some(id)).map(|i| i.part.as_str()))
                     .chain(
+                        self.panel_items
+                            .values()
+                            .filter(|i| i.kind == crate::panel::PanelItemKind::Product { product: id })
+                            .map(|i| self.pages.get(&i.page).map_or("layout", |p| p.name.as_str())),
+                    )
+                    .chain(
                         self.structure
                             .locations
                             .values()
@@ -3148,6 +3154,26 @@ impl Project {
                 part.label()
             )));
         }
+        if !part.mechanical
+            && self.panel_items.values().any(|i| i.kind == crate::panel::PanelItemKind::Product { product: part.id })
+        {
+            return Err(ModelError::InvalidProduct(format!(
+                "{}: a placed mechanical product must remain mechanical",
+                part.label()
+            )));
+        }
+        if let Some(cutout) = &part.cutout {
+            let (w, h) = cutout.size();
+            if w <= 0.0
+                || h <= 0.0
+                || cutout.holes.iter().any(|h| h.diameter <= 0.0 || h.x.abs() >= 10_000.0 || h.y.abs() >= 10_000.0)
+            {
+                return Err(ModelError::InvalidProduct(format!(
+                    "{}: cut-out dimensions and hole diameters must be positive; hole offsets must be within range",
+                    part.label()
+                )));
+            }
+        }
         if let Some(a) = part.assets.iter().find(|a| !crate::product::is_sha256(&a.sha256)) {
             return Err(ModelError::InvalidProduct(format!(
                 "{}: asset `{}` has no valid content hash",
@@ -3297,8 +3323,13 @@ impl Project {
                 return Err(ModelError::Layout(format!("the layout holds items a {} can't", panel.kind.name())));
             }
         }
-        if panel.kind != LayoutKind::Machine && self.cable_routes.values().any(|r| r.page == Some(page)) {
-            return Err(ModelError::Layout("cable routes are drawn on a machine layout".into()));
+        for route in self.cable_routes.values().filter(|r| r.page == Some(page)) {
+            if panel.kind != LayoutKind::Machine {
+                return Err(ModelError::Layout("cable routes are drawn on a machine layout".into()));
+            }
+            if route.points.iter().any(|p| p.x > panel.width || p.y > panel.height) {
+                return Err(ModelError::Layout("resize would leave a cable route outside the layout".into()));
+            }
         }
         Ok(())
     }

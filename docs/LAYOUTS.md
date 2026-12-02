@@ -109,13 +109,14 @@ list document gains the same columns.
 | `missing-geometry` | warning | A placed item has no product size, or a door device no cut-out (was `panel-no-size`) |
 | `unplaced` | warning | Equipment that belongs on a layout is not placed yet |
 | `route-incomplete` | warning | A cable to equipment on a machine layout has no complete route |
-| `mechanical-not-in-bom` | warning | A mechanical component on a layout isn't among its location's products |
+| `mechanical-not-in-bom` | warning | A layout shows more mechanical components of a product than its location and ancestors list in the BOM |
 | `layout-location` | warning | A door or machine layout names no location |
 
 The checks are deterministic and part of the common checks: the app's checks panel and the
 layout side panel, `ecad check`, `ecad layout` and the release gate show the same findings.
 Errors block a production release; drafts, layout editing and working exports never need
-release approval. The checks report; they never rearrange.
+release approval. Mechanical quantities are reconciled per layout page (not summed across
+multiple views of the same location). The checks report; they never rearrange.
 
 ## Incremental changes
 

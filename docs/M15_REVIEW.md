@@ -111,3 +111,51 @@ batch application out of the large dispatch frame and moving the new arms out of
 - The desktop app still runs edits on its main thread; an unoptimised Windows build of the app
   shares the stack headroom risk the CLI had (release builds are far below it).
 - #39 and #51 remain open. M16 not started. No installers.
+
+
+## Independent review — PR #60, base reviewed head de55b166
+
+Corrective implementation, not formal acceptance. The original exact-head hosted CI and
+Windows build workflows succeeded (runs 46755248635 and 46755248638). Corrected-head CI
+must be checked separately.
+
+| ID | Finding | Correction / regression |
+|---|---|---|
+| F01 | A rail starting outside the usable margin could be reported as full even when the usable segment had space. | Start the deterministic search at max(rail start, usable margin); numeric regression `placement_starts_inside_usable_margin_even_when_rail_starts_outside`. |
+| F02 | Placeholder outlines could certify a calculated route endpoint. | Refuse a calculated total when an endpoint has no known product geometry; regression in `cable_lengths_come_from_complete_routes_only` places the route end inside the placeholder. |
+| F03 | A machine layout could be resized to exclude existing route points; save followed by load could reject the route. | Validate existing route bounds before changing the layout; same route regression proves refusal and unchanged project. |
+| F04 | Product replacement notes filtered out newly introduced overlap, off-plate and missing-geometry warnings. | Include those warnings without changing release severity; regression in `rail_full_overlaps_clearances_and_plate_full_are_found_without_moving_anything` increases a product width and verifies unchanged positions and overlap notes. |
+| F05 | Mechanical layout items use a product reference in their item kind, not the legacy optional rail/duct product field. Existing product removal, classification and used-product verification did not account for that reference. | Protect removal and reclassification; include the product in used-product and unresolved-selection checks; regression `placed_mechanical_products_are_referenced_and_cannot_be_deleted_or_reclassified`. |
+| F06 | Typed cut-outs bypassed positivity checks in the text parser. | Validate dimensions and hole diameters/offsets at model admission; regression `typed_cutouts_reject_invalid_dimensions_before_persistence`. |
+| F07 | Mechanical BOM validation checked only presence, so two placements against a quantity of one passed. | Reconcile the minimum displayed quantity per layout page with its location chain; do not sum across potentially duplicate views or mutate the BOM. Regression `mechanical_placements_check_bom_quantity_without_counting_twice`. |
+
+### Owner decisions recommended, not authorized or applied
+
+- D1: Explicitly amend M15 prerequisites to allow model/layout foundation acceptance after
+  review; retain C1 and C2 as mandatory CAD/product-geometry milestones and gate full CAD
+  usability on them.
+- D2: Separate historical baseline validity from readiness of a new manufacturing release.
+  Require known geometry, physically valid placement and cut-outs for issued manufacturing
+  drawings; require engineering assessment of clearance conflicts; do not approve calculated
+  cable lengths from incomplete routes. Current severity policy is unchanged in these fixes.
+- D3: Keep non-moving deterministic placement. Clarify plate-full describes exhausted
+  supported horizontal rail capacity, not proof that no physical placement exists.
+- D4: Keep complete-route-only calculation, allowance and independently entered installed
+  length with explicit units.
+- D5: Keep location products authoritative for BOM. Per-page minimum quantity checking is
+  implemented above; exact cross-view reconciliation still needs explicit physical occurrence
+  identity rather than counting duplicate drawings.
+
+Windows manual desktop acceptance remains outstanding, including the debug stack headroom
+risk. No installer or milestone acceptance is implied by these corrections. C1/C2, #39,
+#51 and M16 remain unchanged.
+
+### Corrected-tree local validation (Legion)
+
+- `cargo fmt --all --check`: passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: passed.
+- `cargo test --workspace --locked`: **558 passed, 0 failed, 3 ignored**.
+- Cumulative M15 retrofit lifecycle and format-8 acceptance: passed.
+- `git diff --check`: passed.
+
+Owner decisions and corrected-head hosted CI remain gates.

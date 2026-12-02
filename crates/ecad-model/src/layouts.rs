@@ -144,7 +144,11 @@ pub const RULES: [(&str, bool, &str); 12] = [
         false,
         "A cable to equipment on a machine layout has no complete route: its length is unknown",
     ),
-    ("mechanical-not-in-bom", false, "A mechanical component on a layout is not among its location's products"),
+    (
+        "mechanical-not-in-bom",
+        false,
+        "More mechanical components are shown than are listed among the layout location's products",
+    ),
     ("layout-location", false, "A layout or a location item names no location, or one that doesn't fit"),
 ];
 
@@ -362,7 +366,7 @@ impl Project {
             .sort_by(|a, b| (-a.min.y, a.min.x).partial_cmp(&(-b.min.y, b.min.x)).unwrap_or(std::cmp::Ordering::Equal));
         for rail in rails {
             let y = rail.centre().y - h / 2.0;
-            let mut xs: Vec<f64> = vec![rail.min.x];
+            let mut xs: Vec<f64> = vec![rail.min.x.max(area.min.x)];
             for (o, oc) in obstacles {
                 xs.push(o.max.x + oc.right.max(c.left));
                 xs.push(o.max.x);
@@ -574,6 +578,9 @@ impl Project {
         for d in devices {
             match self.anchor(page, *d) {
                 Some((id, rect)) => {
+                    if self.panel_items.get(&id).and_then(|i| self.layout_item_size(i)).is_none() {
+                        return Some(format!("{} has no known endpoint geometry", self.full_designation(*d)));
+                    }
                     anchors.insert(id, rect);
                 }
                 None => missing.push(self.full_designation(*d)),
@@ -628,7 +635,7 @@ impl Project {
             let Some(panel) = self.panels.get(&page) else { continue };
             let items = self.panel_items_on(page);
             let solids: Vec<&PanelItem> = items.iter().copied().filter(|i| i.kind.is_solid()).collect();
-            // Overlaps and bounds (existing rules, now blocking).
+            // Overlaps and bounds (existing warning rules).
             for (a, b) in self.panel_overlaps(page) {
                 let (na, nb) = (self.panel_items.get(&a), self.panel_items.get(&b));
                 let msg = format!(
@@ -814,19 +821,35 @@ impl Project {
                     }
                 }
             }
-            // Mechanical components are counted through their location's products.
+            // Mechanical components are counted through their location's products, not by
+            // the drawing. A page may be another view of the same location, so reconcile the
+            // minimum quantity represented by each page without summing across views.
+            let mut shown: BTreeMap<crate::ProductId, Vec<PanelItemId>> = BTreeMap::new();
             for i in &solids {
-                let PanelItemKind::Product { product } = i.kind else { continue };
-                let listed = self.location_chain(panel.location).iter().any(|l| {
-                    self.structure.locations.get(l).is_some_and(|l| l.products.iter().any(|r| r.product == product))
-                });
-                if !listed {
+                if let PanelItemKind::Product { product } = i.kind {
+                    shown.entry(product).or_default().push(i.id);
+                }
+            }
+            let chain = self.location_chain(panel.location);
+            for (product, ids) in shown {
+                let quantity: u64 = chain
+                    .iter()
+                    .filter_map(|l| self.structure.locations.get(l))
+                    .flat_map(|l| &l.products)
+                    .filter(|r| r.product == product)
+                    .map(|r| u64::from(r.quantity))
+                    .sum();
+                if (ids.len() as u64) > quantity {
+                    let name = self.parts.get(&product).map_or_else(|| product.0.to_string(), |p| p.label());
                     out.push(f(
                         "mechanical-not-in-bom",
                         page,
-                        vec![i.id],
+                        ids.clone(),
                         Vec::new(),
-                        format!("{} isn't among the products of the layout's location", self.item_name(i)),
+                        format!(
+                            "{name}: {} shown on the layout, {quantity} listed among its location's products",
+                            ids.len()
+                        ),
                     ));
                 }
             }
@@ -933,8 +956,12 @@ impl Project {
             p.layout_findings()
                 .into_iter()
                 .filter(|f| {
-                    f.items.contains(&item.id) && f.blocking
-                        || f.rule == "layout-clearance" && f.items.contains(&item.id)
+                    f.items.contains(&item.id)
+                        && (f.blocking
+                            || matches!(
+                                f.rule,
+                                "layout-clearance" | "panel-overlap" | "panel-off-plate" | "missing-geometry"
+                            ))
                 })
                 .map(|f| (f.rule.to_owned(), f.message))
                 .collect()
@@ -1031,6 +1058,64 @@ mod tests {
     }
 
     #[test]
+    fn placed_mechanical_products_are_referenced_and_cannot_be_deleted_or_reclassified() {
+        let (mut p, l1) = conveyor();
+        let part = Part { mechanical: true, width: Some(20.0), height: Some(20.0), ..Part::new("EX-STOP") };
+        let product = part.id;
+        p.apply(Command::AddPart(part.clone())).unwrap();
+        let it = item(l1, PanelItemKind::Product { product }, 100.0, 100.0);
+        p.apply(Command::AddPanelItem(it.clone())).unwrap();
+        assert!(p.used_products().contains(&product));
+        let before = p.clone();
+        assert!(p.apply(Command::RemovePart(product)).is_err());
+        assert!(p.apply(Command::UpdatePart(Part { mechanical: false, ..part })).is_err());
+        assert_eq!(p, before);
+        p.apply(Command::RemovePanelItem(it.id)).unwrap();
+        p.apply(Command::RemovePart(product)).unwrap();
+        assert!(!p.used_products().contains(&product));
+    }
+
+    #[test]
+    fn mechanical_placements_check_bom_quantity_without_counting_twice() {
+        let (mut p, l1) = conveyor();
+        let loc = loc(&p, "+CAB.P");
+        p.apply(Command::SetPanel { page: l1, panel: Some(Panel { location: Some(loc), ..p.panels[&l1] }) }).unwrap();
+        let part = Part { mechanical: true, width: Some(20.0), height: Some(20.0), ..Part::new("EX-STOP-QTY") };
+        let product = part.id;
+        p.apply(Command::AddPart(part)).unwrap();
+        let mut location = p.structure.locations[&loc].clone();
+        location.products.push(PartRef::to(product, 1));
+        p.apply(Command::UpdateLocation(location.clone())).unwrap();
+        for x in [100.0, 130.0] {
+            p.apply(Command::AddPanelItem(item(l1, PanelItemKind::Product { product }, x, 20.0))).unwrap();
+        }
+        let findings = p.layout_findings();
+        let shortage = findings.iter().find(|f| f.rule == "mechanical-not-in-bom").unwrap();
+        assert_eq!(shortage.items.len(), 2);
+        assert!(shortage.message.contains("2 shown") && shortage.message.contains("1 listed"));
+        location.products.last_mut().unwrap().quantity = 2;
+        p.apply(Command::UpdateLocation(location)).unwrap();
+        assert!(!p.layout_findings().iter().any(|f| f.rule == "mechanical-not-in-bom"));
+    }
+
+    #[test]
+    fn typed_cutouts_reject_invalid_dimensions_before_persistence() {
+        let (mut p, _) = conveyor();
+        let before = p.clone();
+        for cutout in [
+            Cutout { shape: CutoutShape::Round { diameter: -1.0 }, holes: vec![] },
+            Cutout { shape: CutoutShape::Rectangle { width: 0.0, height: 20.0 }, holes: vec![] },
+            Cutout {
+                shape: CutoutShape::Round { diameter: 22.5 },
+                holes: vec![Hole { x: 0.0, y: 0.0, diameter: -1.0 }],
+            },
+        ] {
+            assert!(p.apply(Command::AddPart(Part { cutout: Some(cutout), ..Part::new("EX-BAD-CUTOUT") })).is_err());
+            assert_eq!(p, before);
+        }
+    }
+
+    #[test]
     fn footprints_clearances_and_rotation_are_numerically_exact() {
         let (mut p, l1) = conveyor();
         let k1 = p.device_by_tag("-K1").unwrap().id;
@@ -1109,6 +1194,19 @@ mod tests {
         p.apply(Command::UpdatePanelItem(PanelItem { at: i1.at, ..i2.clone() })).unwrap();
         assert!(p.layout_findings().iter().any(|f| f.rule == "panel-overlap" && !f.blocking));
         p.apply(Command::UpdatePanelItem(i2.clone())).unwrap();
+        let before_replacement = p.clone();
+        let mut after_replacement = p.clone();
+        let (left, right, left_device) = if i1.at.x < i2.at.x { (&i1, &i2, k1) } else { (&i2, &i1, k2) };
+        let mut wider = after_replacement.parts[&after_replacement.devices[&left_device].parts[0].product].clone();
+        wider.width = Some(right.at.x - left.at.x + 5.0);
+        after_replacement.apply(Command::UpdatePart(wider)).unwrap();
+        assert_eq!(before_replacement.panel_items, after_replacement.panel_items);
+        assert!(
+            before_replacement
+                .replacement_layout_notes(left_device, &after_replacement)
+                .iter()
+                .any(|n| n.contains("panel-overlap"))
+        );
         // Plate full: a new device that needs more rail than is free.
         let big = Part { width: Some(700.0), height: Some(90.0), ..Part::new("EX-TOO-WIDE") };
         p.apply(Command::AddPart(big)).unwrap();
@@ -1125,6 +1223,15 @@ mod tests {
         for (i, at) in &positions {
             assert_eq!(p.panel_items[i].at, *at, "nothing was moved");
         }
+    }
+
+    #[test]
+    fn placement_starts_inside_usable_margin_even_when_rail_starts_outside() {
+        let (mut p, _) = conveyor();
+        let layout = page(&mut p, "margin", Panel { margin: 20.0, ..Panel::new(200.0, 200.0) });
+        let rail = PanelItem { length: 200.0, ..item(layout, PanelItemKind::Rail, 0.0, 80.0) };
+        p.apply(Command::AddPanelItem(rail)).unwrap();
+        assert_eq!(p.free_spot(layout, &[], (30.0, 40.0), &Sides::default()), Some(Point::new(20.0, 77.5)));
     }
 
     #[test]
@@ -1253,6 +1360,30 @@ mod tests {
         assert!((l.route.unwrap() - 4700.0).abs() < 1e-9, "{l:?}");
         assert!((l.total.unwrap() - 6200.0).abs() < 1e-9);
         assert_eq!(l.installed, Some(9000.0), "entered, apart from the calculated length");
+
+        // A drawn placeholder is not engineering evidence of a route endpoint.
+        let mut placeholder_route = route.clone();
+        *placeholder_route.points.last_mut().unwrap() = Point::new(5000.0, 1020.0);
+        p.apply(Command::SetCableRoute { cable: w1, route: Some(Box::new(placeholder_route)) }).unwrap();
+        assert_eq!(p.cable_length(w1).state, "calculated");
+        let mut unknown_motor = p.parts[&p.devices[&m1].parts[0].product].clone();
+        let known_motor = unknown_motor.clone();
+        (unknown_motor.width, unknown_motor.height) = (None, None);
+        p.apply(Command::UpdatePart(unknown_motor)).unwrap();
+        let unknown = p.cable_length(w1);
+        assert_eq!(unknown.state, "incomplete");
+        assert_eq!(unknown.total, None);
+        assert!(unknown.why.contains("no known endpoint geometry"));
+        p.apply(Command::UpdatePart(known_motor)).unwrap();
+        assert_eq!(p.cable_length(w1).state, "calculated");
+        p.apply(Command::SetCableRoute { cable: w1, route: Some(Box::new(route.clone())) }).unwrap();
+
+        // Resizing a machine page must not leave a persisted route outside its bounds.
+        let before_resize = p.clone();
+        let smaller = Panel { width: 4000.0, ..p.panels[&machine] };
+        assert!(p.apply(Command::SetPanel { page: machine, panel: Some(smaller) }).is_err());
+        assert_eq!(p, before_resize);
+
         // Editing a segment never changes connectivity.
         let net = p.netlist();
         let mut moved = route.clone();
