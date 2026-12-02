@@ -264,3 +264,28 @@ Corrected-source local validation on mircea-gitmachine (Legion, Linux), 2026-12-
   geometry/transaction regressions and raster preview test.
 - Original hosted CI applies to the original head only; corrected-head hosted checks,
   owner decisions and manual Windows acceptance remain pending.
+
+## 10. CI230 dimension association correction
+
+CI230 on `05b595f` failed the same unchanged conveyor acceptance assertion on Ubuntu
+and Windows (lifecycle/cad_tools.rs:246): correct coordinates and value, but no rectangle
+reference. The previous independent-review correction used a UUID tie-breaker at a shared
+endpoint, so the independently generated UUIDs could select the diagonal line rather than
+the rectangle. A passing single local run did not exclude that failure.
+
+The corrected snap result preserves the coincident source set for the winning snap kind.
+A dimension associates only with one eligible common annotation across its definition
+points, and only if the resulting measurement is current. No arbitrary UUID assignment,
+no invented association at a cross-object intersection. Truly ambiguous dimensions are
+free; no format or model change. The original cumulative acceptance assertion is unchanged.
+
+Added a deterministic regression exercising both UUID orders and coincident rectangles.
+The original failing acceptance test passed eight separate repetitions with fresh
+project identities on the Legion. Strict workspace Clippy, formatting and whitespace checks
+passed. Dense-drawing candidate limits, owner decisions and manual Windows acceptance remain
+as documented above.
+
+Final corrected-source workspace validation on the Legion, 2026-12-02:
+`cargo test --workspace --locked --no-fail-fast`: 635 passed, 0 failed, 3 ignored
+across 58 suites. The cumulative CAD acceptance also passed in this run.
+Exact-head hosted CI is required before merge; no acceptance or release gate is waived.

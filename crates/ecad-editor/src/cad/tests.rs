@@ -601,3 +601,51 @@ fn degenerate_interactive_lines_and_duplicate_registry_ids_are_refused() {
     assert!(modes.any_object());
     assert!(!modes.objects_off().any_object());
 }
+
+#[test]
+fn shared_endpoint_dimension_uses_unique_common_geometry_not_uuid_order() {
+    // Exercise both UUID orderings, and a truly ambiguous pair of rectangles.
+    for (rect_num, other_num, duplicate) in [(2, 1, false), (1, 2, false), (2, 1, true)] {
+        let mut e = editor();
+        let rect = AnnotationId::from_u128(0x7000 + rect_num);
+        let other = AnnotationId::from_u128(0x7000 + other_num);
+        let shape = Shape::Rectangle { min: pt(100., -100.), max: pt(140., -80.) };
+        let other_shape = if duplicate { shape.clone() } else { Shape::Line { a: pt(140., -100.), b: pt(110., -90.) } };
+        let order = edit::next_order(e.project(), PAGE_1);
+        e.run(
+            "Overlapping snap geometry",
+            vec![
+                Command::AddAnnotation(Box::new(Annotation {
+                    id: rect,
+                    page: PAGE_1,
+                    shape,
+                    style: Style::default(),
+                    order,
+                })),
+                Command::AddAnnotation(Box::new(Annotation {
+                    id: other,
+                    page: PAGE_1,
+                    shape: other_shape,
+                    style: Style::default(),
+                    order: order + 1000,
+                })),
+            ],
+        )
+        .unwrap();
+        tool(&mut e, "cad:dimension:horizontal");
+        click(&mut e, pt(100.2, -100.2));
+        e.pointer_move(pt(139.8, -99.8));
+        let snap = e.cad_snap().unwrap();
+        assert_eq!((snap.at, snap.kind, snap.source), (pt(140., -100.), Kind::Endpoint, None));
+        click(&mut e, pt(139.8, -99.8));
+        click(&mut e, pt(120., -108.));
+        let dim = newest(&e);
+        let Shape::Dimension(d) = dim.shape else { panic!("expected dimension") };
+        assert_eq!(d.measures, (!duplicate).then_some(rect), "UUID order must not decide association");
+        assert_eq!(
+            e.project().dimension_status(dim.id),
+            Some(if duplicate { DimensionStatus::Free } else { DimensionStatus::Current })
+        );
+        assert_eq!(d.label(), "40");
+    }
+}

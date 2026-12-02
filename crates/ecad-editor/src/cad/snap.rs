@@ -109,7 +109,7 @@ pub enum Kind {
 pub struct Snap {
     pub at: Point,
     pub kind: Kind,
-    /// The annotation it belongs to; a cross-annotation intersection has no unique source.
+    /// The unique annotation at the chosen snap, or None for an ambiguous or non-object snap.
     pub source: Option<AnnotationId>,
 }
 
@@ -325,6 +325,13 @@ pub struct Query<'a> {
 
 /// The snapped point for `q`, and the work it took.
 pub fn snap(index: &Index, q: &Query) -> (Snap, Work) {
+    let (snap, work, _) = snap_with_sources(index, q);
+    (snap, work)
+}
+
+/// Preserve all coincident sources of the winning snap kind for a dimension gesture.
+/// A shared point alone is ambiguous; multiple definition points can disambiguate it.
+pub(super) fn snap_with_sources(index: &Index, q: &Query) -> (Snap, Work, BTreeSet<AnnotationId>) {
     let mut work = Work::default();
     let mut cands: Vec<(Kind, Point, Option<AnnotationId>)> = Vec::new();
     let near = |a: Point| geometry::distance(a, q.at) <= q.tolerance;
@@ -379,21 +386,37 @@ pub fn snap(index: &Index, q: &Query) -> (Snap, Work) {
     // are non-transitive; selecting a kind separately from its source can invent associations.
     let nearest = cands.iter().map(|c| geometry::distance(c.1, q.at)).min_by(f64::total_cmp);
     if let Some(nearest) = nearest
-        && let Some((kind, at, source)) =
+        && let Some((kind, at, _)) =
             cands.iter().filter(|c| geometry::distance(c.1, q.at) <= nearest + geometry::EPSILON).min_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then(geometry::distance(a.1, q.at).total_cmp(&geometry::distance(b.1, q.at)))
                     .then(a.1.x.total_cmp(&b.1.x))
                     .then(a.1.y.total_cmp(&b.1.y))
-                    .then(a.2.cmp(&b.2))
             })
     {
-        return (Snap { at: *at, kind: *kind, source: *source }, work);
+        let mut sources = BTreeSet::new();
+        for (_, _, source) in
+            cands.iter().filter(|(k, p, _)| *k == *kind && geometry::distance(*p, *at) <= geometry::EPSILON)
+        {
+            match source {
+                Some(id) => {
+                    sources.insert(*id);
+                }
+                // Connection points and intersections between different annotations do not
+                // identify a unique measured object, even if another candidate is coincident.
+                None => {
+                    sources.clear();
+                    break;
+                }
+            }
+        }
+        let source = if sources.len() == 1 { sources.first().copied() } else { None };
+        return (Snap { at: *at, kind: *kind, source }, work, sources);
     }
     if q.modes.grid && q.grid > 0.0 {
-        return (Snap { at: to_grid(q.at, q.grid), kind: Kind::Grid, source: None }, work);
+        return (Snap { at: to_grid(q.at, q.grid), kind: Kind::Grid, source: None }, work, BTreeSet::new());
     }
-    (Snap { at: q.at, kind: Kind::Free, source: None }, work)
+    (Snap { at: q.at, kind: Kind::Free, source: None }, work, BTreeSet::new())
 }
 
 #[cfg(test)]

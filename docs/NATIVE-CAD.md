@@ -142,6 +142,11 @@ never approximated.
 or "by layer" (showing what it inherits), a text's value and height, a dimension's decimals,
 text height and override text (`<>` is the value).
 
+**Dimension association.** A shared snap point may belong to several annotations. The
+dimension is linked only if its definition points identify one common eligible object
+among the evaluated snap candidates and its initial measurement is current. Otherwise
+it is a free dimension, measuring its own points rather than following an annotation.
+
 **Stale dimensions.** A dimension that measures an annotation follows edits of it made with the
 tools or the registry. When it can't (or the geometry changed another way), it is **stale**: the
 canvas marks it, the window lists it with *Reconcile* (fit it to the geometry again) and

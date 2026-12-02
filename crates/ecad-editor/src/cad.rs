@@ -195,8 +195,8 @@ pub type Stale = (AnnotationId, ecad_model::PageId, String);
 pub struct State {
     settings: Settings,
     pub(crate) selection: BTreeSet<AnnotationId>,
-    /// The points of the gesture so far, with the annotation each snapped to.
-    points: Vec<(Point, Option<AnnotationId>)>,
+    /// Gesture points with every coincident source of each point's winning snap kind.
+    points: Vec<(Point, BTreeSet<AnnotationId>)>,
     drag: Option<Drag>,
     snap: Option<Snap>,
     hover: Option<AnnotationId>,
@@ -430,6 +430,15 @@ impl Editor {
     /// Snap `p`, from `base` (the previous point), leaving out `exclude`; ortho applies to a
     /// point that didn't snap to an object.
     fn snap_point(&self, p: Point, base: Option<Point>, exclude: &BTreeSet<AnnotationId>) -> Snap {
+        self.snap_point_with_sources(p, base, exclude).0
+    }
+
+    fn snap_point_with_sources(
+        &self,
+        p: Point,
+        base: Option<Point>,
+        exclude: &BTreeSet<AnnotationId>,
+    ) -> (Snap, BTreeSet<AnnotationId>) {
         let index = self.index();
         let connections = self.connection_points();
         let s = &self.cad.settings;
@@ -442,7 +451,7 @@ impl Editor {
             connections: &connections,
             exclude,
         };
-        let (mut found, work) = snap::snap(&index, &query);
+        let (mut found, work, sources) = snap::snap_with_sources(&index, &query);
         self.cad.work.set(work);
         if s.ortho
             && let Some(b) = base
@@ -455,7 +464,7 @@ impl Editor {
                 Point::new(b.x, raw.y)
             };
         }
-        found
+        (found, sources)
     }
 
     fn gesture_base(&self) -> Option<Point> {
@@ -586,13 +595,29 @@ impl Editor {
         }
     }
 
-    /// The annotation every point of the gesture snapped to, if it is the same one and not a
-    /// dimension: what a new dimension measures.
-    fn measured(&self, points: &[(Point, Option<AnnotationId>)]) -> Option<AnnotationId> {
-        let first = points.first()?.1?;
-        let same = points.iter().all(|(_, s)| *s == Some(first));
-        let target = self.project.annotations.get(&first)?;
-        (same && !matches!(target.shape, Shape::Dimension(_)) && target.page == self.page).then_some(first)
+    /// Associate only when all definition points identify exactly one eligible common object.
+    /// A shared corner is not resolved by a random UUID or drawing order; the other points
+    /// can disambiguate it. If they cannot, the dimension remains free.
+    fn measured(&self, points: &[(Point, BTreeSet<AnnotationId>)], dimension: &Dimension) -> Option<AnnotationId> {
+        let mut common = points.first()?.1.iter().copied().filter(|id| {
+            points.iter().all(|(_, sources)| sources.contains(id))
+                && self
+                    .project
+                    .annotations
+                    .get(id)
+                    .is_some_and(|target| target.page == self.page && !matches!(target.shape, Shape::Dimension(_)))
+        });
+        let id = common.next()?;
+        if common.next().is_some() {
+            return None;
+        }
+        let target = self.project.annotations.get(&id)?;
+        // A newly associated dimension must already be current under the model's definition.
+        matches!(
+            geometry::dimension_status(&self.project.cad, dimension, Some(target)),
+            geometry::DimensionStatus::Current
+        )
+        .then_some(id)
     }
 
     /// The transform the selection tools would apply with `cursor` as the next point.
@@ -639,7 +664,7 @@ impl Editor {
     }
 
     /// A point for the active tool: commit when the gesture is complete.
-    fn cad_click(&mut self, tool: CadTool, at: Point, source: Option<AnnotationId>) {
+    fn cad_click(&mut self, tool: CadTool, at: Point, sources: BTreeSet<AnnotationId>) {
         let label = |what: &str| format!("Draw {what}");
         let n = self.cad.points.len();
         // Closing a polyline or hatch on its first point.
@@ -697,7 +722,7 @@ impl Editor {
                 self.status = "Pick a distinct point".into();
                 return;
             }
-            self.cad.points.push((at, source));
+            self.cad.points.push((at, sources));
             return;
         }
         if tool == CadTool::Image {
@@ -712,9 +737,9 @@ impl Editor {
             (CadTool::Dimension(_), Shape::Dimension(mut d)) => {
                 let mut pts = self.cad.points.clone();
                 if d.kind == DimensionKind::Angle {
-                    pts.push((at, source));
+                    pts.push((at, sources.clone()));
                 }
-                d.measures = self.measured(&pts);
+                d.measures = self.measured(&pts, &d);
                 Shape::Dimension(d)
             }
             (_, s) => s,
@@ -728,7 +753,7 @@ impl Editor {
             // A line goes on from where it ended.
             self.cad.points.clear();
             if tool == CadTool::Line {
-                self.cad.points.push((at, source));
+                self.cad.points.push((at, sources));
             }
         }
     }
@@ -750,7 +775,7 @@ impl Editor {
     }
 
     fn place_image(&mut self, at: Point) {
-        let Some((a, _)) = self.cad.points.first().copied() else { return };
+        let Some(a) = self.cad.points.first().map(|(p, _)| *p) else { return };
         let Some(file) = self.cad.settings.image.clone() else {
             self.status = "Choose the PNG file to place first".into();
             self.cad.points.clear();
@@ -817,9 +842,9 @@ impl Editor {
                     return true;
                 }
                 let exclude = if tool.modifies_selection() { self.cad.selection.clone() } else { BTreeSet::new() };
-                let s = self.snap_point(p, self.gesture_base(), &exclude);
+                let (s, sources) = self.snap_point_with_sources(p, self.gesture_base(), &exclude);
                 self.cad.snap = Some(s);
-                self.cad_click(tool, s.at, s.source);
+                self.cad_click(tool, s.at, sources);
                 true
             }
             Tool::Select => {
@@ -1069,7 +1094,7 @@ impl Editor {
                     self.status = "The factor must be greater than 0".into();
                     return;
                 }
-                if let Some((b, _)) = self.cad.points.first().copied() {
+                if let Some(b) = self.cad.points.first().map(|(p, _)| *p) {
                     self.commit_transform(&tool, edit::about(b, 0.0, f, Point::ZERO));
                     self.cad.points.clear();
                 }
@@ -1080,7 +1105,7 @@ impl Editor {
                 Point::new(c.x + r, c.y)
             }
             (Typed::Number(angle), CadTool::Arc, 2) => {
-                let Some((c, _)) = self.cad.points.first().copied() else { return };
+                let Some(c) = self.cad.points.first().map(|(p, _)| *p) else { return };
                 let r = base.map_or(0.0, |s| geometry::distance(c, s));
                 geometry::on_circle(c, r, angle)
             }
@@ -1115,7 +1140,7 @@ impl Editor {
             self.pick_circle(k, point);
             return;
         }
-        self.cad_click(tool, point, None);
+        self.cad_click(tool, point, BTreeSet::new());
     }
 
     /// Forget CAD state that no longer applies (after a change, an undo or a page switch).
