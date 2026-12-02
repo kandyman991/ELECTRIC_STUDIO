@@ -37,7 +37,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn accepts(&self, value: &Self, choices: &[String]) -> bool {
+    pub(crate) fn accepts(&self, value: &Self, choices: &[String]) -> bool {
         match (self, value) {
             (Self::Boolean { .. }, Self::Boolean { .. }) | (Self::Count { .. }, Self::Count { .. }) => true,
             (Self::Text { .. }, Self::Text { value }) => value.len() <= 4096,
@@ -51,7 +51,7 @@ impl Value {
         }
     }
 
-    fn requirement_value(&self) -> ParameterValue {
+    pub(crate) fn requirement_value(&self) -> ParameterValue {
         match self {
             Self::Boolean { value } => ParameterValue::Boolean { value: *value },
             Self::Count { value } => ParameterValue::Count { value: *value },
@@ -60,7 +60,7 @@ impl Value {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Self::Boolean { value } => value.to_string(),
             Self::Count { value } => value.to_string(),
@@ -262,17 +262,17 @@ pub struct Instance {
 
 pub type Instances = BTreeMap<Uuid, Instance>;
 
-fn key(value: &str) -> bool {
+pub(crate) fn key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 80
         && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-fn revision_name(value: &str) -> bool {
+pub(crate) fn revision_name(value: &str) -> bool {
     value.len() <= 160 && value.contains('.') && value.split('.').all(key)
 }
 
-fn derived(id: Uuid, kind: &str, name: &str) -> Uuid {
+pub(crate) fn derived(id: Uuid, kind: &str, name: &str) -> Uuid {
     Uuid::new_v5(&id, format!("{kind}/{name}").as_bytes())
 }
 
@@ -305,6 +305,21 @@ impl Instance {
 
     pub fn wire_id(&self, key: &str) -> ConnectionId {
         ConnectionId(derived(self.id, "wire", key))
+    }
+
+    /// The generic product definition created for a local device without a selected product.
+    pub fn definition_id(&self, key: &str) -> ProductId {
+        ProductId(derived(self.id, "definition", key))
+    }
+
+    /// The equipment requirement created from a local device's requirement draft.
+    pub fn requirement_id(&self, key: &str) -> RequirementId {
+        RequirementId(derived(self.id, "requirement", key))
+    }
+
+    /// The effective values of the stored configuration (they include defaults).
+    pub fn values(&self) -> &Map<Value> {
+        &self.configuration.parameters
     }
 
     pub(crate) fn check_revision(&self, instances: &Instances) -> Result<()> {
@@ -384,7 +399,7 @@ impl Template {
         crate::content_hash::sha256_json(self).map_err(|error| invalid(error.to_string()))
     }
 
-    fn values(&self, supplied: &Map<Value>) -> Result<Map<Value>> {
+    pub(crate) fn values(&self, supplied: &Map<Value>) -> Result<Map<Value>> {
         if let Some(name) = supplied.keys().find(|name| !self.parameters.contains_key(*name)) {
             return Err(invalid(format!("unknown template parameter {name}")));
         }
@@ -739,7 +754,7 @@ pub fn instantiate(
             }
             product_id
         } else {
-            let id = ProductId(derived(instance.id, "definition", name));
+            let id = instance.definition_id(name);
             let mut product = crate::Part::new(&format!("template:{}:{name}", instance.id));
             product.id = id;
             product.kind = ProductKind::Generic;
@@ -763,7 +778,7 @@ pub fn instantiate(
         if let Some(draft) = &equipment.requirement {
             let section =
                 section.ok_or_else(|| invalid(format!("equipment requirement for {name} needs a section")))?;
-            let id_requirement = RequirementId(derived(instance.id, "requirement", name));
+            let id_requirement = instance.requirement_id(name);
             if scratch.requirements.items.contains_key(&id_requirement) {
                 return Err(invalid(format!("duplicate generated requirement for {name}")));
             }

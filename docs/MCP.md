@@ -77,6 +77,14 @@ Use `prepare_instantiate_circuit` to propose a circuit with explicit terminal or
 bindings. The ordinary desktop proposal review applies it in one step. See
 [Circuit templates](CIRCUIT-TEMPLATES.md) for the request format.
 
+Functional modules (M16): `prepare_instantiate_module` proposes a whole machine unit (sections,
+requirements, circuits) with every interface bound; `prepare_update_module` and
+`prepare_remove_module` are global and are refused while they have conflicts (see
+`preview_module_change`). A person approves in the app, with the safety confirmation when the
+unit touches safety-related equipment; an assistant's proposal that adds check errors (such as
+requirements without selected products) is not applied as it is. See
+[Functional modules](FUNCTIONAL-MODULES.md).
+
 Queries:
 
 | Tool | What it gives |
@@ -85,6 +93,9 @@ Queries:
 | `list_devices` | Every device with description, products and drawings; optionally one page |
 | `list_requirements` | Draft equipment requirements with typed parameters and linked device IDs, optionally filtered by section. Pass the returned `next` UUID as `after` to read another page |
 | `list_circuit_templates`, `get_circuit_template` | Discover the built-in circuit revisions and read their typed parameters and port contracts |
+| `list_module_definitions`, `get_module_definition` | The functional module definitions the project retains, with their pinned templates |
+| `validate_module_parameters` | A module's effective parameter values, or why a value is refused |
+| `list_module_instances`, `get_module_instance`, `module_dependencies`, `preview_module_change` | Module instances, what each created, pinned dependencies and conflicts, and the plan or conflicts of an update or removal |
 | `list_circuit_instances` | Instance UUIDs, names, pinned revisions and digests. Pass the returned `next` UUID as `after` to read another page |
 | `device_details` | One device's drawings, properties, and each point's wire |
 | `list_wires` | The wire list, optionally for one device |

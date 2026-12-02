@@ -764,6 +764,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("device numbering scope", before.tag_scope != after.tag_scope),
         ("nodes", before.nodes != after.nodes),
         ("circuit template instances", before.template_instances != after.template_instances),
+        ("functional module instances", before.module_instances != after.module_instances),
         ("generated device schematics", before.device_schematics != after.device_schematics),
         ("cables", before.cables != after.cables),
         ("bridges", before.bridges != after.bridges),

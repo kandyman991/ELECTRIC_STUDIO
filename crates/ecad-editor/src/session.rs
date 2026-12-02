@@ -139,6 +139,19 @@ pub enum UiEvent {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// Open a functional module library folder (M16): its revisions become selectable.
+    OpenModuleLibrary {
+        path: PathBuf,
+    },
+    /// A functional module change (M16) named as the registry names it (`instantiate_module`,
+    /// `update_module`, `remove_module`); `record.library` may name an entry of the open
+    /// library by `name@revision`. Previewed, then confirmed with
+    /// [`UiEvent::ConfirmStructureChange`].
+    ModuleOp {
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
     /// Cross-probing (M15): show a device's place on its layout, selected.
     ShowOnLayout {
         device: ecad_model::DeviceId,
@@ -797,6 +810,8 @@ pub struct Frame {
     pub lifecycle: lifecycle::LifecycleInfo,
     /// The documentation set (M14).
     pub documentation: documentation::DocumentationInfo,
+    /// The functional module panel (M16).
+    pub modules: modules::ModulesInfo,
     /// The window may close now.
     pub close: bool,
 }
@@ -885,12 +900,14 @@ pub struct Session {
     lifecycle: lifecycle::State,
     /// The documentation window (M14).
     documentation: documentation::State,
+    modules: modules::State,
 }
 
 mod documentation;
 mod layouts;
 mod library;
 mod lifecycle;
+mod modules;
 mod products;
 mod requirements;
 mod review;
@@ -986,6 +1003,7 @@ impl Session {
             renumbering_effects: Default::default(),
             lifecycle: Default::default(),
             documentation: Default::default(),
+            modules: Default::default(),
         };
         session.after_open();
         if let Some(e) = unloadable {
@@ -1219,6 +1237,8 @@ impl Session {
                 }
             }
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
+            UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
+            UiEvent::ModuleOp { op, args } => self.module_op(&op, &args),
             UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
             UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
             UiEvent::ShowPage { id } => {
@@ -2193,6 +2213,7 @@ impl Session {
             committed: self.committed.to_string(),
             lifecycle: self.lifecycle_info(),
             documentation: self.documentation_info(),
+            modules: self.modules_info(),
             tag_scope: project.tag_scope,
             renumbering: self.renumbering.as_ref().map(|r| RenumberingInfo {
                 relabelled: self.renumbering_effects.0.clone(),

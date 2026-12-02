@@ -21,6 +21,7 @@ mod allocation;
 pub mod documentation;
 pub mod layouts;
 pub mod lifecycle;
+mod modules;
 pub mod products;
 mod records;
 mod requirements;
@@ -422,6 +423,12 @@ pub fn defs() -> impl Iterator<Item = &'static Def> {
         .chain(lifecycle::DEFS)
         .chain(documentation::DEFS)
         .chain(layouts::DEFS)
+        .chain(modules::DEFS)
+}
+
+/// A functional module entry (M16).
+pub fn module_operation(name: &str) -> bool {
+    modules::contains(name)
 }
 
 pub fn requirement_operation(name: &str) -> bool {
@@ -549,6 +556,9 @@ pub fn query_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     if layouts::contains(name) {
         return layouts::query(p, name, args);
     }
+    if modules::contains(name) {
+        return modules::query(p, name, args);
+    }
     match name {
         "project_overview" => Ok(queries::overview(p)),
         "list_devices" => queries::list_devices(p, s(args, "page")),
@@ -624,6 +634,9 @@ pub fn lower_with(ctx: &crate::library::Context, p: &Project, name: &str, args: 
     }
     if layouts::contains(name) {
         return changed(p, def, layouts::lower(p, name, args)?);
+    }
+    if modules::contains(name) {
+        return modules::lower(p, name, args);
     }
     if documentation::contains(name) {
         return changed(p, def, documentation::lower(ctx.dir.as_deref(), p, name, args)?);

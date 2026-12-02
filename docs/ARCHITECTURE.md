@@ -261,6 +261,20 @@ record and its relative drawing are kept in `circuit-templates.json` (format 6).
 instantiation uses the existing registry, change preview, safety review and lifecycle gate.
 See [Circuit templates](CIRCUIT-TEMPLATES.md).
 
+## Functional modules (M16)
+
+`ecad_model::modules` composes circuit templates into a machine unit: typed parameters,
+external interfaces, declared sections and requirements, and circuits pinning template
+revisions by digest with parameter mappings and port bindings. It adds no connectivity model:
+`instantiate` validates, then plans `AddSection`, `PutRequirement`, M12 instantiation and
+`LinkRequirement` on a scratch copy and returns one batch, with identities derived from the
+instance UUID and the project's numbering. `plan_update` and `plan_removal` report what they
+would regenerate, rebind or destroy as conflicts instead of doing it. Instances retain their
+definitions; `modules.json` (format 9, only with a module instance) stores each definition
+once by content digest. Libraries: `ecad_project::module_library`. Registry
+`registry/modules.rs`; desktop `session/modules.rs`. See
+[Functional modules](FUNCTIONAL-MODULES.md) and [M16_REVIEW.md](M16_REVIEW.md).
+
 ## Baselines, engineering states and change impact (S1)
 
 Persistence is in `ecad_project::lifecycle`; operations in `ecad_editor::lifecycle`, the change
