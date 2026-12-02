@@ -32,8 +32,15 @@ fn mcp_proposes_cad_edits_and_a_person_applies_them() {
         "list_cad_layers",
         "list_cad_blocks",
         "list_annotations",
+        "annotation_details",
         "prepare_add_annotation",
         "prepare_transform_annotations",
+        "prepare_copy_annotations",
+        "prepare_edit_annotation_grip",
+        "prepare_align_annotations",
+        "prepare_distribute_annotations",
+        "prepare_reconcile_dimension",
+        "prepare_detach_dimension",
     ] {
         assert!(names.contains(tool), "{tool}");
     }
@@ -57,6 +64,13 @@ fn mcp_proposes_cad_edits_and_a_person_applies_them() {
         json!({"page":"1","record":{"shape":{"type":"rectangle","min":{"x":5,"y":5},"max":{"x":5,"y":9}}}}),
     );
     assert_eq!(r["result"]["isError"], true, "{r}");
+    // C1 edits are proposals too: an alignment proposal changes nothing by itself.
+    let ids = format!("{} {}", ecad_model::sample::CAD_FRAME.0, ecad_model::sample::LOGO_INSERT.0);
+    let r = call(&mut server, "prepare_align_annotations", json!({"ids": ids, "mode": "left"}));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(ecad_project::load(root).unwrap() == original);
+    let r = call(&mut server, "annotation_details", json!({"id": ecad_model::sample::CAD_FRAME.0.to_string()}));
+    assert!(r.to_string().contains("grips"), "{r}");
     // A valid proposal changes nothing until a person approves it in the app.
     let o = project.sheet.origin;
     let r = call(

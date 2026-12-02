@@ -138,6 +138,22 @@ fn unverified(p: &Project) -> Vec<Blocker> {
         .collect()
 }
 
+/// A dimension that no longer matches the geometry it measures (C1, #61): never released as
+/// if current.
+fn stale_dimensions(p: &Project) -> Vec<Blocker> {
+    p.stale_dimensions()
+        .into_iter()
+        .map(|(id, page, reason)| Blocker {
+            rule: "stale-dimension",
+            message: format!(
+                "dimension {} on page {}: {reason}",
+                id.0,
+                p.page(page).map(|pg| pg.name.clone()).unwrap_or_default()
+            ),
+        })
+        .collect()
+}
+
 /// The rules every release path runs, in order. Later milestones add theirs here.
 pub const EXTENSIONS: &[Rule] = &[
     check_errors,
@@ -148,6 +164,7 @@ pub const EXTENSIONS: &[Rule] = &[
     incompatible_selections,
     missing_objects,
     unverified,
+    stale_dimensions,
 ];
 
 /// Validate `project` for release.

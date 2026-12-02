@@ -1274,6 +1274,7 @@ dependencies = [
  "eframe",
  "rfd",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

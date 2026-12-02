@@ -741,8 +741,8 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
             out.push(Primitive { rgb: [c.0, c.1, c.2], shape });
         }
     }
-    // A canvas draws no raster images: each image's frame shows where it is (C0; the PNG,
-    // SVG, DXF and DWG outputs carry the pixels).
+    // Each image's frame shows where it is; a canvas draws the pixels inside it from
+    // [`canvas_images`] (C1), and the PNG, SVG, DXF and DWG outputs carry them.
     let fg = if u32::from(background[0]) + u32::from(background[1]) + u32::from(background[2]) > 384 {
         [0, 0, 0]
     } else {
@@ -761,6 +761,44 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
         }
     }
     Ok(out)
+}
+
+/// A raster image as a canvas shows it (C1): its object and its corners on the page, lower
+/// left, lower right, upper right, upper left (a turned insert turns them).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct CanvasImage {
+    pub object: String,
+    pub corners: [Point; 4],
+    pub pixels: [u32; 2],
+}
+
+/// The images a canvas draws on a page, in rendering order (visible layers, blocks expanded).
+pub fn canvas_images(project: &Project, page: PageId) -> Result<Vec<CanvasImage>> {
+    Ok(cad::placed_images(project, page)?
+        .into_iter()
+        .filter_map(|(_, shape, place)| match shape {
+            ecad_model::cad::Shape::Image { min, width, height, object, pixels } => Some(CanvasImage {
+                object,
+                corners: [
+                    min,
+                    Point::new(min.x + width, min.y),
+                    Point::new(min.x + width, min.y + height),
+                    Point::new(min.x, min.y + height),
+                ]
+                .map(|p| place.apply(p)),
+                pixels,
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// An image's pixels for a canvas: width, height and RGBA rows from the top, decoded by
+/// CADCraft's hardened decoder within the model's limits; `None` if missing or invalid.
+pub fn image_rgba(project: &Project, object: &str, pixels: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = project.objects.get(object)?;
+    let raster = cad::decode_png(bytes.bytes(), pixels)?;
+    Some((raster.width(), raster.height(), raster.rgba().to_vec()))
 }
 
 fn add_line(d: &mut Drawing, common: &Common, a: Point, b: Point) -> Result<()> {
@@ -1155,6 +1193,11 @@ pub fn export_notes(project: &Project, formats: Formats) -> Result<Vec<String>> 
                 cad::IMAGE_DIR
             ));
         }
+    }
+    // A stale dimension is exported as drawn, but never silently (C1).
+    for (_, page, reason) in project.stale_dimensions() {
+        let name = project.page(page).map(|p| p.name.clone()).unwrap_or_default();
+        out.push(format!("page {name}: a stale dimension is exported as drawn: {reason}"));
     }
     for (name, missing) in project.missing_objects() {
         if name == "CAD" {

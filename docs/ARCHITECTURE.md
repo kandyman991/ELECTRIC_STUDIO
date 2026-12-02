@@ -272,6 +272,14 @@ for the screen, PNG, PDF, DXF, DWG and SVG (`page_svg`), with `export_notes` lis
 conversions. Storage: `cad.json`, the page files' `annotations`, images in `objects/` (format
 10). See [Native CAD](NATIVE-CAD.md) and [C0_REVIEW.md](C0_REVIEW.md).
 
+
+**Interactive tools (C1).** Geometry algorithms the tools need (curves, key points, intersections,
+perpendicular feet, grips, dimension status) are small model functions in
+`ecad_model::cad::geometry`. The tools, snapping (a bounded, per-revision index), selection and
+grips are interaction state in `ecad_editor::cad`; a gesture commits one command batch through
+the editor (one undo step), and previews are overlays. Shared edits (`cad::edit`) back both the
+tools and the registry. The app only sends events and paints. See [C1_REVIEW.md](C1_REVIEW.md).
+
 ## Functional modules (M16)
 
 `ecad_model::modules` composes circuit templates into a machine unit: typed parameters,

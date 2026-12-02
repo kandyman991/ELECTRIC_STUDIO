@@ -35,6 +35,11 @@ fn default_dir() -> PathBuf {
 struct App {
     session: Session,
     base: Vec<Primitive>,
+    /// The raster images on the shown page (C1) and their textures by object.
+    images: Vec<ecad_view::CanvasImage>,
+    textures: std::collections::BTreeMap<String, egui::TextureHandle>,
+    /// The modifiers last sent to the session.
+    modifiers: (bool, bool),
     revision: Option<u64>,
     size: Vec2,
     /// Side-panel edit buffers, reset when the selection changes.
@@ -305,8 +310,15 @@ impl App {
         }
         let mut events = Vec::new();
         let on_layout = self.session.editor().on_layout_page();
+        let held = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
+        if held != self.modifiers {
+            self.modifiers = held;
+            events.push(UiEvent::Modifiers { shift: held.0, command: held.1 });
+        }
+        let settings = self.session.editor().cad_settings().clone();
         ctx.input(|i| {
             let cmd = i.modifiers.command;
+            cad::keys(i, cmd, &settings, &mut events);
             if i.key_pressed(egui::Key::Escape) {
                 events.push(UiEvent::Key { key: KeyName::Escape });
             }
@@ -2878,7 +2890,6 @@ fn paint(painter: &egui::Painter, rect: Rect, view: &Viewport, base: &[Primitive
         let (x, y) = view.to_screen(p);
         Pos2::new(rect.min.x + x as f32, rect.min.y + y as f32)
     };
-    painter.rect_filled(rect, 0.0, color(BG));
     for prim in base {
         match &prim.shape {
             Shape::Polyline(pts) => {
@@ -2930,7 +2941,59 @@ fn paint(painter: &egui::Painter, rect: Rect, view: &Viewport, base: &[Primitive
                     painter.line_segment([at(*a), at(*b)], Stroke::new(1.0, QUIET));
                 }
             }
+            // Painted over the images by `cad::paint_overlays`.
+            Overlay::CadShape { .. }
+            | Overlay::Grip { .. }
+            | Overlay::Snap { .. }
+            | Overlay::Window { .. }
+            | Overlay::Stale { .. } => {}
         }
+    }
+}
+
+impl App {
+    /// Textures for the page's images, decoded once per image object.
+    fn textures(&mut self, ctx: &egui::Context) -> std::collections::BTreeMap<String, egui::TextureId> {
+        let mut out = std::collections::BTreeMap::new();
+        for image in &self.images {
+            if !self.textures.contains_key(&image.object)
+                && let Some((w, h, rgba)) = self.session.image_rgba(&image.object, image.pixels)
+            {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let handle = ctx.load_texture(&image.object, pixels, egui::TextureOptions::NEAREST);
+                self.textures.insert(image.object.clone(), handle);
+            }
+            if let Some(t) = self.textures.get(&image.object) {
+                out.insert(image.object.clone(), t.id());
+            }
+        }
+        out
+    }
+}
+
+/// The page's raster images inside their frames (C1: the canvas shows the pixels).
+fn paint_images(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: &Viewport,
+    images: &[ecad_view::CanvasImage],
+    textures: &std::collections::BTreeMap<String, egui::TextureId>,
+) {
+    let at = |p: ecad_editor::view::Point| {
+        let (x, y) = view.to_screen(p);
+        Pos2::new(rect.min.x + x as f32, rect.min.y + y as f32)
+    };
+    for image in images {
+        let Some(texture) = textures.get(&image.object) else { continue };
+        let mut mesh = egui::Mesh::with_texture(*texture);
+        // Lower left, lower right, upper right, upper left; texture rows run from the top.
+        let uv = [Pos2::new(0.0, 1.0), Pos2::new(1.0, 1.0), Pos2::new(1.0, 0.0), Pos2::new(0.0, 0.0)];
+        for (corner, uv) in image.corners.iter().zip(uv) {
+            mesh.vertices.push(egui::epaint::Vertex { pos: at(*corner), uv, color: Color32::WHITE });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(mesh);
     }
 }
 
@@ -2967,6 +3030,7 @@ impl eframe::App for App {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(if before.status.is_empty() { "Ready".to_owned() } else { before.status.clone() });
+                cad::status(ui, &before);
                 if let Some(t) = &before.task {
                     let f = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
                     ui.add(egui::ProgressBar::new(f).desired_width(160.0).text(format!("{}: {}", t.title, t.what)));
@@ -2997,7 +3061,15 @@ impl eframe::App for App {
                 self.base = base;
                 self.revision = Some(frame.revision);
             }
+            if let Some(images) = frame.images.take() {
+                self.images = images;
+            }
+            let textures = self.textures(&ctx);
+            // Background, images under the drawing (as in the SVG), the drawing, the overlays.
+            ui.painter().rect_filled(rect, 0.0, color(BG));
+            paint_images(ui.painter(), rect, &frame.view, &self.images, &textures);
             paint(ui.painter(), rect, &frame.view, &self.base, &frame.overlays);
+            cad::paint_overlays(ui.painter(), rect, &frame.view, &frame.overlays);
             if self.show_parts {
                 self.parts_window(&ctx, &frame);
             }
@@ -3091,6 +3163,9 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 session,
                 base: Vec::new(),
+                images: Vec::new(),
+                textures: Default::default(),
+                modifiers: (false, false),
                 revision: None,
                 size: Vec2::ZERO,
                 fields: Fields::default(),

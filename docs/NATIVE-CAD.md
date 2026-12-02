@@ -1,4 +1,4 @@
-# Native CAD geometry (C0)
+# Native CAD geometry (C0) and interactive CAD tools (C1)
 
 Electric Studio's pages can carry native 2D CAD geometry next to the electrical drawing:
 notes, frames, hatched areas, dimensions, a company logo, a picture. This is the shared
@@ -83,11 +83,72 @@ don't turn on their own (inside a turned block they turn with it).
 
 ## In the app
 
-**CAD** in the toolbar opens the layers and blocks window: each layer's visibility and lock,
-a new layer, and the blocks with how often they are inserted. Each change is one undo step.
-Drawing tools, grips and snapping come with C1; until then annotations are made through the
-registry (CLI, MCP proposals, scripts). The canvas shows an image as its frame; the PNG, SVG,
-DXF and DWG outputs carry its pixels.
+**CAD** in the toolbar opens the CAD window (C1). Every committed gesture is one undo step;
+pointer movements, previews and unfinished gestures change nothing.
+
+**Tools.** Select, Line (L), Polyline (P), Rectangle, Circle (C), Arc, Text (T), Hatch, Image,
+the six dimensions (D for aligned), Insert block, and with a selection Move (M), Copy, Rotate (R)
+and Scale. The status bar says what the tool needs next and shows the snapped pointer position.
+
+| Tool | Points |
+|---|---|
+| Line | first point, then next points (a chain); Enter or Esc ends |
+| Polyline, Hatch | points; click the first point to close, Enter to finish |
+| Rectangle | two corners |
+| Circle | centre, then a point or a typed radius |
+| Arc | centre, start (or a typed radius), end counter-clockwise (or a typed end angle) |
+| Text | the insertion point; text, height and alignment from the window's settings |
+| Horizontal, vertical, aligned dimension | two points, then where the dimension line goes |
+| Radius, diameter dimension | click the circle or arc |
+| Angle dimension | vertex, first leg, second leg (counter-clockwise) |
+| Insert block | the insertion point; rotation and scale from the settings |
+| Image | choose a PNG (the file picker), then the lower-left corner and a second corner for the width |
+| Move, Copy | base point, then destination (Copy repeats) |
+| Rotate | centre, then a point (its direction is the angle) or a typed angle |
+| Scale | base point, then a typed factor, or a reference point and a new point |
+
+New geometry goes on the **active layer** (the radio in the layer table).
+
+**Typing coordinates.** The window's *Type* field takes `x;y` (absolute mm), `@dx;dy`
+(relative to the last point), `@distance<angle`, or a number: a distance along the pointer's
+direction, a radius, an angle or a factor, depending on the step. A comma is a decimal
+separator: `7,5`.
+
+**Snapping.** End (also vertices and corners), mid, centre, quadrant, insertion, intersection,
+perpendicular (from the previous point), electrical connection points and the grid, each
+switchable; F3 toggles the object snaps, F8 ortho. The aperture is in screen pixels (10 by
+default), so snapping feels the same at every zoom. The nearest candidate wins; at the same
+spot the kind decides (connection point, end, intersection, centre, quadrant, mid, insertion,
+perpendicular). Hidden layers aren't snapped to. **Snapping to a connection point borrows its
+position only: it connects nothing.**
+
+**Selecting and editing.** Click an annotation (electrical items are picked first); Shift adds
+or removes; drag left to right for a window (fully inside), right to left for a crossing
+selection. Clicking again on the same spot picks the next of overlapping annotations. Grips
+appear on the selection: ends and vertices, centres (move), radius points, rectangle corners and
+edges, a dimension's points and its line. Dragging a grip edits the shape in place (same
+identity, same kind; a degenerate result is refused). Dragging the selection moves it; with Ctrl
+it copies. Delete removes it (a dimension and what it measures can go together; geometry another
+dimension still measures can't). Locked layers' annotations can't be picked, and the model
+refuses any change to them whatever the interface.
+
+**Precision.** Alignment of two or more (left, horizontal centre, right, top, vertical centre,
+bottom of their boxes) and distribution of three or more (centres evenly spaced) are buttons in
+the window. Quarter turns are exact. Horizontal and vertical dimensions turn only by multiples of
+90°, images don't turn on their own, and mirroring isn't available: such edits are refused,
+never approximated.
+
+**Properties.** For each selected annotation: its layer, its own colour, line style and weight
+or "by layer" (showing what it inherits), a text's value and height, a dimension's decimals,
+text height and override text (`<>` is the value).
+
+**Stale dimensions.** A dimension that measures an annotation follows edits of it made with the
+tools or the registry. When it can't (or the geometry changed another way), it is **stale**: the
+canvas marks it, the window lists it with *Reconcile* (fit it to the geometry again) and
+*Detach* (measure nothing, keep its points), the checks report `stale-dimension`, release is
+blocked, and exports list it in `export-report.txt`.
+
+**Images** show their pixels on the canvas inside their frames.
 
 ## From the command line and MCP
 
@@ -97,7 +158,12 @@ DXF and DWG outputs carry its pixels.
 | `put_cad_layer`, `remove_cad_layer` | edit | a layer |
 | `put_cad_block`, `remove_cad_block` | edit | a block definition |
 | `add_annotation page=…`, `update_annotation`, `remove_annotations ids=…` | edit | annotations |
-| `transform_annotations ids=… dx dy rotation scale x y` | edit | move, turn, scale as one step |
+| `transform_annotations ids=… dx dy rotation scale x y` | edit | move, turn, scale as one step; measuring dimensions follow (C1) |
+| `annotation_details id=…` | query | grips, snap points, bounds, a dimension's status and value (C1) |
+| `copy_annotations ids=… dx dy` | edit | copies with new identities (C1) |
+| `edit_annotation_grip id grip x y` | edit | drag one grip (C1) |
+| `align_annotations ids mode`, `distribute_annotations ids axis` | edit | alignment and distribution (C1) |
+| `reconcile_dimension id`, `detach_dimension id` | edit | stale dimensions (C1) |
 | `add_cad_image page file x y width [layer]` | import | copy a PNG into the store and place it |
 
 ```sh
@@ -122,7 +188,7 @@ person names: it is an import, never offered to assistants.
 | SVG | One file per page at the sheet's physical size (`width="420mm"`), the `viewBox` in mm; images embedded as PNG data; text as outlines, as in the PDF |
 
 What an output can't carry exactly is listed in `export-report.txt` (and by
-`ecad_view::export_notes`), never dropped silently. Today that is images in the PDF: CADCraft's
+`ecad_view::export_notes`), never dropped silently. Today that is images in the PDF and any stale dimension (C1), exported as drawn but listed: CADCraft's
 PDF writer embeds no raster images, so the PDF shows the image's frame. Hidden nested images
 are not rendered, but their DXF/DWG sidecar assets are retained. Before rendering a page, the
 adapter rejects combined block expansion above one million primitives. Decoded images are limited
@@ -157,3 +223,20 @@ format 9 or older folder with CAD data is refused rather than read partially.
   `with_cad_page1.{dxf,png,svg}`, `ecad_project` format 10 test,
   `tests/acceptance/tests/native_cad.rs`, cumulative `tests/acceptance/tests/lifecycle/cad.rs`,
   CLI test, benchmark project `cad`.
+
+### Interactive tools (C1)
+
+- `ecad_model::cad::geometry`: curves, key points and click areas of a shape (blocks expanded,
+  hidden items left out, at most `BUDGET` = 4 096 elements per annotation), intersections,
+  perpendicular feet, grips (`grips`, `with_grip`: stable indices, kind kept), dimension status
+  (`dimension_status`, `follow`, `reconcile`); `Project::stale_dimensions`.
+- `ecad_editor::cad`: `CadTool`, `Settings`, the interaction state inside `Editor`; `cad::snap`
+  (a per-revision grid index of the page's visible annotations; at most 64 annotations and 48
+  curves per query); `cad::edit` (edits shared with the registry, each a list of commands for
+  one transaction).
+- Session: `UiEvent::Tool { tool: "cad:line" | "cad:dimension:radius" | "cad:insert:<block>" … }`,
+  `CadSettings`, `CadInput`, `CadSelect`, `Modifiers`, `KeyName::Enter`; `Frame.cad` (tool,
+  prompt, snapped cursor, settings, selection rows, stale list), `Frame.images` and
+  `Session::image_rgba` for the canvas.
+- Overlays: `CadShape { mark: hover | selected | preview }`, `Grip`, `Snap`, `Window`, `Stale`.
+- Evidence and decisions: [C1_REVIEW.md](C1_REVIEW.md).

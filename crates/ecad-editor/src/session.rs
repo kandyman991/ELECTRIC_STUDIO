@@ -146,6 +146,26 @@ pub enum UiEvent {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// The CAD tools' settings (C1): snaps, ortho, active layer, text, hatch, dimension and
+    /// block defaults, the image file chosen to place.
+    CadSettings {
+        settings: crate::cad::Settings,
+    },
+    /// A typed coordinate or value for the active CAD tool: `x;y`, `@dx;dy`,
+    /// `@distance<angle`, or a number (a distance, radius, angle or factor).
+    CadInput {
+        text: String,
+    },
+    /// Select these annotations on the shown page (empty: none).
+    CadSelect {
+        ids: Vec<uuid::Uuid>,
+    },
+    /// The keyboard modifiers held: shift adds to a CAD selection, the command key makes a
+    /// drag copy.
+    Modifiers {
+        shift: bool,
+        command: bool,
+    },
     /// Open a functional module library folder (M16): its revisions become selectable.
     OpenModuleLibrary {
         path: PathBuf,
@@ -525,6 +545,8 @@ pub enum KeyName {
     Mirror,
     Undo,
     Redo,
+    /// Finish a CAD polyline or hatch, end a line chain.
+    Enter,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -748,6 +770,9 @@ pub struct Frame {
     pub revision: u64,
     /// The page in page millimetres; `None` when the UI already has this revision.
     pub base: Option<Vec<Primitive>>,
+    /// The raster images the canvas draws inside their frames (C1), with the base; pixels
+    /// from [`Session::image_rgba`].
+    pub images: Option<Vec<ecad_view::CanvasImage>>,
     pub overlays: Vec<Overlay>,
     pub view: Viewport,
     pub status: String,
@@ -1027,6 +1052,11 @@ impl Session {
     pub fn editor(&self) -> &Editor {
         &self.editor
     }
+
+    /// An image's pixels for the canvas (C1): width, height and RGBA rows from the top.
+    pub fn image_rgba(&self, object: &str, pixels: [u32; 2]) -> Option<(u32, u32, Vec<u8>)> {
+        ecad_view::image_rgba(self.editor.project(), object, pixels)
+    }
     pub fn view(&self) -> &Viewport {
         &self.view
     }
@@ -1040,6 +1070,7 @@ impl Session {
 
     fn page_point(&mut self, x: f64, y: f64) -> Point {
         self.editor.hit_tolerance = HIT_PX / self.view.scale;
+        self.editor.set_pixel_size(1.0 / self.view.scale);
         self.view.to_page(x, y)
     }
 
@@ -1101,6 +1132,7 @@ impl Session {
                 KeyName::Mirror => Key::Mirror,
                 KeyName::Undo => Key::Undo,
                 KeyName::Redo => Key::Redo,
+                KeyName::Enter => Key::Enter,
             }),
             UiEvent::Tool { tool } => self.editor.set_tool(match tool.as_str() {
                 "select" => Tool::Select,
@@ -1108,6 +1140,13 @@ impl Session {
                 "box" => Tool::Box,
                 "rail" => Tool::Rail,
                 "duct" => Tool::Duct,
+                t if t.starts_with("cad:") => match crate::cad::CadTool::parse(t, self.editor.project()) {
+                    Some(tool) => Tool::Cad(tool),
+                    None => {
+                        self.message = Some(format!("No CAD tool `{t}`"));
+                        return;
+                    }
+                },
                 t if t.starts_with("place-on-panel:") => {
                     let id = &t["place-on-panel:".len()..];
                     match self.editor.project().devices.keys().find(|d| d.0.to_string() == id) {
@@ -1249,6 +1288,18 @@ impl Session {
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
+            UiEvent::CadSettings { settings } => {
+                if let Err(e) = self.editor.set_cad_settings(settings) {
+                    self.message = Some(e);
+                }
+            }
+            UiEvent::CadInput { text } => self.editor.cad_input(&text),
+            UiEvent::CadSelect { ids } => {
+                let ids: Vec<ecad_model::cad::AnnotationId> =
+                    ids.into_iter().map(ecad_model::cad::AnnotationId).collect();
+                self.editor.select_annotations(&ids);
+            }
+            UiEvent::Modifiers { shift, command } => self.editor.set_modifiers(shift, command),
             UiEvent::ModuleOp { op, args } => self.module_op(&op, &args),
             UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
             UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
@@ -2055,6 +2106,8 @@ impl Session {
                 Err(e) => (Some(Vec::new()), Some(e.to_string())),
             }
         };
+        let images =
+            base.as_ref().map(|_| ecad_view::canvas_images(editor.project(), editor.page()).unwrap_or_default());
         let project = editor.project();
         let status = base_error.or_else(|| self.message.clone()).unwrap_or_else(|| editor.status().to_owned());
         let prompt = self.pending.as_ref().map(|p| match p {
@@ -2066,6 +2119,7 @@ impl Session {
         Frame {
             revision,
             base,
+            images,
             overlays: editor.overlays(),
             view: self.view,
             status,
@@ -2078,6 +2132,7 @@ impl Session {
                 Tool::PlaceOnPanel(d) => format!("place-on-panel:{}", d.0),
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),
+                Tool::Cad(t) => t.name(),
             },
             placement_section: (!project.tag_scope.is_project())
                 .then(|| editor.placement_section().map(|id| project.section_designation(id)).unwrap_or_default()),
