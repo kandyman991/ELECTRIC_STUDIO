@@ -480,6 +480,9 @@ pub fn read(bytes: &[u8], file_name: &str, profile: &ImportProfile) -> Result<Pa
             if !profile.kind.is_commercial() {
                 return Err("manufacturer catalogues require a commercial product import profile".into());
             }
+            if !profile.kind.is_commercial() {
+                return Err("manufacturer catalogues require a commercial product import profile".into());
+            }
             crate::worker::read_catalogue(bytes, format, None)
         }
         Format::Csv => {

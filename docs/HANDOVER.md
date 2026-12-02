@@ -59,6 +59,22 @@ merged PR.
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
+## MD1–MD3 manufacturer catalogue interoperability (acceptance on verified merge of PR #65)
+
+- Structured BMEcat 2005/ETIM 4.0–5.0 and ETIM xChange 2.0 full imports use the
+  contained M9 worker, exact manufacturer order numbers, source-only unknown data,
+  bounded ETIM 8.0/10.0 mappings, preview, conflicts, immutable revisions and
+  transactional reports. No automatic verification or asset download.
+- Independent review F01–F05 corrected on the C0-integrated branch. Local
+  formatting, strict Clippy and 621 tests passed (0 failed, 3 ignored); the
+  independent IXF audit and both real BMEcat catalogue reruns passed. Exact
+  hosted evidence and merge authorization are recorded in [PR #65](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/65).
+- [Review](MANUFACTURER_DATA_REVIEW.md), [guide](MANUFACTURER_IMPORT.md) and
+  [tracking issue #63](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/63).
+  MD4 waits for C2; real manufacturer xChange data is unverified, the file-size
+  limit remains 64 MiB, and mapping remains selective. C1 is the active authorized
+  CAD milestone. #39/#51/#61 remain mandatory production gates.
+
 ## C0 native CAD geometry (accepted)
 
 - **Model:** `ecad_model::cad` (shapes, layers, styles and inheritance, blocks with attributes,

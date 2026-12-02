@@ -135,8 +135,11 @@ fn formats_share_exact_identity_revisions_and_verified_field_conflicts() {
 
     let supplier_reused = XML.replace("00017", "00099");
     let new = plan(&l, "new.xml", &supplier_reused, &feed, &Decisions::default());
-    assert_eq!(new.count(Action::Add), 1);
-    assert_ne!(new.entries[0].product, id);
+    assert_eq!(new.count(Action::Add), 0);
+    assert!(new.rejected.iter().any(|r| r.row == 1 && r.why.contains("alias")));
+    let l = apply(&l, &new);
+    assert_eq!(l.catalogue.products[&id], *revised);
+    assert!(library::verify(&l.dir, false).unwrap().intact());
 }
 
 #[test]
@@ -204,4 +207,67 @@ fn desktop_preview_and_project_release_use_existing_engineering_gates() {
     let release = ecad_rules::release::validate(&project);
     assert!(!release.releasable());
     assert!(release.blocking.iter().any(|b| b.rule == "unverified-data" && b.message.contains("rated_current")));
+}
+
+#[test]
+fn explicit_same_cannot_redirect_exact_identity_or_cross_manufacturers() {
+    if !worker_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let actor = Actor::person();
+    let l = library::create(dir.path(), "Manufacturers", &actor.label()).unwrap();
+    let feed = workflow::profile_for(&l, "Test feed", |_| {});
+    let original = plan(&l, "source.xml", XML, &feed, &Decisions::default());
+    let first = original.entries[0].product;
+    let second = original.entries[1].product;
+    let l = apply(&l, &original);
+    let cross = Decisions { same: [(1, second)].into(), ..Decisions::default() };
+    let refused = plan(&l, "source.xml", XML, &feed, &cross);
+    assert!(refused.rejected.iter().any(|r| r.row == 1));
+    assert!(refused.entries.iter().all(|e| e.row != 1));
+    // A second product from the same maker must not capture an exact existing identity.
+    let new = XML.replace("Second Manufacturer", "Demo Manufacturer").replace("00018", "00019");
+    let new_plan = plan(&l, "new.xml", &new, &feed, &Decisions::default());
+    let other = new_plan.entries[1].product;
+    let l = apply(&l, &new_plan);
+    let redirect = Decisions { same: [(1, other)].into(), ..Decisions::default() };
+    let refused = plan(&l, "source.xml", XML, &feed, &redirect);
+    assert!(refused.rejected.iter().any(|r| r.row == 1));
+    // The original number appears later in the same full catalogue. The new
+    // number may not claim that existing identity ahead of its exact row.
+    let both =
+        XML.replace("00017", "00020").replace("00018", "00017").replace("Second Manufacturer", "Demo Manufacturer");
+    let redirect = Decisions { same: [(1, first)].into(), ..Decisions::default() };
+    let refused = plan(&l, "both.xml", &both, &feed, &redirect);
+    assert!(refused.rejected.iter().any(|r| r.row == 1));
+    assert_eq!(refused.entries.iter().find(|e| e.row == 2).unwrap().product, first);
+    let renumber = XML.replace("00017", "00020");
+    let keep = Decisions { same: [(1, first)].into(), choices: [(format!("{}/number", first.0), Choice::Ours)].into() };
+    // Use a separate source so differing numbers require an explicit field decision.
+    let independent = workflow::profile_for(&l, "Renumber feed", |_| {});
+    let kept = plan(&l, "renumber.xml", &renumber, &independent, &keep);
+    let entry = kept.entries.iter().find(|e| e.row == 1).unwrap();
+    assert_eq!(entry.result.number, "00017");
+    assert!(entry.renumbered.is_none());
+    assert!(!entry.result.aliases.iter().any(|a| a.kind == AliasKind::OldNumber && a.value == "00017"));
+}
+
+#[test]
+fn manufacturer_catalogues_cannot_use_noncommercial_table_profiles() {
+    if !worker_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let actor = Actor::person();
+    let l = library::create(dir.path(), "Manufacturers", &actor.label()).unwrap();
+    for kind in [ecad_model::product::ProductKind::Generic, ecad_model::product::ProductKind::Custom] {
+        let profile = workflow::profile_for(&l, "Test feed", |p| p.kind = kind);
+        for (name, bytes) in [("catalogue.xml", XML), ("catalogue.json", JSON)] {
+            let error = workflow::prepare_import(&l, name, bytes.as_bytes(), &profile, &Decisions::default(), &actor)
+                .unwrap_err();
+            assert!(error.contains("commercial"));
+        }
+    }
+    assert_eq!(library::open(&l.dir).unwrap().manifest, l.manifest);
 }

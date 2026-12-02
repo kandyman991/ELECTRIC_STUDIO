@@ -58,8 +58,13 @@ exact manufacturer order number. For example, `00017` and `17` are distinct orde
 Supplier numbers and GTINs remain source properties, including GTINs on trade and packaging
 records. Each manufacturer and exact order number can occur once per file. When independent
 suppliers list the same product, import them as separate feeds. Preview shows up to ten
-similar order numbers per structured import row. A documented renumbering can be reconciled explicitly with the existing
-`--same <row>=same:<id>` option. Resolve updated fields with
+similar order numbers per structured import row. A collision with an existing order-number
+alias is rejected in preview rather than matched automatically or left to fail at commit.
+Reconcile the alias explicitly before creating a distinct product. A documented renumbering
+can be reconciled with `--same <row>=same:<id>` only for an existing commercial product of
+the same manufacturer, without displacing an exact match in this or another row. Keeping
+the current number does not create an old-number alias. Structured catalogues require a
+commercial import profile; generic and custom table profiles are refused. Resolve updated fields with
 `--decide <product-id>/<field>=ours|theirs` before applying the resulting preview hash. A
 new value for a verified library field always requires this decision. An absent value
 leaves the existing field in place. A second import of the same values can record another
@@ -83,8 +88,10 @@ inconsistent explicit xChange class revisions retain their source properties wit
 mapping. XML feature
 units can be omitted as the guideline allows, or use the matching code or exact unit symbol.
 When a source supplies a qualifier, incompatible unit, range, conflicting duplicate
-feature, or mixed values, the original is retained as a source specification. A typed
-value has the existing M9 field provenance. Each supporting ETIM feature has its own
+feature, mixed values, or qualified XML classification/feature attributes, the original
+is retained as a source specification. A BMEcat product carrying dynamic-release metadata
+stays source-only even if it also declares a static ETIM release. A typed value has the
+existing M9 field provenance. Each supporting ETIM feature has its own
 source specification under `catalogue/feature/<format>/<release>/<class>/<feature>`.
 
 | ETIM 10.0 classes | Feature | Source meaning and unit | Electric Studio field |

@@ -147,6 +147,7 @@ pub(super) fn check(parsed: &Parsed) -> Result<(), String> {
         return Err("empty catalogue or out-of-bounds catalogue reply".into());
     }
     let mut seen = BTreeSet::new();
+    let mut identities = BTreeSet::new();
     for r in &parsed.rejected {
         if !(1..=parsed.rows_read).contains(&r.row) || !seen.insert(r.row) || r.why.len() > MAX_FIELD {
             return Err("invalid rejected catalogue row".into());
@@ -156,6 +157,7 @@ pub(super) fn check(parsed: &Parsed) -> Result<(), String> {
         let valid = (1..=parsed.rows_read).contains(&c.row)
             && seen.insert(c.row)
             && identifier(&c.manufacturer)
+            && identities.insert((normalise_maker(&c.manufacturer), c.number()))
             && c.fields.get("number").and_then(Value::as_str).is_some_and(identifier)
             && c.source_key.is_empty()
             && c.old_numbers.is_empty()
@@ -169,7 +171,7 @@ pub(super) fn check(parsed: &Parsed) -> Result<(), String> {
                     v.as_str().is_some_and(|s| s.len() <= MAX_FIELD && !s.chars().any(char::is_control))
                 }
                 "width" | "height" | "depth" => v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0),
-                "mounting" => v.get("other").and_then(Value::as_str).is_some_and(|s| s == "DIN rail"),
+                "mounting" => *v == json!(ecad_model::product::Mounting::Other("DIN rail".into())),
                 _ => k.strip_prefix("spec/").is_some_and(|name| valid_spec(name, v)),
             });
         if !valid {
@@ -197,12 +199,32 @@ fn valid_spec(name: &str, spec: &Value) -> bool {
         && if spec.unknown {
             spec.value.is_none() && name.starts_with("catalogue/")
         } else {
+            // Admit only the typed fields produced by the reviewed adapters,
+            // not the entire (much broader) canonical specification vocabulary.
             use ecad_model::product::SpecValue;
-            match (ecad_model::product::spec_def(name), spec.value) {
-                (Some(d), Some(SpecValue::Quantity { value, unit })) => {
-                    d.unit == unit && value.is_finite() && value >= 0.0
+            match (name, spec.value) {
+                ("rated_current", Some(SpecValue::Quantity { value, unit })) => {
+                    unit == "A" && value.is_finite() && value > 0.0
                 }
-                (Some(d), Some(SpecValue::Text { text })) => d.unit.is_empty() && text.len() <= MAX_IDENTIFIER,
+                ("rated_voltage", Some(SpecValue::Quantity { value, unit })) => {
+                    unit == "V" && value.is_finite() && value > 0.0
+                }
+                ("power", Some(SpecValue::Quantity { value, unit })) => {
+                    unit == "kW" && value.is_finite() && value > 0.0
+                }
+                ("frequency", Some(SpecValue::Quantity { value, unit })) => {
+                    unit == "Hz" && matches!(value, 50.0 | 60.0)
+                }
+                ("poles" | "nc_contacts", Some(SpecValue::Quantity { value, unit })) => {
+                    unit == "1"
+                        && value.is_finite()
+                        && value.fract() == 0.0
+                        && if name == "poles" { value > 0.0 } else { value >= 0.0 }
+                }
+                ("ip_rating", Some(SpecValue::Text { text })) => {
+                    matches!(text.as_str(), "IP20" | "IP2X" | "IP44" | "IP54" | "IP55" | "IP65" | "IP66" | "IP67")
+                }
+                ("contact", Some(SpecValue::Text { text })) => matches!(text.as_str(), "NC" | "NO"),
                 _ => false,
             }
         }
@@ -336,6 +358,56 @@ mod tests {
         let parsed = parse(j.to_string().as_bytes(), Format::XChange).unwrap();
         assert!(parsed.candidates.is_empty());
         assert_eq!(parsed.rejected.len(), 1);
+    }
+
+    #[test]
+    fn contradictory_dynamic_metadata_and_qualified_xml_stay_source_only() {
+        let xml = XML.replace(
+            "<PRODUCT_REFERENCE",
+            "<USER_DEFINED_EXTENSIONS><UDX.EDXF.PRODUCT_ETIM_DYNAMIC><UDX.EDXF.PRODUCT_ETIM_RELEASE_DATE>2025-01-01</UDX.EDXF.PRODUCT_ETIM_RELEASE_DATE></UDX.EDXF.PRODUCT_ETIM_DYNAMIC></USER_DEFINED_EXTENSIONS><PRODUCT_REFERENCE",
+        );
+        let parsed = read(&xml, Format::Bmecat);
+        let row = &parsed.candidates[0];
+        assert!(!row.fields.contains_key("spec/rated_current"));
+        assert!(!row.fields.contains_key("spec/rated_voltage"));
+        assert!(row.fields.contains_key("spec/catalogue/bmecat/product/USER_DEFINED_EXTENSIONS"));
+        for xml in [
+            XML.replace("<FEATURE><FNAME>EF000227", "<FEATURE qualifier=\"conditional\"><FNAME>EF000227"),
+            XML.replace("<PRODUCT_FEATURES>", "<PRODUCT_FEATURES qualifier=\"conditional\">"),
+            XML.replace("<REFERENCE_FEATURE_SYSTEM_NAME>", "<REFERENCE_FEATURE_SYSTEM_NAME qualifier=\"conditional\">"),
+        ] {
+            let parsed = read(&xml, Format::Bmecat);
+            let row = &parsed.candidates[0];
+            assert!(!row.fields.contains_key("spec/rated_current"));
+            assert!(row.fields.iter().any(|(key, value)| key.starts_with("spec/catalogue/")
+                && value["raw"].as_str().is_some_and(|s| s.contains("conditional"))));
+        }
+    }
+
+    #[test]
+    fn untrusted_worker_reply_rejects_non_adapter_fields_and_duplicate_identity() {
+        let parsed = read(XML, Format::Bmecat);
+        let mut bad = parsed.clone();
+        bad.candidates[0].fields.insert(
+            "spec/role".into(),
+            json!({
+                "name":"role","raw":"safety","unknown":false,"value":{"type":"text","text":"safety"}
+            }),
+        );
+        assert!(check(&bad).is_err());
+        let mut bad = parsed.clone();
+        bad.candidates[0].fields.insert(
+            "spec/poles".into(),
+            json!({
+                "name":"poles","raw":"1.5","unknown":false,"value":{"type":"quantity","value":1.5,"unit":"1"}
+            }),
+        );
+        assert!(check(&bad).is_err());
+        let mut bad = parsed;
+        bad.candidates[1].manufacturer = bad.candidates[0].manufacturer.clone();
+        let number = bad.candidates[0].fields["number"].clone();
+        bad.candidates[1].fields.insert("number".into(), number);
+        assert!(check(&bad).is_err());
     }
 
     #[test]

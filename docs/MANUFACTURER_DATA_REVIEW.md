@@ -137,3 +137,45 @@ cannot be established. The application preserves URL and attachment metadata for
 and uses the existing procedures to add real assets. Production gates [#39](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/39),
 [#51](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/51) and
 [#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61) remain open.
+
+
+## Independent milestone review (2 December 2026)
+
+Original implementation reviewed at `ff56e4c5b382c2ff98c4246a5d945b7b6c579d04`
+(PR #65); the original CI was green. The correction work integrates accepted C0 main
+`c1f9c5f` (C0 merge `e09c01c`) without modifying C0's engineering or CAD contracts.
+
+| Finding | Severity | Correction and regression evidence |
+|---|---|---|
+| F01 | High | A BMEcat static release label could still produce typed values when contradictory dynamic metadata or qualified XML attributes were present. Suppress typed mapping in these cases and preserve the original metadata. `contradictory_dynamic_metadata_and_qualified_xml_stay_source_only`. |
+| F02 | High | Explicit same-product selection could override the exact product identity, cross manufacturer boundaries, or claim a product before its exact row. Reject mismatched/nonexistent/competing targets, and report a renumbering only when the number actually changes. `explicit_same_cannot_redirect_exact_identity_or_cross_manufacturers`. |
+| F03 | High | The parent worker-reply validator allowed the wider model's typed specification vocabulary, not merely the fields admitted by these adapters. Limit accepted typed fields, units, value domains, mounting shape and duplicate identities. `untrusted_worker_reply_rejects_non_adapter_fields_and_duplicate_identity`. |
+| F04 | Medium | An order-number alias could make preview promise an Add that the M9 uniqueness check would refuse at commit. Reject the conflicting row in preview; explicit same-maker reconciliation is allowed when unambiguous. `formats_share_exact_identity_revisions_and_verified_field_conflicts` now applies the resulting plan and verifies the existing product and library integrity. |
+| F05 | Medium | A generic/custom table profile could misclassify structured manufacturer data. Reject noncommercial profiles and refuse exact matches to noncommercial products. `manufacturer_catalogues_cannot_use_noncommercial_table_profiles`. |
+
+Independent checks of the local official English metric IXF files compared the class
+revision, class/feature membership, units and supported enumerated values for all 10
+ETIM 8.0 tuples and 69 ETIM 10.0 tuples against the documented mapping. No discrepancies
+were found. The BMEcat dynamic-classification metadata rule is documented by the
+[ETIM BMEcat 5.0 exchange-format guide](https://www.2ba.nl/documentatie/bestandsuitwisseling/bestandsformaten/bmecat-2005-etim-version-5-0/).
+Import admission remains the existing person-reviewed M9 transaction: no automatic
+verification, no asset fetching, no new project format, no CAD or connectivity edits.
+
+### Corrected C0-integrated validation
+
+- Formatting, strict workspace Clippy, workspace tests and whitespace validation on the
+  corrected code: **621 passed, 0 failed, 3 ignored** (Linux).
+- Fresh temporary libraries, using the same SHA-256-identified inputs as above:
+  Finder 5,859 accepted / 0 rejected; BERNSTEIN 3,079 accepted / 1 rejected for
+  surrounding whitespace in the manufacturer name. Both verified without missing,
+  damaged or unreferenced objects. All 8,938 accepted rows were unchanged on
+  identical reimport; zero conflicts. Mapped feature counts were unchanged.
+- The xChange 2.0 official sample again previewed one accepted product, no conflicts.
+  The oversized Rittal file was refused before reading its contents.
+- No manufacturer files, derived catalogue libraries or original vendor assets are
+  committed. These are interoperability and correctness observations, not qualified
+  performance measurements or electrical safety approval.
+- Acceptance requires the exact published corrective head to pass all hosted checks
+  and to merge into main; the PR records the final evidence. MD4 remains deferred
+  until C2. Manufacturer-origin xChange, larger catalogues and broader mapping
+  coverage remain limitations. Production gates #39, #51 and #61 stay open.

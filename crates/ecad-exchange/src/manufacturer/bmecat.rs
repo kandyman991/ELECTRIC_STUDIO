@@ -200,6 +200,12 @@ fn product(
     store_groups(&mut c, details, "details", &[])?;
     store_groups(&mut c, node, "product", &["PRODUCT_DETAILS", "PRODUCT_FEATURES", "SUPPLIER_PID"])?;
 
+    // Even a contradictory static release label must not make a dynamic
+    // classification authoritative. Keep the original data for review.
+    let dynamic = node.descendants().any(|n| {
+        n.is_element()
+            && matches!(n.tag_name().name(), "UDX.EDXF.PRODUCT_ETIM_DYNAMIC" | "UDX.EDXF.PRODUCT_ETIM_RELEASE_DATE")
+    });
     let mut technical = Technical::new("bmecat");
     let mut classifications = Vec::new();
     for group in children(node, "PRODUCT_FEATURES") {
@@ -221,7 +227,21 @@ fn product(
                     Value::Array(vec![Value::String(name), xml_value(n)])
                 })
                 .collect();
-            classifications.push(json!({"system": system, "class": class, "context": context}));
+            let mut classification = json!({"system": system, "class": class, "context": context});
+            if group.attributes().len() != 0 {
+                let attributes: BTreeMap<_, _> = group
+                    .attributes()
+                    .map(|a| {
+                        (a.namespace().map_or_else(|| a.name().into(), |ns| format!("{{{ns}}}{}", a.name())), a.value())
+                    })
+                    .collect();
+                classification["attributes"] = json!(attributes);
+            }
+            classifications.push(classification);
+            let qualified_identity = group.children().filter(Node::is_element).any(|n| {
+                matches!(n.tag_name().name(), "REFERENCE_FEATURE_SYSTEM_NAME" | "REFERENCE_FEATURE_GROUP_ID")
+                    && n.attributes().len() != 0
+            });
             for f in children(group, "FEATURE") {
                 let name = leaf(f, "FNAME")
                     .ok()
@@ -233,11 +253,15 @@ fn product(
                     Some(_) => leaf(f, "FUNIT").ok().flatten().map(Some),
                 });
                 let scalar = leaf(f, "FVALUE").ok().flatten().zip(unit).filter(|_| {
-                    f.children().filter(Node::is_element).all(|n| {
-                        n.tag_name().namespace() == f.tag_name().namespace()
-                            && matches!(n.tag_name().name(), "FNAME" | "FVALUE" | "FUNIT")
-                            && n.attributes().len() == 0
-                    })
+                    !dynamic
+                        && !qualified_identity
+                        && group.attributes().len() == 0
+                        && f.attributes().len() == 0
+                        && f.children().filter(Node::is_element).all(|n| {
+                            n.tag_name().namespace() == f.tag_name().namespace()
+                                && matches!(n.tag_name().name(), "FNAME" | "FVALUE" | "FUNIT")
+                                && n.attributes().len() == 0
+                        })
                 });
                 technical.feature(release, class, name, xml_value(f), scalar)?;
             }

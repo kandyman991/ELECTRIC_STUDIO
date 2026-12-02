@@ -531,6 +531,8 @@ pub fn plan_import(
     };
     let mut claimed: BTreeMap<ProductId, usize> = BTreeMap::new();
     let mut exact_numbers = BTreeMap::<_, Vec<_>>::new();
+    let mut order_aliases = BTreeMap::<_, Vec<_>>::new();
+    let mut exact_rows = BTreeMap::<ProductId, usize>::new();
     let mut similar_numbers = BTreeMap::<_, Vec<_>>::new();
     let mut named_makers = BTreeMap::<String, BTreeSet<_>>::new();
     let mut new_maker_positions = BTreeMap::new();
@@ -542,6 +544,9 @@ pub fn plan_import(
         }
         for p in cat.products.values() {
             exact_numbers.entry((p.manufacturer_id, p.number.as_str())).or_default().push(p.id);
+            for alias in p.aliases.iter().filter(|a| a.kind == AliasKind::OrderNumber) {
+                order_aliases.entry((p.manufacturer_id, alias.value.as_str())).or_default().push(p.id);
+            }
             similar_numbers.entry((p.manufacturer_id, normalise_number(&p.number))).or_default().push(p);
         }
     }
@@ -553,9 +558,16 @@ pub fn plan_import(
             if let Some(matches) = named_makers.get(&maker)
                 && matches.len() == 1
                 && let Some(id) = matches.first()
-                && let Some(previous) = first.insert((*id, c.number()), c.row)
             {
-                duplicates.extend([previous, c.row]);
+                let number = c.number();
+                if let Some(previous) = first.insert((*id, number.clone()), c.row) {
+                    duplicates.extend([previous, c.row]);
+                }
+                if let Some(products) = exact_numbers.get(&(Some(*id), number.as_str())) {
+                    for product in products {
+                        exact_rows.insert(*product, c.row);
+                    }
+                }
             }
         }
     }
@@ -653,6 +665,22 @@ pub fn plan_import(
             found.dedup();
         }
         if let Some(same) = decisions.same.get(&c.row) {
+            if parsed.manufacturer_catalogue {
+                // A manual renumbering can only reconcile an existing commercial
+                // product of this maker. It cannot redirect an exact current identity.
+                let Some(target) = cat.products.get(same) else {
+                    reject(&mut plan, "the selected product does not exist".into());
+                    continue;
+                };
+                if !target.kind.is_commercial()
+                    || target.manufacturer_id != maker_id
+                    || (!found.is_empty() && found.as_slice() != [*same])
+                    || exact_rows.get(same).is_some_and(|row| *row != c.row)
+                {
+                    reject(&mut plan, "the selected product conflicts with the exact manufacturer identity".into());
+                    continue;
+                }
+            }
             found = vec![*same];
         }
         let id = match found.as_slice() {
@@ -667,6 +695,27 @@ pub fn plan_import(
                 continue;
             }
         };
+        if parsed.manufacturer_catalogue {
+            // The library enforces uniqueness across current numbers and explicit
+            // order-number aliases. Don't promise an impossible commit, and don't
+            // silently use an alias as identity. The engineer can reconcile it.
+            if order_aliases
+                .get(&(maker_id, number.as_str()))
+                .is_some_and(|owners| owners.iter().any(|owner| Some(*owner) != id))
+            {
+                reject(
+                    &mut plan,
+                    format!(
+                        "manufacturer order number `{number}` conflicts with an existing order-number alias; reconcile the alias explicitly"
+                    ),
+                );
+                continue;
+            }
+            if id.and_then(|id| cat.products.get(&id)).is_some_and(|p| !p.kind.is_commercial()) {
+                reject(&mut plan, "the exact manufacturer order number belongs to a non-commercial product".into());
+                continue;
+            }
+        }
         if let Some(id) = id
             && let Some(first) = claimed.get(&id)
         {
@@ -790,6 +839,11 @@ pub fn plan_import(
                         continue;
                     }
                 };
+                if parsed.manufacturer_catalogue && part.number == ours_part.number {
+                    // Keeping our order number does not create a renumbering or
+                    // an old-number alias for the still-current identifier.
+                    renumbered = None;
+                }
                 if let Some((old, _)) = &renumbered {
                     let old = Alias { kind: AliasKind::OldNumber, value: old.clone(), source: String::new() };
                     if !part.aliases.contains(&old) {
