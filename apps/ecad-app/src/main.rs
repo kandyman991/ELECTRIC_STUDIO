@@ -21,6 +21,7 @@ mod geometry;
 mod machine;
 mod machine_wiring;
 mod modules;
+mod motor_ratings;
 mod requirements;
 mod terminal_diagram;
 
@@ -90,7 +91,10 @@ struct App {
     show_equipment: bool,
     equipment_fields: requirements::EquipmentFields,
     machine_fields: machine::Fields,
+    machine_block_edit: Option<machine::BlockEdit>,
+    motor_rating_edit: Option<motor_ratings::Draft>,
     wiring_fields: machine_wiring::Fields,
+    context_wire: Option<machine_wiring::ContextWireDraft>,
     terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
     /// The functional module window (M16) and its fields.
@@ -219,6 +223,7 @@ struct CableEdit {
     kind: String,
     cores: u32,
     shielded: bool,
+    core_size: String,
 }
 
 /// The "New black box" window: terminal names as comma-separated lists.
@@ -736,6 +741,15 @@ impl App {
                         structure_choice(ui, "device-location", "Location", installed_at, &frame.structure.locations)
                     {
                         events.push(assign("location", &chosen));
+                    }
+                }
+                let p = self.session.editor().project();
+                if p.is_motor_device(*device_id) {
+                    if let Some(nameplate) = &p.devices[device_id].motor_nameplate {
+                        ui.small(nameplate.summary());
+                    }
+                    if ui.button("Motor ratings…").clicked() {
+                        self.open_motor_ratings(*device_id);
                     }
                 }
                 ui.label("Device tag");
@@ -1797,21 +1811,32 @@ impl App {
             ui.small("Put a wire in a cable from the wire's panel: pick the cable and type the core.");
             let ids: Vec<String> = frame.cables.iter().map(|c| format!("{:?}", c.id)).collect();
             self.cable_edits.retain(|k, _| ids.contains(k));
-            egui::Grid::new("cables-grid").striped(true).num_columns(6).show(ui, |ui| {
-                for h in ["Tag", "Type", "Cores", "Shield", "Wires", ""] {
+            egui::Grid::new("cables-grid").striped(true).num_columns(7).show(ui, |ui| {
+                for h in ["Tag", "Type", "Cores", "Size (mm²)", "Shield", "Wires", ""] {
                     ui.strong(h);
                 }
                 ui.end_row();
                 for c in &frame.cables {
-                    let current =
-                        CableEdit { tag: c.tag.clone(), kind: c.kind.clone(), cores: c.cores, shielded: c.shielded };
+                    let current = CableEdit {
+                        tag: c.tag.clone(),
+                        kind: c.kind.clone(),
+                        cores: c.cores,
+                        shielded: c.shielded,
+                        core_size: c.core_size.clone(),
+                    };
                     let buf = self.cable_edits.entry(format!("{:?}", c.id)).or_insert_with(|| current.clone());
                     let t = ui.add(egui::TextEdit::singleline(&mut buf.tag).desired_width(80.0));
                     let k = ui.add(egui::TextEdit::singleline(&mut buf.kind).desired_width(140.0));
                     let n = ui.add(egui::DragValue::new(&mut buf.cores).range(0..=99));
+                    let area = ui.add(egui::TextEdit::singleline(&mut buf.core_size).desired_width(65.0));
                     let s = ui.checkbox(&mut buf.shielded, "");
                     ui.label(c.used.to_string());
-                    let commit = t.lost_focus() || k.lost_focus() || n.drag_stopped() || n.lost_focus() || s.changed();
+                    let commit = t.lost_focus()
+                        || k.lost_focus()
+                        || n.drag_stopped()
+                        || n.lost_focus()
+                        || area.lost_focus()
+                        || s.changed();
                     if commit && *buf != current {
                         events.push(UiEvent::UpdateCable {
                             id: c.id,
@@ -1819,6 +1844,7 @@ impl App {
                             kind: buf.kind.clone(),
                             cores: buf.cores,
                             shielded: buf.shielded,
+                            core_size: Some(buf.core_size.clone()),
                         });
                     }
                     if ui
@@ -1837,6 +1863,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut b.tag).hint_text("-WM1").desired_width(80.0));
                 ui.add(egui::TextEdit::singleline(&mut b.kind).hint_text("4G2,5").desired_width(140.0));
                 ui.add(egui::DragValue::new(&mut b.cores).range(0..=99).prefix("cores "));
+                ui.add(egui::TextEdit::singleline(&mut b.core_size).desired_width(65.0).hint_text("mm²"));
                 ui.checkbox(&mut b.shielded, "shield");
                 if ui.add_enabled(!b.tag.trim().is_empty(), egui::Button::new("Add")).clicked() {
                     events.push(UiEvent::AddCable {
@@ -1844,6 +1871,7 @@ impl App {
                         kind: b.kind.clone(),
                         cores: b.cores,
                         shielded: b.shielded,
+                        core_size: Some(b.core_size.clone()),
                     });
                     *b = CableEdit::default();
                 }
@@ -3005,7 +3033,20 @@ impl App {
         for ev in events {
             self.send(ev);
         }
-        if !self.session.editor().on_layout_page() && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
+        if self.session.editor().machine_workspace()
+            && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
+        {
+            if response.secondary_clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.send(UiEvent::SelectMachineContext {
+                    x: f64::from(pos.x - rect.min.x),
+                    y: f64::from(pos.y - rect.min.y),
+                });
+            }
+            response.context_menu(|ui| self.machine_block_context_menu(ui));
+        } else if !self.session.editor().on_layout_page()
+            && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
         {
             if response.secondary_clicked()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -3024,8 +3065,13 @@ impl App {
         let frame = self.panels_frame();
         let mut action = None;
         match frame.selection {
-            Some(SelectionInfo::Device { tag, .. }) => {
+            Some(SelectionInfo::Device { tag, device_id, .. }) => {
                 ui.strong(tag);
+                if self.session.editor().project().is_motor_device(device_id) && ui.button("Motor ratings…").clicked()
+                {
+                    self.open_motor_ratings(device_id);
+                    ui.close();
+                }
                 if ui.button("Edit properties").clicked() {
                     self.focus_selection_properties = true;
                     ui.ctx().request_repaint();
@@ -3328,6 +3374,9 @@ impl eframe::App for App {
                 self.cables_window(&ctx, &frame);
             }
             self.terminal_diagram_window(&ctx, &frame);
+            self.machine_block_editor(&ctx);
+            self.context_wire_window(&ctx);
+            self.motor_rating_editor(&ctx);
             if self.black_box.open {
                 self.black_box_window(&ctx);
             }
@@ -3459,7 +3508,10 @@ fn main() -> eframe::Result {
                 show_equipment: false,
                 equipment_fields: Default::default(),
                 machine_fields: Default::default(),
+                machine_block_edit: None,
+                motor_rating_edit: None,
                 wiring_fields: Default::default(),
+                context_wire: None,
                 terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),
                 show_modules: false,

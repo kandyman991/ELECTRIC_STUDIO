@@ -1,5 +1,8 @@
 use super::{App, ERROR, Frame, UiEvent, egui};
-use ecad_model::{PlannedCableSpec, PlannedPathId, Point, SymbolId};
+use ecad_editor::Selected;
+use ecad_editor::session::MachineBlockProperties;
+use ecad_model::panel::MachineBlockSize;
+use ecad_model::{PanelItemId, PlannedCableSpec, PlannedPathId, Point, SymbolId};
 
 #[derive(Default)]
 pub(super) struct Fields {
@@ -13,7 +16,143 @@ pub(super) struct Fields {
     symbol_search: String,
 }
 
+pub(super) struct BlockEdit {
+    project: std::path::PathBuf,
+    before: MachineBlockProperties,
+    name: String,
+    tag: String,
+    custom: bool,
+    width: String,
+    height: String,
+    error: String,
+}
+
+impl BlockEdit {
+    fn size(&self) -> Result<Option<MachineBlockSize>, String> {
+        if !self.custom {
+            return Ok(None);
+        }
+        let parse = |value: &str| value.trim().replace(',', ".").parse::<f64>();
+        let width = parse(&self.width).map_err(|_| "Enter a number for the width in mm.".to_owned())?;
+        let height = parse(&self.height).map_err(|_| "Enter a number for the height in mm.".to_owned())?;
+        let size = MachineBlockSize { width, height };
+        size.validate().map_err(|e| e.to_string())?;
+        Ok(Some(size))
+    }
+}
+
 impl App {
+    fn open_machine_block_editor(&mut self, item: PanelItemId) {
+        if let Some(before) = self.session.machine_block_properties(item) {
+            let size = before.size.unwrap_or(before.automatic);
+            self.machine_block_edit = Some(BlockEdit {
+                project: self.session.dir().to_owned(),
+                name: before.name.clone(),
+                tag: before.tag.clone(),
+                custom: before.size.is_some(),
+                width: size.width.to_string(),
+                height: size.height.to_string(),
+                before,
+                error: String::new(),
+            });
+        }
+    }
+
+    pub(super) fn machine_block_context_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(Selected::PanelItem(item)) = self.session.editor().selection() else {
+            ui.small("Right-click a component, cabinet, or junction box.");
+            return;
+        };
+        let Some(row) = self.session.machine_block_properties(item) else { return };
+        ui.strong(&row.title);
+        if ui.button("Edit name, tag and size…").clicked() {
+            self.open_machine_block_editor(item);
+            ui.close();
+        }
+        if let Some(device) = self.session.machine_motor_device(item)
+            && ui.button("Motor ratings…").clicked()
+        {
+            self.open_motor_ratings(device);
+            ui.close();
+        }
+        ui.separator();
+        self.context_wire_menu(ui, item);
+        if ui.button("View pins and wires").clicked() {
+            self.send(UiEvent::MachineWiring { enabled: true });
+            ui.close();
+        }
+    }
+
+    pub(super) fn machine_block_editor(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.machine_block_edit.take() else { return };
+        if draft.project != self.session.dir() || self.session.machine_block_properties(draft.before.id).is_none() {
+            return;
+        }
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("edit-machine-block")).show(ctx, |ui| {
+            ui.set_width(365.0);
+            ui.heading(format!("Edit {}", draft.before.title));
+            ui.label("Name / description");
+            ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(345.0));
+            if draft.before.shared_schedule_row {
+                ui.small("This names only the selected component. The shared equipment row keeps its name.");
+            }
+            ui.label(if draft.before.is_enclosure { "Location tag (this level only)" } else { "Device tag" });
+            ui.add(egui::TextEdit::singleline(&mut draft.tag).desired_width(345.0));
+            ui.separator();
+            ui.checkbox(&mut draft.custom, "Use a custom outline size");
+            if draft.custom {
+                ui.horizontal(|ui| {
+                    ui.label("Width (mm)");
+                    ui.add(egui::TextEdit::singleline(&mut draft.width).desired_width(60.0));
+                    ui.label("Height (mm)");
+                    ui.add(egui::TextEdit::singleline(&mut draft.height).desired_width(60.0));
+                });
+            } else {
+                ui.small(format!(
+                    "Automatic outline: {} × {} mm",
+                    draft.before.automatic.width, draft.before.automatic.height
+                ));
+            }
+            ui.small("Outline size affects the Machine drawing only, not the catalogue part or wiring.");
+            if !draft.error.is_empty() {
+                ui.colored_label(ERROR, &draft.error);
+            }
+            ui.horizontal(|ui| {
+                apply = ui.button("Apply").clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape));
+            });
+        });
+        if cancel {
+            return;
+        }
+        if apply {
+            match draft.size() {
+                Ok(size) => {
+                    let before = &draft.before;
+                    if size == before.size && draft.name.trim() == before.name && draft.tag.trim() == before.tag {
+                        return;
+                    }
+                    self.send(UiEvent::EditMachineBlock {
+                        item: before.id,
+                        revision: before.revision,
+                        name: draft.name.clone(),
+                        tag: draft.tag.clone(),
+                        size,
+                    });
+                    let frame = self.panels_frame();
+                    if self.session.editor().revision() != before.revision || frame.structure_change.is_some() {
+                        return;
+                    }
+                    draft.error = frame.status;
+                }
+                Err(error) => draft.error = error,
+            }
+        }
+        self.machine_block_edit = Some(draft);
+    }
+
     pub(super) fn workspace_header(&mut self, ui: &mut egui::Ui, frame: &Frame) {
         ui.horizontal(|ui| {
             if ui.button("Back to sheets").clicked() {
@@ -24,7 +163,8 @@ impl App {
             }
         });
         let wiring = frame.layout.as_ref().is_some_and(|layout| layout.machine_wiring.is_some());
-        if ui.selectable_label(wiring, "Terminals & wiring").clicked() {
+        let mode = if wiring { "Switch to planning overview" } else { "Show detailed wiring" };
+        if ui.button(mode).clicked() {
             self.send(UiEvent::MachineWiring { enabled: !wiring });
         }
         if ui.button("Export visible area PDF…").clicked()
@@ -39,7 +179,7 @@ impl App {
         if let Some(page) = frame.pages.iter().find(|p| p.id == frame.page) {
             ui.small(&page.description);
         }
-        ui.small("Pan with the middle button. Zoom with the wheel. The workspace grows as you place blocks.");
+        ui.small("Right-click a block to connect pins or edit it. Middle-drag to pan; scroll to zoom.");
         ui.separator();
     }
 
@@ -53,6 +193,8 @@ impl App {
             self.machine_wiring_inspector(ui, frame);
             return true;
         }
+        let mut edit = None;
+        let mut motor_edit = None;
         let fields = &mut self.machine_fields;
         if fields.project != self.session.dir() {
             *fields = Fields { project: self.session.dir().to_owned(), ..Default::default() };
@@ -109,7 +251,21 @@ impl App {
                 {
                     ui.strong(&row.tag);
                     ui.label(&row.description);
-                    ui.small("Drag to move. Paths follow the block.");
+                    ui.small("Drag to move. Right-click for quick edits.");
+                    if ui.button("Edit block…").clicked() {
+                        edit = Some(id);
+                    }
+                    if let Some(device) = self.session.machine_motor_device(id) {
+                        if let Some(ratings) = &self.session.editor().project().devices[&device].motor_nameplate {
+                            ui.small(ratings.summary());
+                        }
+                        if ui.button("Motor ratings…").clicked() {
+                            motor_edit = Some(device);
+                        }
+                    }
+                    if ui.button("View pins and wires").clicked() {
+                        events.push(UiEvent::MachineWiring { enabled: true });
+                    }
                     let current = map.selected_symbol.as_ref().map(|s| s.0.as_str());
                     let label = current
                         .and_then(|id| frame.palette.iter().find(|p| p.id == id))
@@ -177,6 +333,12 @@ impl App {
         }
         for event in events {
             self.send(event);
+        }
+        if let Some(item) = edit {
+            self.open_machine_block_editor(item);
+        }
+        if let Some(device) = motor_edit {
+            self.open_motor_ratings(device);
         }
         path.is_some() || layout.machine_canvas.is_some()
     }

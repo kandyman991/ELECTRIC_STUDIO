@@ -1,9 +1,12 @@
-//! Machine planning glyphs in layout coordinates. They never represent electrical terminals.
+//! Machine overview and detailed wiring in layout coordinates.
 use crate::{
     Block, Circle, Drawing, Entity, EntityKind, HAlign, Insert, LAYER_PANEL, LAYER_TAGS, Line, Result, Space, VAlign,
     Vec3, ViewError, add_circle, add_line, add_rect, add_text, cad, dash_pattern, justified, on, text, v,
 };
 use ecad_model::requirements::RequirementKind;
+use ecad_model::requirements::field_devices::{FieldDevice, FieldGlyph};
+mod detailed;
+mod field_glyphs;
 use ecad_model::structure::LocationKind;
 use ecad_model::{Graphic, LayoutKind, PageId, PanelItem, PanelItemKind, Point, Project, Role, SymbolDef};
 use std::sync::Arc;
@@ -55,7 +58,15 @@ pub(super) fn draw(
     }
 
     if wiring {
-        draw_wires(d, project, page, groups, bundles)?;
+        // A collapsed zone is an overview proxy, not a physical terminal.
+        let collapsed = |item| project.machine_section(item).is_some_and(|id| groups.contains_key(&id));
+        draw_wires(
+            d,
+            project,
+            page,
+            groups,
+            bundles.into_iter().filter(|((a, b), _)| collapsed(*a) || collapsed(*b)).collect(),
+        )?;
     }
     for (id, group) in groups {
         add_rect(d, &ink, group.min, group.max)?;
@@ -78,9 +89,7 @@ pub(super) fn draw(
                 let Some(dev) = project.devices.get(&device) else { continue };
                 let planned =
                     project.requirements.device_links.get(&device).and_then(|id| project.requirements.items.get(id));
-                let caption = planned
-                    .map(|r| if r.description.is_empty() { format!("{:?}", r.kind) } else { r.description.clone() })
-                    .unwrap_or_else(|| dev.description.clone());
+                let caption = project.machine_device_caption(device).unwrap_or_else(|| dev.description.clone());
                 (None, planned.map(|r| r.kind), project.device_selector(device), caption)
             }
             PanelItemKind::Location { location } => {
@@ -90,7 +99,12 @@ pub(super) fn draw(
                     LocationKind::JunctionBox => "Junction box",
                     _ => "Location",
                 };
-                (Some(loc.kind), None, project.location_designation(location), label.into())
+                (
+                    Some(loc.kind),
+                    None,
+                    project.location_designation(location),
+                    if loc.description.is_empty() { label.into() } else { loc.description.clone() },
+                )
             }
             _ => continue,
         };
@@ -106,6 +120,10 @@ pub(super) fn draw(
         }
         if let Some(def) = graphic_symbol(project, item) {
             insert_symbol(d, def, centre, half * 1.65)?;
+        } else if let PanelItemKind::Device { device } = item.kind
+            && let Some(field) = FieldDevice::for_device(project, device)
+        {
+            field_glyphs::draw(d, centre, half, field.preset().glyph)?;
         } else {
             // These are view glyphs, not an inferred device type or a real size.
             match (zone_kind, planned_kind) {
@@ -150,9 +168,16 @@ pub(super) fn draw(
             add_text(
                 d,
                 &labels,
-                justified(Point::new(centre.x, hi.y + 1.8), 3.5, &caption, HAlign::Center, VAlign::Bottom),
+                if wiring {
+                    justified(Point::new(centre.x, lo.y - 7.3), 3.2, &caption, HAlign::Center, VAlign::Top)
+                } else {
+                    justified(Point::new(centre.x, hi.y + 1.8), 3.5, &caption, HAlign::Center, VAlign::Bottom)
+                },
             )?;
         }
+    }
+    if wiring {
+        detailed::draw(d, project, page, groups)?;
     }
     Ok(())
 }
@@ -168,12 +193,19 @@ fn graphic_symbol<'a>(project: &'a Project, item: &PanelItem) -> Option<&'a Symb
         .find(|def| matches!(def.role, Role::Main | Role::Single) && !def.graphics.is_empty())
 }
 
-fn insert_symbol(d: &mut Drawing, symbol: &SymbolDef, centre: Point, size: f64) -> Result<()> {
-    let Some((lo, hi)) = symbol.bounds() else { return Ok(()) };
+fn symbol_placement(symbol: &SymbolDef, centre: Point, size: f64) -> Option<(Point, f64)> {
+    let (lo, hi) = symbol.bounds()?;
     let scale = size / (hi.x - lo.x).max(hi.y - lo.y).max(1.0);
     if scale <= 0.0 || !scale.is_finite() {
-        return Ok(());
+        return None;
     }
+    let at = Point::new(centre.x - (lo.x / 2.0 + hi.x / 2.0) * scale, centre.y - (lo.y / 2.0 + hi.y / 2.0) * scale);
+    Some((at, scale))
+}
+
+fn insert_symbol(d: &mut Drawing, symbol: &SymbolDef, centre: Point, size: f64) -> Result<()> {
+    let Some((at, scale)) = symbol_placement(symbol, centre, size) else { return Ok(()) };
+
     let block = format!("workspace-{}", symbol.id.0);
     if !d.blocks.contains_key(&block) {
         let mut b = Block::new(&block);
@@ -197,7 +229,6 @@ fn insert_symbol(d: &mut Drawing, symbol: &SymbolDef, centre: Point, size: f64) 
         }
         d.blocks.insert(block.clone(), Arc::new(b));
     }
-    let at = Point::new(centre.x - (lo.x / 2.0 + hi.x / 2.0) * scale, centre.y - (lo.y / 2.0 + hi.y / 2.0) * scale);
     d.add(
         &Space::Model,
         on(LAYER_PANEL),

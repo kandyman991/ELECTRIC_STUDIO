@@ -1,6 +1,7 @@
 use super::{App, ERROR, Frame, UiEvent, egui, structure_choice};
 use ecad_editor::{EquipmentSource, LayoutInfo};
 use ecad_model::SectionId;
+use ecad_model::requirements::field_devices::{FieldDevice, GROUPS};
 use ecad_model::requirements::{RequirementId, RequirementKind};
 use ecad_model::structure::LocationKind;
 use serde_json::{Value, json};
@@ -160,6 +161,7 @@ impl App {
 pub(super) struct EquipmentFields {
     project: std::path::PathBuf,
     kind: RequirementKind,
+    field: Option<FieldDevice>,
     description: String,
     quantity: u32,
     section: Option<SectionId>,
@@ -171,6 +173,7 @@ impl Default for EquipmentFields {
         Self {
             project: Default::default(),
             kind: RequirementKind::Motor,
+            field: None,
             description: String::new(),
             quantity: 1,
             section: None,
@@ -222,7 +225,51 @@ impl App {
         if layout.machine_canvas.is_none() && ui.button("Open machine workspace").clicked() {
             events.push(UiEvent::MachineWorkspace { enabled: true });
         }
-        ui.small("Place equipment blocks to plan the machine, not its wiring.");
+        ui.small("Place equipment, then right-click to connect pins.");
+        ui.menu_button("+ Library motor…", |ui| {
+            for symbol in frame.palette.iter().filter(|s| matches!(s.id.as_str(), "iec.motor_3" | "iec.motor_1")) {
+                if ui.button(&symbol.description).clicked() {
+                    events.push(UiEvent::PlanEquipment {
+                        source: EquipmentSource::LibraryMotor { symbol: ecad_model::SymbolId::new(&symbol.id) },
+                    });
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Place a motor symbol and its library pins. No manufacturer part or ratings are assumed.");
+        egui::containers::menu::MenuButton::new("+ Field device…")
+            .config(
+                egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("field-catalog")
+                    .min_scrolled_height(300.0)
+                    .max_height(380.0)
+                    .auto_shrink([true, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(215.0);
+                        for (group, heading) in GROUPS.iter().enumerate() {
+                            egui::CollapsingHeader::new(*heading).default_open(group == 0).show(ui, |ui| {
+                                for &field in FieldDevice::ALL.iter().filter(|f| f.preset().group == group) {
+                                    if ui.button(field.preset().label).clicked() {
+                                        events.push(UiEvent::PlanEquipment {
+                                            source: EquipmentSource::NewField { field },
+                                        });
+                                        ui.close();
+                                    }
+                                }
+                                if *heading == "Field wiring" && ui.button("Passive junction box").clicked() {
+                                    events.push(UiEvent::PlanEquipment {
+                                        source: EquipmentSource::NewLocation { kind: LocationKind::JunctionBox },
+                                    });
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+            });
         ui.horizontal_wrapped(|ui| {
             for kind in [RequirementKind::Motor, RequirementKind::Sensor, RequirementKind::Actuator] {
                 if ui
@@ -323,6 +370,18 @@ impl App {
         }
         let machine = frame.layout.as_ref().is_some_and(|layout| layout.kind == "machine");
         let mut events = Vec::new();
+        let mut motor_edit = None;
+        let p = self.session.editor().project();
+        let mut motors = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (&device, &requirement) in &p.requirements.device_links {
+            if p.is_motor_device(device) {
+                motors.entry(requirement).or_default().push((
+                    device,
+                    p.device_selector(device),
+                    p.devices[&device].motor_nameplate.as_ref().map(|n| n.summary()),
+                ));
+            }
+        }
         let mut place = false;
         egui::Window::new("Equipment list").open(&mut self.show_equipment).default_width(730.0).show(ctx, |ui| {
             ui.label("Add equipment here or place new blocks on a machine layout. Both use the same list.");
@@ -335,6 +394,20 @@ impl App {
                         }
                     },
                 );
+                let options = FieldDevice::ALL.iter().copied().filter(|f| f.preset().kind == fields.kind);
+                if fields.field.is_some_and(|f| f.preset().kind != fields.kind) {
+                    fields.field = None;
+                }
+                if options.clone().next().is_some() {
+                    egui::ComboBox::from_id_salt("equipment-field-variant")
+                        .selected_text(fields.field.map_or("Generic / no preset", |f| f.preset().label))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut fields.field, None, "Generic / no preset");
+                            for field in options {
+                                ui.selectable_value(&mut fields.field, Some(field), field.preset().label);
+                            }
+                        });
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut fields.description).hint_text("Description").desired_width(190.0),
                 );
@@ -350,16 +423,25 @@ impl App {
                     }
                 });
                 if ui.button("Add row").clicked() {
-                    events.push(UiEvent::AddEquipmentRow {
-                        kind: fields.kind,
-                        description: fields.description.clone(),
-                        quantity: fields.quantity,
-                        section: fields.section,
+                    events.push(if let Some(field) = fields.field {
+                        UiEvent::AddFieldEquipmentRow {
+                            field,
+                            description: fields.description.clone(),
+                            quantity: fields.quantity,
+                            section: fields.section,
+                        }
+                    } else {
+                        UiEvent::AddEquipmentRow {
+                            kind: fields.kind,
+                            description: fields.description.clone(),
+                            quantity: fields.quantity,
+                            section: fields.section,
+                        }
                     });
                 }
             });
             ui.separator();
-            if frame.requirements.is_empty() {
+            if frame.requirements.is_empty() && frame.equipment_enclosures.is_empty() {
                 ui.label("No equipment listed yet.");
             } else {
                 egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
@@ -369,12 +451,27 @@ impl App {
                         }
                         ui.end_row();
                         for row in &frame.requirements {
-                            ui.label(kind_label(row.kind));
+                            ui.label(row.field_device.map_or_else(|| kind_label(row.kind), |f| f.preset().label));
                             ui.label(if row.description.is_empty() { "·" } else { &row.description });
                             ui.label(row.quantity.to_string());
                             ui.label(&row.section);
                             ui.label(format!("{}/{}", row.placed, row.quantity));
-                            ui.label(row.devices.join(", "));
+                            ui.vertical(|ui| {
+                                ui.label(row.devices.join(", "));
+                                if let Some(entries) = motors.get(&row.key) {
+                                    for (device, tag, status) in entries {
+                                        if ui
+                                            .link(format!(
+                                                "{tag}: {}",
+                                                status.as_deref().unwrap_or("Set motor ratings…")
+                                            ))
+                                            .clicked()
+                                        {
+                                            motor_edit = Some(*device);
+                                        }
+                                    }
+                                }
+                            });
                             ui.push_id(row.key.0.as_u128(), |ui| {
                                 ui.horizontal(|ui| {
                                     if ui.button("Edit").clicked() {
@@ -396,6 +493,20 @@ impl App {
                                     }
                                 });
                             });
+                            ui.end_row();
+                        }
+                        for row in &frame.equipment_enclosures {
+                            ui.label(if row.kind == LocationKind::JunctionBox {
+                                "Passive junction box"
+                            } else {
+                                "Cabinet"
+                            });
+                            ui.label(if row.description.is_empty() { "·" } else { &row.description });
+                            ui.label("1");
+                            ui.label("·");
+                            ui.label("1/1");
+                            ui.label(&row.designation);
+                            ui.label("");
                             ui.end_row();
                         }
                     });
@@ -429,6 +540,9 @@ impl App {
             }
             ui.small(&frame.status);
         });
+        if let Some(device) = motor_edit {
+            self.open_motor_ratings(device);
+        }
         if place {
             self.show_equipment = false;
         }

@@ -263,7 +263,14 @@ impl Builder {
 
     pub(crate) fn cable(&mut self, tag: &str, kind: &str, cores: u32, shielded: bool) -> Result<CableId> {
         let id = CableId::from_u128(self.id());
-        self.apply(Command::AddCable(Cable { id, tag: tag.into(), kind: kind.into(), cores, shielded }))?;
+        self.apply(Command::AddCable(Cable {
+            id,
+            tag: tag.into(),
+            kind: kind.into(),
+            cores,
+            core_size: String::new(),
+            shielded,
+        }))?;
         Ok(id)
     }
 

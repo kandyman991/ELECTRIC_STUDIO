@@ -11,6 +11,7 @@ pub struct MachineConductor {
     pub to: Endpoint,
     pub number: Option<String>,
     pub core: Option<CableCore>,
+    pub cross_section: String,
 }
 
 impl Project {
@@ -79,6 +80,7 @@ impl Project {
                 to: endpoint(&w.to)?,
                 number: w.wire_number.clone(),
                 core: w.spec.cable.clone(),
+                cross_section: w.spec.cross_section.clone(),
             })
         });
         drawn.chain(self.undrawn.values().map(|w| MachineConductor {
@@ -87,6 +89,7 @@ impl Project {
             to: w.to,
             number: w.wire_number.clone(),
             core: w.spec.cable.clone(),
+            cross_section: w.spec.cross_section.clone(),
         }))
     }
 }

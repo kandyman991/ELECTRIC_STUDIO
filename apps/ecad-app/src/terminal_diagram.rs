@@ -284,6 +284,7 @@ mod tests {
             full_tag: "+JB1-X1".into(),
             strip: true,
             can_add: true,
+            field_device: None,
             terminals: vec![make(a, 1, "1"), make(b, 1, "2"), make(c, 2, "1")],
         };
         let groups = terminal_groups(&strip, &[(b, c)]);
