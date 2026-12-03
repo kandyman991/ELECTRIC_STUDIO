@@ -21,6 +21,7 @@ mod geometry;
 mod machine;
 mod machine_wiring;
 mod modules;
+mod motor_ratings;
 mod requirements;
 mod terminal_diagram;
 
@@ -91,6 +92,7 @@ struct App {
     equipment_fields: requirements::EquipmentFields,
     machine_fields: machine::Fields,
     machine_block_edit: Option<machine::BlockEdit>,
+    motor_rating_edit: Option<motor_ratings::Draft>,
     wiring_fields: machine_wiring::Fields,
     terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
@@ -738,6 +740,15 @@ impl App {
                         structure_choice(ui, "device-location", "Location", installed_at, &frame.structure.locations)
                     {
                         events.push(assign("location", &chosen));
+                    }
+                }
+                let p = self.session.editor().project();
+                if p.is_motor_device(*device_id) {
+                    if let Some(nameplate) = &p.devices[device_id].motor_nameplate {
+                        ui.small(nameplate.summary());
+                    }
+                    if ui.button("Motor ratings…").clicked() {
+                        self.open_motor_ratings(*device_id);
                     }
                 }
                 ui.label("Device tag");
@@ -3053,8 +3064,13 @@ impl App {
         let frame = self.panels_frame();
         let mut action = None;
         match frame.selection {
-            Some(SelectionInfo::Device { tag, .. }) => {
+            Some(SelectionInfo::Device { tag, device_id, .. }) => {
                 ui.strong(tag);
+                if self.session.editor().project().is_motor_device(device_id) && ui.button("Motor ratings…").clicked()
+                {
+                    self.open_motor_ratings(device_id);
+                    ui.close();
+                }
                 if ui.button("Edit properties").clicked() {
                     self.focus_selection_properties = true;
                     ui.ctx().request_repaint();
@@ -3358,6 +3374,7 @@ impl eframe::App for App {
             }
             self.terminal_diagram_window(&ctx, &frame);
             self.machine_block_editor(&ctx);
+            self.motor_rating_editor(&ctx);
             if self.black_box.open {
                 self.black_box_window(&ctx);
             }
@@ -3490,6 +3507,7 @@ fn main() -> eframe::Result {
                 equipment_fields: Default::default(),
                 machine_fields: Default::default(),
                 machine_block_edit: None,
+                motor_rating_edit: None,
                 wiring_fields: Default::default(),
                 terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),

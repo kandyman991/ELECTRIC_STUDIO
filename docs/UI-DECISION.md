@@ -194,3 +194,13 @@ outline changes the drawing, hit target and route endpoints without changing
 catalogue dimensions or electrical connections. Turning the override off
 restores the automatic outline. Saving a custom outline uses format 14 and
 keeps the previous files in an upgrade backup.
+
+Right-click a motor in Machine or on a schematic and choose **Motor ratings…**.
+The Equipment list links to the same editor for each placed or linked motor.
+Enter power in kW and as many paired nameplate rows as needed (V, A, Star/Delta
+or unspecified, optional cos φ, Hz and rpm). Choose the whole operating row,
+or leave it unselected. The choice is separate from the nameplate and does
+not change terminal bridges, wiring, catalogue verification, or the shared
+requirement row. Editing these values does not establish that a rating is
+suitable for the actual installation. The nameplate is stored on the device
+and first saving it uses project format 15 with a recoverable backup.

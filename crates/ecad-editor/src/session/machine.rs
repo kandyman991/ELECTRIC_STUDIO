@@ -278,6 +278,38 @@ impl Session {
         }
     }
 
+    pub fn machine_motor_device(&self, id: PanelItemId) -> Option<ecad_model::DeviceId> {
+        self.machine_block_properties(id)?;
+        let p = self.editor.project();
+        let PanelItemKind::Device { device } = p.panel_items.get(&id)?.kind else { return None };
+        p.is_motor_device(device).then_some(device)
+    }
+
+    pub(super) fn edit_motor_nameplate(
+        &mut self,
+        id: ecad_model::DeviceId,
+        revision: u64,
+        edited: ecad_model::motor_ratings::MotorNameplate,
+    ) {
+        let p = self.editor.project();
+        if self.editor.revision() != revision || !p.devices.contains_key(&id) || !p.is_motor_device(id) {
+            self.message = Some("The motor changed. Reopen its ratings before applying.".into());
+            return;
+        }
+        let nameplate = (!edited.is_empty()).then_some(edited);
+        if p.devices[&id].motor_nameplate == nameplate {
+            self.message = Some("No rating changes.".into());
+            return;
+        }
+        let title = format!("Edit motor ratings for {}", p.device_selector(id));
+        self.stage_edit(
+            &title,
+            vec![Command::SetMotorNameplate { id, nameplate }],
+            vec!["The operating choice does not change terminals, bridges, wire ends or catalogue approvals.".into()],
+            false,
+        );
+    }
+
     pub(super) fn machine_canvas(&self) -> Option<MachineCanvas> {
         if !self.editor.machine_workspace() {
             return None;
@@ -444,6 +476,83 @@ mod tests {
         let (x, y) = session.view().to_screen(pt);
         session.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
         session.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn motor_operating_rating_switches_the_whole_set_without_changing_canonical_wiring() {
+        use ecad_model::motor_ratings::{MotorConnection, MotorNameplate, MotorRating};
+        use ecad_model::requirements::field_devices::FieldDevice;
+        let dir = tempfile::tempdir().unwrap();
+        let initial = ecad_model::conveyor::conveyor().unwrap();
+        let schematic_motor = initial.functions.values().find(|f| f.symbol.0 == "iec.motor_3").unwrap().device;
+        ecad_project::save(&initial, dir.path()).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        assert!(s.editor().project().is_motor_device(schematic_motor));
+        s.handle(UiEvent::OpenMachineWorkspace);
+        s.handle(UiEvent::AddFieldEquipmentRow {
+            field: FieldDevice::InductionMotor,
+            description: "Conveyor motor".into(),
+            quantity: 2,
+            section: None,
+        });
+        let row = s.requirement_rows().into_iter().find(|r| r.description == "Conveyor motor").unwrap();
+        for x in [80.0, 170.0] {
+            s.place_equipment(EquipmentSource::Existing { id: row.key }, Point::new(x, 100.0));
+        }
+        let p = s.editor().project();
+        let blocks = s.machine_canvas().unwrap().blocks;
+        assert_eq!(blocks.len(), 2);
+        let motor = s.machine_motor_device(blocks[0].id).unwrap();
+        let other = s.machine_motor_device(blocks[1].id).unwrap();
+        let original_net = p.netlist();
+        let original_drawn = p.connections.clone();
+        let original_undrawn = p.undrawn.clone();
+        let original_requirements = p.requirements.clone();
+        let original = p.content_hash().unwrap();
+        let row = |voltage_v, current_a, connection| MotorRating {
+            voltage_v,
+            current_a,
+            connection,
+            power_factor: Some(0.82),
+            frequency_hz: Some(50.0),
+            speed_rpm: Some(1450),
+        };
+        let mut nameplate = MotorNameplate {
+            power_kw: Some(2.2),
+            ratings: vec![row(230.0, 8.2, MotorConnection::Delta), row(400.0, 4.7, MotorConnection::Star)],
+            operating: None,
+        };
+        let edit = |s: &mut Session, device, nameplate| {
+            s.handle(UiEvent::EditMotorNameplate { device, revision: s.editor().revision(), nameplate })
+        };
+        let invalid = MotorNameplate { operating: Some(3), ..nameplate.clone() };
+        edit(&mut s, motor, invalid);
+        assert_eq!(s.editor().project().content_hash().unwrap(), original);
+        edit(&mut s, motor, nameplate.clone());
+        assert_eq!(s.editor().project().devices[&motor].motor_nameplate, Some(nameplate.clone()));
+        let no_choice = s.editor().project().content_hash().unwrap();
+        nameplate.operating = Some(1);
+        edit(&mut s, motor, nameplate.clone());
+        assert_eq!(
+            s.editor().project().devices[&motor].motor_nameplate.as_ref().unwrap().operating_rating(),
+            Some(&nameplate.ratings[1])
+        );
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor().project().content_hash().unwrap(), no_choice);
+        s.handle(UiEvent::Key { key: KeyName::Redo });
+        let p = s.editor().project();
+        assert!(p.devices[&other].motor_nameplate.is_none(), "shared list row does not share individual ratings");
+        assert_eq!(p.devices[&motor].motor_nameplate, Some(nameplate.clone()));
+        assert_eq!(p.requirements, original_requirements);
+        assert_eq!(p.connections, original_drawn);
+        assert_eq!(p.undrawn, original_undrawn);
+        assert_eq!(p.netlist(), original_net);
+        s.handle(UiEvent::Save);
+        assert_eq!(ecad_project::format_of(dir.path()).unwrap(), ecad_project::FORMAT_MOTOR_RATINGS);
+        assert!(dir.path().join(".ecad/backup-before-format-15/project.json").is_file());
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.editor().project().devices[&motor].motor_nameplate, Some(nameplate));
+        assert_eq!(reopened.editor().project().netlist(), original_net);
     }
 
     #[test]

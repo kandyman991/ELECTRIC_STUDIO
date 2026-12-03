@@ -69,6 +69,12 @@ impl App {
             self.open_machine_block_editor(item);
             ui.close();
         }
+        if let Some(device) = self.session.machine_motor_device(item)
+            && ui.button("Motor ratings…").clicked()
+        {
+            self.open_motor_ratings(device);
+            ui.close();
+        }
         if ui.button("View pins and wires").clicked() {
             self.send(UiEvent::MachineWiring { enabled: true });
             ui.close();
@@ -185,6 +191,7 @@ impl App {
             return true;
         }
         let mut edit = None;
+        let mut motor_edit = None;
         let fields = &mut self.machine_fields;
         if fields.project != self.session.dir() {
             *fields = Fields { project: self.session.dir().to_owned(), ..Default::default() };
@@ -244,6 +251,14 @@ impl App {
                     ui.small("Drag to move. Right-click for quick edits.");
                     if ui.button("Edit block…").clicked() {
                         edit = Some(id);
+                    }
+                    if let Some(device) = self.session.machine_motor_device(id) {
+                        if let Some(ratings) = &self.session.editor().project().devices[&device].motor_nameplate {
+                            ui.small(ratings.summary());
+                        }
+                        if ui.button("Motor ratings…").clicked() {
+                            motor_edit = Some(device);
+                        }
                     }
                     if ui.button("View pins and wires").clicked() {
                         events.push(UiEvent::MachineWiring { enabled: true });
@@ -318,6 +333,9 @@ impl App {
         }
         if let Some(item) = edit {
             self.open_machine_block_editor(item);
+        }
+        if let Some(device) = motor_edit {
+            self.open_motor_ratings(device);
         }
         path.is_some() || layout.machine_canvas.is_some()
     }

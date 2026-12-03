@@ -358,6 +358,18 @@ impl App {
         }
         let machine = frame.layout.as_ref().is_some_and(|layout| layout.kind == "machine");
         let mut events = Vec::new();
+        let mut motor_edit = None;
+        let p = self.session.editor().project();
+        let mut motors = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (&device, &requirement) in &p.requirements.device_links {
+            if p.is_motor_device(device) {
+                motors.entry(requirement).or_default().push((
+                    device,
+                    p.device_selector(device),
+                    p.devices[&device].motor_nameplate.as_ref().map(|n| n.summary()),
+                ));
+            }
+        }
         let mut place = false;
         egui::Window::new("Equipment list").open(&mut self.show_equipment).default_width(730.0).show(ctx, |ui| {
             ui.label("Add equipment here or place new blocks on a machine layout. Both use the same list.");
@@ -432,7 +444,22 @@ impl App {
                             ui.label(row.quantity.to_string());
                             ui.label(&row.section);
                             ui.label(format!("{}/{}", row.placed, row.quantity));
-                            ui.label(row.devices.join(", "));
+                            ui.vertical(|ui| {
+                                ui.label(row.devices.join(", "));
+                                if let Some(entries) = motors.get(&row.key) {
+                                    for (device, tag, status) in entries {
+                                        if ui
+                                            .link(format!(
+                                                "{tag}: {}",
+                                                status.as_deref().unwrap_or("Set motor ratings…")
+                                            ))
+                                            .clicked()
+                                        {
+                                            motor_edit = Some(*device);
+                                        }
+                                    }
+                                }
+                            });
                             ui.push_id(row.key.0.as_u128(), |ui| {
                                 ui.horizontal(|ui| {
                                     if ui.button("Edit").clicked() {
@@ -501,6 +528,9 @@ impl App {
             }
             ui.small(&frame.status);
         });
+        if let Some(device) = motor_edit {
+            self.open_motor_ratings(device);
+        }
         if place {
             self.show_equipment = false;
         }

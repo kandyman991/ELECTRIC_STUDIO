@@ -203,6 +203,9 @@ pub struct Device {
     /// again after every edit, refresh and reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::product::Selection>,
+    /// User-entered motor data, independent of catalogue approval and actual wiring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motor_nameplate: Option<crate::motor_ratings::MotorNameplate>,
 }
 
 impl Device {
@@ -216,6 +219,7 @@ impl Device {
             section: None,
             location: None,
             selection: None,
+            motor_nameplate: None,
         }
     }
 }
@@ -655,6 +659,10 @@ pub enum Command {
     SetDescription {
         id: DeviceId,
         description: String,
+    },
+    SetMotorNameplate {
+        id: DeviceId,
+        nameplate: Option<crate::motor_ratings::MotorNameplate>,
     },
     Place(Function),
     /// Internal history inverse: restore a drawing, the exact records of the terminals it
@@ -1162,6 +1170,8 @@ pub enum ModelError {
     DuplicateId(Uuid),
     /// Engineering edits are closed (S1, D40): an as-built baseline exists and no modification
     /// package is open.
+    #[error("{0}")]
+    MotorRating(String),
     #[error("{0}")]
     Locked(String),
 }
@@ -2267,6 +2277,12 @@ impl Project {
                 if self.devices.contains_key(&d.id) {
                     return Err(ModelError::DuplicateId(d.id.0));
                 }
+                if let Some(nameplate) = &d.motor_nameplate {
+                    nameplate.validate()?;
+                    if nameplate.is_empty() {
+                        return Err(ModelError::MotorRating("An empty nameplate is not a saved record.".into()));
+                    }
+                }
                 self.check_part_refs(&d.parts)?;
                 self.check_tag(&d.tag, d.section, None)?;
                 self.check_assignment(d.section, d.location)?;
@@ -2317,6 +2333,17 @@ impl Project {
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
                 let old = std::mem::replace(&mut d.description, description);
                 Ok(Command::SetDescription { id, description: old })
+            }
+            Command::SetMotorNameplate { id, nameplate } => {
+                if let Some(ratings) = &nameplate {
+                    ratings.validate()?;
+                    if ratings.is_empty() {
+                        return Err(ModelError::MotorRating("An empty nameplate is not a saved record.".into()));
+                    }
+                }
+                let device = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
+                let old = std::mem::replace(&mut device.motor_nameplate, nameplate);
+                Ok(Command::SetMotorNameplate { id, nameplate: old })
             }
             Command::Place(f) => {
                 finite(&f)?;

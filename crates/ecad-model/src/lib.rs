@@ -21,6 +21,7 @@ pub mod lengths;
 pub mod library;
 pub mod machine_wiring;
 pub mod modules;
+pub mod motor_ratings;
 pub mod naming;
 pub mod numbering;
 pub mod panel;

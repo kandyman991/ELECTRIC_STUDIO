@@ -53,6 +53,11 @@ pub enum UiEvent {
         x: f64,
         y: f64,
     },
+    EditMotorNameplate {
+        device: DeviceId,
+        revision: u64,
+        nameplate: ecad_model::motor_ratings::MotorNameplate,
+    },
     EditMachineBlock {
         item: ecad_model::PanelItemId,
         revision: u64,
@@ -1365,6 +1370,9 @@ impl Session {
             UiEvent::SelectMachineContext { x, y } => {
                 let p = self.page_point(x, y);
                 self.select_machine_context(p);
+            }
+            UiEvent::EditMotorNameplate { device, revision, nameplate } => {
+                self.edit_motor_nameplate(device, revision, nameplate);
             }
             UiEvent::EditMachineBlock { item, revision, name, tag, size } => {
                 self.edit_machine_block(item, revision, &name, &tag, size);
