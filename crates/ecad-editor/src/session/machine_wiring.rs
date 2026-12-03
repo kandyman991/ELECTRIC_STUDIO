@@ -53,6 +53,21 @@ pub struct WiringConnection {
     pub cross_section: String,
 }
 
+/// A short-lived projection for the context picker. Labels are display only;
+/// wire commands always use the device's canonical terminal IDs.
+#[derive(Clone, Debug)]
+pub struct ContextWirePins {
+    pub title: String,
+    pub source: Option<ContextWirePin>,
+    pub pins: Vec<ContextWirePin>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextWirePin {
+    pub id: TerminalId,
+    pub label: String,
+}
+
 fn enclosure(p: &Project, item: PanelItemId) -> Option<ecad_model::LocationId> {
     let PanelItemKind::Location { location } = p.panel_items.get(&item)?.kind else { return None };
     matches!(p.structure.locations.get(&location)?.kind, LocationKind::Cabinet | LocationKind::JunctionBox)
@@ -177,6 +192,38 @@ impl Session {
         })
     }
 
+    pub fn machine_context_pins(&self, block: PanelItemId) -> Option<ContextWirePins> {
+        let props = self.machine_block_properties(block)?;
+        let p = self.editor.project();
+        let devices = p.machine_block_devices(self.editor.page(), block);
+        let pin = |t: &TerminalEntry| ContextWirePin { id: t.id, label: label(p, t) };
+        let mut terminals: Vec<_> = p.terminals.values().filter(|t| devices.contains(&t.device)).collect();
+        terminals.sort_by(|a, b| {
+            let number = |name: &str| name.parse::<u64>().unwrap_or(u64::MAX);
+            p.full_designation(a.device)
+                .cmp(&p.full_designation(b.device))
+                .then_with(|| number(&a.designation).cmp(&number(&b.designation)))
+                .then(a.designation.cmp(&b.designation))
+                .then(a.point.cmp(&b.point))
+                .then(a.id.cmp(&b.id))
+        });
+        let source = self.machine_wire_from.and_then(|id| p.terminals.get(&id)).map(pin);
+        Some(ContextWirePins { title: props.title, source, pins: terminals.into_iter().map(pin).collect() })
+    }
+
+    pub(super) fn machine_context_wire_from(&mut self, block: PanelItemId, pin: TerminalId) {
+        if self.editor.selection() != Some(Selected::PanelItem(block))
+            || !self.machine_context_pins(block).is_some_and(|p| p.pins.iter().any(|t| t.id == pin))
+        {
+            self.message = Some("The source pin is not on the selected block.".into());
+            return;
+        }
+        if !self.editor.machine_wiring() {
+            self.toggle_machine_wiring(true);
+        }
+        self.machine_start_wire(pin);
+    }
+
     pub(super) fn machine_wiring_panel(&self) -> Option<WiringPanel> {
         if !self.editor.machine_wiring() {
             return None;
@@ -269,6 +316,9 @@ impl Session {
     }
 
     pub(super) fn toggle_machine_wiring(&mut self, enabled: bool) {
+        if self.editor.machine_wiring() == enabled {
+            return;
+        }
         self.editor.set_machine_wiring(enabled);
         self.editor.set_tool(Tool::Select);
         self.inspected_path = None;
@@ -554,6 +604,107 @@ mod tests {
         let (x, y) = s.view().to_screen(p);
         s.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
         s.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn context_wiring_selects_canonical_pins_and_preserves_a_failed_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(temp.path()), temp.path()).unwrap();
+        let mut s = Session::open(temp.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let page = s.editor().page();
+        let (a, b) = (Point::new(72.0, 100.0), Point::new(185.0, 100.0));
+        s.place_equipment(EquipmentSource::NewField { field: FieldDevice::Photoelectric }, a);
+        s.place_equipment(EquipmentSource::NewLocation { kind: LocationKind::JunctionBox }, b);
+        let p = s.editor().project();
+        let (source, sensor) = p
+            .panel_items_on(page)
+            .iter()
+            .find_map(|i| match i.kind {
+                PanelItemKind::Device { device } => Some((i.id, device)),
+                _ => None,
+            })
+            .unwrap();
+        let target = p.panel_items_on(page).iter().find(|i| i.id != source).unwrap().id;
+        assert!(s.machine_context_pins(source).unwrap().pins.is_empty());
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        click(&mut s, a);
+        s.handle(UiEvent::MachineAddPins { device: sensor, labels: vec!["OUT".into(), "RETURN".into()] });
+        click(&mut s, b);
+        s.handle(UiEvent::MachineAddStrip { block: target, tag: String::new(), first_terminal: "1".into() });
+        let strip = s.machine_wiring_panel().unwrap().devices[0].id;
+        s.handle(UiEvent::MachineAddTerminal { device: strip, designation: "2".into() });
+        s.handle(UiEvent::AddCable {
+            tag: "-W-CTX".into(),
+            kind: "Fixture cable".into(),
+            cores: 2,
+            shielded: false,
+            core_size: Some("0.5".into()),
+        });
+        let cable = s.editor().project().cables.values().next().unwrap().id;
+        s.handle(UiEvent::MachineWiring { enabled: false });
+        assert!(!s.editor().machine_wiring());
+        let target_pins = s.machine_context_pins(target).unwrap();
+        assert_eq!(target_pins.pins.len(), 4);
+        assert!(target_pins.pins[0].label.ends_with(":1 (side 1)"));
+        assert!(target_pins.pins[1].label.ends_with(":1 (side 2)"));
+        let src_pins = s.machine_context_pins(source).unwrap();
+        let out = src_pins.pins.iter().find(|p| p.label.ends_with(":OUT")).unwrap().id;
+        let ret = src_pins.pins.iter().find(|p| p.label.ends_with(":RETURN")).unwrap().id;
+        let first = target_pins.pins[0].id;
+        let second = target_pins.pins[2].id;
+        let right_click = |s: &mut Session, pt: Point| {
+            let (x, y) = s.view().to_screen(pt);
+            s.handle(UiEvent::SelectMachineContext { x, y });
+        };
+        let before = s.editor().project().content_hash().unwrap();
+        right_click(&mut s, a);
+        s.handle(UiEvent::MachineContextWireFrom { block: source, pin: first });
+        assert!(!s.editor().machine_wiring(), "a pin on a different block must not arm a wire");
+        s.handle(UiEvent::MachineContextWireFrom { block: source, pin: out });
+        assert!(s.editor().machine_wiring());
+        assert_eq!(s.editor().project().content_hash().unwrap(), before);
+        right_click(&mut s, b);
+        assert_eq!(s.machine_context_pins(target).unwrap().source.unwrap().id, out);
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        assert_eq!(
+            s.machine_context_pins(target).unwrap().source.unwrap().id,
+            out,
+            "opening details cannot cancel an armed connection"
+        );
+        let add = |s: &mut Session, to, core: &str| {
+            s.handle(UiEvent::MachineConnectWire {
+                to,
+                number: String::new(),
+                cable: Some(cable),
+                core: core.into(),
+                cross_section: None,
+            })
+        };
+        add(&mut s, first, "1");
+        assert!(s.machine_context_pins(target).unwrap().source.is_none());
+        right_click(&mut s, a);
+        s.handle(UiEvent::MachineContextWireFrom { block: source, pin: ret });
+        right_click(&mut s, b);
+        add(&mut s, second, "1");
+        assert_eq!(s.editor().project().undrawn.len(), 1);
+        assert_eq!(s.machine_context_pins(target).unwrap().source.unwrap().id, ret);
+        add(&mut s, second, "2");
+        assert!(s.machine_context_pins(target).unwrap().source.is_none());
+        let expected = s.editor().project().undrawn.clone();
+        let net = s.editor().project().netlist();
+        assert_eq!(expected.len(), 2);
+        for (f, t, core) in [(out, first, "1"), (ret, second, "2")] {
+            assert!(expected.values().any(|wire| wire.from == Endpoint::Terminal(f)
+                && wire.to == Endpoint::Terminal(t)
+                && wire.spec.cable.as_ref().is_some_and(|c| c.cable == cable && c.core == core)
+                && wire.spec.cross_section == "0.5"));
+        }
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(temp.path()).unwrap();
+        assert_eq!(reopened.editor().project().undrawn, expected);
+        assert_eq!(reopened.editor().project().netlist(), net);
     }
 
     #[test]

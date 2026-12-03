@@ -220,6 +220,10 @@ pub enum UiEvent {
         id: ecad_model::TerminalId,
         designation: String,
     },
+    MachineContextWireFrom {
+        block: ecad_model::PanelItemId,
+        pin: ecad_model::TerminalId,
+    },
     MachineWireFrom {
         id: ecad_model::TerminalId,
     },
@@ -1599,6 +1603,7 @@ impl Session {
             UiEvent::MachineAddPins { device, labels } => self.machine_add_pins(device, &labels),
             UiEvent::MachineRenameStrip { device, tag } => self.machine_rename_strip(device, &tag),
             UiEvent::MachineRenameTerminal { id, designation } => self.machine_rename_terminal(id, &designation),
+            UiEvent::MachineContextWireFrom { block, pin } => self.machine_context_wire_from(block, pin),
             UiEvent::MachineWireFrom { id } => self.machine_start_wire(id),
             UiEvent::MachineCancelWire => self.machine_wire_from = None,
             UiEvent::MachineConnectWire { to, number, cable, core, cross_section } => {

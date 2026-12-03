@@ -75,6 +75,8 @@ impl App {
             self.open_motor_ratings(device);
             ui.close();
         }
+        ui.separator();
+        self.context_wire_menu(ui, item);
         if ui.button("View pins and wires").clicked() {
             self.send(UiEvent::MachineWiring { enabled: true });
             ui.close();
@@ -176,7 +178,7 @@ impl App {
         if let Some(page) = frame.pages.iter().find(|p| p.id == frame.page) {
             ui.small(&page.description);
         }
-        ui.small("Pan with the middle button. Zoom with the wheel. The workspace grows as you place blocks.");
+        ui.small("Right-click a block to connect pins or edit it. Middle-drag to pan; scroll to zoom.");
         ui.separator();
     }
 

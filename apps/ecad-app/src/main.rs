@@ -94,6 +94,7 @@ struct App {
     machine_block_edit: Option<machine::BlockEdit>,
     motor_rating_edit: Option<motor_ratings::Draft>,
     wiring_fields: machine_wiring::Fields,
+    context_wire: Option<machine_wiring::ContextWireDraft>,
     terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
     /// The functional module window (M16) and its fields.
@@ -3374,6 +3375,7 @@ impl eframe::App for App {
             }
             self.terminal_diagram_window(&ctx, &frame);
             self.machine_block_editor(&ctx);
+            self.context_wire_window(&ctx);
             self.motor_rating_editor(&ctx);
             if self.black_box.open {
                 self.black_box_window(&ctx);
@@ -3509,6 +3511,7 @@ fn main() -> eframe::Result {
                 machine_block_edit: None,
                 motor_rating_edit: None,
                 wiring_fields: Default::default(),
+                context_wire: None,
                 terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),
                 show_modules: false,

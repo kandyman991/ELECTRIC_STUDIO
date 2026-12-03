@@ -204,3 +204,12 @@ not change terminal bridges, wiring, catalogue verification, or the shared
 requirement row. Editing these values does not establish that a rating is
 suitable for the actual installation. The nameplate is stored on the device
 and first saving it uses project format 15 with a recoverable backup.
+
+To create a wire without opening the inspector first, right-click one block
+and choose **Connect from here…**, then pick its pin. Right-click the destination
+and choose **Connect to here…**. Select the destination pin or exact side of a
+feed-through, optionally choose a real cable and its core, then connect.
+The menus use the same pin identities, cable-core checks, and undoable
+wire records as **Terminals & wiring**. **Cancel connection** clears the
+armed source. Components with no pins need pins or a terminal strip first.
+This shortcut does not add a new file format or turn a planned path into a wire.
