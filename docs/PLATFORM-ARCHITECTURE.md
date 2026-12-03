@@ -980,16 +980,18 @@ safety sensor), or when a person marks it.
 - Electric Studio documents safety circuits; it doesn't validate them (ISO 13849 and IEC
   62061 evaluation is out of scope). The UI and reports say so.
 
-### 11.6 Providers (later)
+### 11.6 Assistant providers
 
-- **An adapter crate** (`ecad-assist`, not built yet) holds a small provider interface:
+- **An adapter crate** (`ecad-assist`) holds a small provider interface:
   - send a conversation with the tool catalogue;
   - receive text and tool calls.
 - **Providers.** Ollama on localhost comes first; external providers are added later behind
   the same interface. The assistant's tools are the registry's queries and the change-set
   operations: query, propose, preview, never apply directly.
-- **Data policy, per project, in `project.json`.**
-  - Assistant on or off (default off); provider local only (default) or external allowed.
+- **AI1 data policy.** Activation and exclusions are kept in per-user settings keyed to the
+  project folder (D-AI1-1). The assistant is off by default. Local consent does not change
+  an engineering revision or an approval. Project-carried authorization for external
+  providers is a later milestone.
   - Fields never sent: customer, plant and confidential notes are excluded by default.
   - Content an assistant reads that comes from licensed sources (ECLASS data) follows the
     licence.

@@ -270,6 +270,28 @@ pub fn open(dir: &Path) -> Result<Library> {
         let _lock = crate::store::Lock::take(dir)?;
         recover(dir)?;
     }
+    read_library(dir)
+}
+
+/// Read a library without recovering an interrupted write.
+pub fn open_read_only(dir: &Path) -> Result<Library> {
+    check_dir(dir)?;
+    let staged = dir.join(format!("{MANIFEST}.ecad-new"));
+    let busy = || ProjectError::Canonical {
+        path: dir.to_owned(),
+        reason: "a library save is pending; reopen the library normally to recover it".into(),
+    };
+    if staged.exists() {
+        return Err(busy());
+    }
+    let library = read_library(dir)?;
+    if staged.exists() || read_manifest_bytes(dir)?.1 != library.catalogue.digest {
+        return Err(busy());
+    }
+    Ok(library)
+}
+
+fn read_library(dir: &Path) -> Result<Library> {
     let (manifest, digest) = read_manifest_bytes(dir)?;
     let mut cat = Catalogue {
         id: manifest.id,

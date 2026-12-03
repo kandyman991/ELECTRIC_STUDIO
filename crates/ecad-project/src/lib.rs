@@ -1047,6 +1047,28 @@ pub fn load_with_findings(dir: &Path) -> Result<(Project, Vec<ConversionFinding>
         let _lock = store::Lock::take(dir)?;
         store::recover(dir)?;
     }
+    read_project(dir)
+}
+
+/// Load engineering files without running save recovery or acquiring a write lock.
+pub fn load_read_only(dir: &Path) -> Result<Project> {
+    let pending = || -> Result<bool> { Ok(dir.join(store::JOURNAL).exists() || store::has_staged(dir)?) };
+    let busy = || ProjectError::Canonical {
+        path: dir.to_owned(),
+        reason: "a save is pending; reopen the project normally to recover it".into(),
+    };
+    if pending()? {
+        return Err(busy());
+    }
+    let before = state::committed(dir)?;
+    let (project, _) = read_project(dir)?;
+    if pending()? || state::committed(dir)? != before {
+        return Err(busy());
+    }
+    Ok(project)
+}
+
+fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
     let path = dir.join("project.json");
     let head: ProjectFile = read_json(&path)?;
     if head.format > FORMAT {

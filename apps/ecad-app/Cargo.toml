@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 ecad-editor = { workspace = true }
+ecad-assist = { workspace = true }
 ecad-model = { workspace = true }
 ecad-view = { workspace = true }
 eframe = { workspace = true }
