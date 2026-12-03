@@ -101,6 +101,8 @@ pub enum UiEvent {
         kind: String,
         cores: u32,
         shielded: bool,
+        #[serde(default)]
+        core_size: Option<String>,
     },
     UpdateCable {
         id: ecad_model::CableId,
@@ -108,6 +110,8 @@ pub enum UiEvent {
         kind: String,
         cores: u32,
         shielded: bool,
+        #[serde(default)]
+        core_size: Option<String>,
     },
     /// Remove a cable no wire runs in.
     RemoveCable {
@@ -154,6 +158,12 @@ pub enum UiEvent {
         quantity: u32,
         section: Option<ecad_model::SectionId>,
     },
+    AddFieldEquipmentRow {
+        field: ecad_model::requirements::field_devices::FieldDevice,
+        description: String,
+        quantity: u32,
+        section: Option<ecad_model::SectionId>,
+    },
     /// Edit only the basic cells, preserving parameters, provenance and links.
     EditEquipmentRow {
         id: ecad_model::requirements::RequirementId,
@@ -182,6 +192,10 @@ pub enum UiEvent {
         device: DeviceId,
         designation: String,
     },
+    MachineAddPins {
+        device: DeviceId,
+        labels: Vec<String>,
+    },
     MachineRenameStrip {
         device: DeviceId,
         tag: String,
@@ -199,12 +213,16 @@ pub enum UiEvent {
         number: String,
         cable: Option<ecad_model::CableId>,
         core: String,
+        #[serde(default)]
+        cross_section: Option<String>,
     },
     MachineEditWire {
         id: ecad_model::ConnectionId,
         number: String,
         cable: Option<ecad_model::CableId>,
         core: String,
+        #[serde(default)]
+        cross_section: Option<String>,
     },
     MachineRemoveWire {
         id: ecad_model::ConnectionId,
@@ -836,6 +854,7 @@ pub struct CableInfo {
     pub kind: String,
     pub cores: u32,
     pub shielded: bool,
+    pub core_size: String,
     /// How many wires run in it.
     pub used: usize,
 }
@@ -1008,6 +1027,7 @@ pub struct Frame {
     /// The library panel (M9): the project's products and libraries, search hits.
     pub library: products::LibraryInfo,
     pub requirements: Vec<requirements::RequirementRow>,
+    pub equipment_enclosures: Vec<requirements::EquipmentEnclosureRow>,
     /// A product change or import previewed and waiting to be confirmed or cancelled.
     pub product_change: Option<products::ProductChangeInfo>,
     /// Proposals in the folder (AI0).
@@ -1431,13 +1451,23 @@ impl Session {
                 let r = self.editor.set_selected_wire_spec(&cross_section, &colour, &cable, &core);
                 self.report(r);
             }
-            UiEvent::AddCable { tag, kind, cores, shielded } => {
-                let cable = ecad_model::Cable { id: ecad_model::CableId::new(), tag, kind, cores, shielded };
+            UiEvent::AddCable { tag, kind, cores, shielded, core_size } => {
+                let cable = ecad_model::Cable {
+                    id: ecad_model::CableId::new(),
+                    tag,
+                    kind,
+                    cores,
+                    shielded,
+                    core_size: core_size.unwrap_or_default(),
+                };
                 let r = self.editor.add_cable(cable);
                 self.report(r);
             }
-            UiEvent::UpdateCable { id, tag, kind, cores, shielded } => {
-                let r = self.editor.update_cable(ecad_model::Cable { id, tag, kind, cores, shielded });
+            UiEvent::UpdateCable { id, tag, kind, cores, shielded, core_size } => {
+                let core_size = core_size.unwrap_or_else(|| {
+                    self.editor.project().cables.get(&id).map(|c| c.core_size.clone()).unwrap_or_default()
+                });
+                let r = self.editor.update_cable(ecad_model::Cable { id, tag, kind, cores, shielded, core_size });
                 self.report(r);
             }
             UiEvent::RemoveCable { id } => {
@@ -1519,6 +1549,9 @@ impl Session {
             }
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
             UiEvent::AddMachineOverview => self.add_machine_overview(),
+            UiEvent::AddFieldEquipmentRow { field, description, quantity, section } => {
+                self.add_field_equipment_row(field, &description, quantity, section);
+            }
             UiEvent::AddEquipmentRow { kind, description, quantity, section } => {
                 self.add_equipment_row(kind, &description, quantity, section);
             }
@@ -1536,12 +1569,17 @@ impl Session {
                 self.machine_add_strip(block, &tag, &first_terminal)
             }
             UiEvent::MachineAddTerminal { device, designation } => self.machine_add_terminal(device, &designation),
+            UiEvent::MachineAddPins { device, labels } => self.machine_add_pins(device, &labels),
             UiEvent::MachineRenameStrip { device, tag } => self.machine_rename_strip(device, &tag),
             UiEvent::MachineRenameTerminal { id, designation } => self.machine_rename_terminal(id, &designation),
             UiEvent::MachineWireFrom { id } => self.machine_start_wire(id),
             UiEvent::MachineCancelWire => self.machine_wire_from = None,
-            UiEvent::MachineConnectWire { to, number, cable, core } => self.machine_connect(to, &number, cable, &core),
-            UiEvent::MachineEditWire { id, number, cable, core } => self.machine_edit_wire(id, &number, cable, &core),
+            UiEvent::MachineConnectWire { to, number, cable, core, cross_section } => {
+                self.machine_connect(to, &number, cable, &core, cross_section.as_deref())
+            }
+            UiEvent::MachineEditWire { id, number, cable, core, cross_section } => {
+                self.machine_edit_wire(id, &number, cable, &core, cross_section.as_deref())
+            }
             UiEvent::MachineRemoveWire { id } => self.machine_remove_wire(id),
             UiEvent::ToggleMachineZone { section } => self.toggle_machine_zone(section),
             UiEvent::FocusMachineBlock { item } => self.focus_machine_block(item),
@@ -2527,11 +2565,17 @@ impl Session {
                         kind: c.kind.clone(),
                         cores: c.cores,
                         shielded: c.shielded,
+                        core_size: c.core_size.clone(),
                         used: project
                             .connections
                             .values()
                             .filter(|w| w.spec.cable.as_ref().is_some_and(|k| k.cable == c.id))
-                            .count(),
+                            .count()
+                            + project
+                                .undrawn
+                                .values()
+                                .filter(|w| w.spec.cable.as_ref().is_some_and(|k| k.cable == c.id))
+                                .count(),
                     })
                     .collect();
                 cables.sort_by(|a, b| a.tag.cmp(&b.tag));
@@ -2599,6 +2643,7 @@ impl Session {
                 .collect(),
             library: self.library_info(),
             requirements: self.requirement_rows(),
+            equipment_enclosures: self.equipment_enclosures(),
             product_change: self.product_change_info(),
             automation: project.automation.allowed.iter().copied().collect(),
             committed: self.committed.to_string(),
@@ -3393,7 +3438,13 @@ mod tests {
     #[test]
     fn wires_get_a_cross_section_colour_and_cable_core() {
         let (_dir, mut s) = session();
-        s.handle(UiEvent::AddCable { tag: "-W1".into(), kind: "3G1,5".into(), cores: 3, shielded: false });
+        s.handle(UiEvent::AddCable {
+            tag: "-W1".into(),
+            kind: "3G1,5".into(),
+            cores: 3,
+            shielded: false,
+            core_size: None,
+        });
         assert_eq!(s.frame(None, [0, 0, 0]).cables.len(), 1);
         // Select W2 (-S1 to -K1) and put it in the cable.
         let (x, y) = s.view().to_screen(Point::new(0.0, 26.0));
@@ -3415,7 +3466,14 @@ mod tests {
         let id = f.cables[0].id;
         s.handle(UiEvent::RemoveCable { id });
         assert_eq!(s.frame(None, [0, 0, 0]).status, "cable -W1 still has wires in it");
-        s.handle(UiEvent::UpdateCable { id, tag: "-W2".into(), kind: "3G1,5".into(), cores: 3, shielded: true });
+        s.handle(UiEvent::UpdateCable {
+            id,
+            tag: "-W2".into(),
+            kind: "3G1,5".into(),
+            cores: 3,
+            shielded: true,
+            core_size: None,
+        });
         assert_eq!(s.frame(None, [0, 0, 0]).cables[0].tag, "-W2");
     }
 

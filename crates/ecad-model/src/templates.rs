@@ -725,6 +725,7 @@ pub fn instantiate(
                 kind: entry.kind.clone(),
                 cores: entry.cores,
                 shielded: entry.shielded,
+                core_size: String::new(),
             };
             apply(&mut scratch, &mut commands, Command::AddCable(cable))?;
         }

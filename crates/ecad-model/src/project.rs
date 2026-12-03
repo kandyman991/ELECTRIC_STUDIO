@@ -494,9 +494,17 @@ pub struct Cable {
     /// Number of cores.
     #[serde(default)]
     pub cores: u32,
+    /// Optional common size in mm². An assigned wire may specify a different size.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub core_size: String,
     /// The cable has a shield (drawn as SCH).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shielded: bool,
+}
+
+pub fn valid_conductor_size(value: &str) -> bool {
+    value.is_empty()
+        || (value.len() <= 64 && value.replace(',', ".").parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0))
 }
 
 /// Refuse a value carrying a NaN or infinite number (a coordinate, a size).
@@ -2903,7 +2911,7 @@ impl Project {
                 Ok(Command::AddBox(b))
             }
             Command::AddCable(cable) => {
-                let cable = Cable { tag: cable.tag.trim().to_owned(), ..cable };
+                let cable = Cable { tag: cable.tag.trim().into(), core_size: cable.core_size.trim().into(), ..cable };
                 self.check_cable(&cable)?;
                 if self.cables.contains_key(&cable.id) {
                     return Err(ModelError::DuplicateId(cable.id.0));
@@ -2913,7 +2921,7 @@ impl Project {
                 Ok(Command::RemoveCable(id))
             }
             Command::UpdateCable(cable) => {
-                let cable = Cable { tag: cable.tag.trim().to_owned(), ..cable };
+                let cable = Cable { tag: cable.tag.trim().into(), core_size: cable.core_size.trim().into(), ..cable };
                 self.check_cable(&cable)?;
                 let slot = self.cables.get_mut(&cable.id).ok_or(ModelError::NoCable(cable.id))?;
                 Ok(Command::UpdateCable(std::mem::replace(slot, cable)))
@@ -3613,6 +3621,9 @@ impl Project {
         }
         if self.cables.values().any(|c| c.id != cable.id && c.tag == cable.tag) {
             return Err(ModelError::DuplicateTag(cable.tag.clone()));
+        }
+        if !valid_conductor_size(&cable.core_size) {
+            return Err(ModelError::Layout("Enter a positive cable core size in mm², or leave it blank.".into()));
         }
         self.check_available(&crate::numbering::Identifier::Cable { tag: cable.tag.clone() })?;
         Ok(())

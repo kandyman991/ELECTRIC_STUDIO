@@ -70,8 +70,10 @@ use std::path::{Path, PathBuf};
 
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
 /// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
-/// functional module instances (M16), format 10 native CAD geometry (C0).
-pub const FORMAT: u32 = 12;
+/// functional module instances (M16), format 10 native CAD geometry (C0), and
+/// format 13 an optional common size on a physical cable.
+pub const FORMAT: u32 = 13;
+pub const FORMAT_CABLE_CORE_SIZE: u32 = 13;
 pub const FORMAT_WORKSPACE_DETAILS: u32 = 12;
 pub const FORMAT_PLANNED_PATHS: u32 = 11;
 pub const FORMAT_CAD: u32 = 10;
@@ -133,7 +135,9 @@ fn uses_workspace_details(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if uses_workspace_details(project) {
+    let minimum = if project.cables.values().any(|c| !c.core_size.is_empty()) {
+        FORMAT_CABLE_CORE_SIZE
+    } else if uses_workspace_details(project) {
         FORMAT_WORKSPACE_DETAILS
     } else if !project.planned_paths.is_empty() {
         FORMAT_PLANNED_PATHS
@@ -518,6 +522,12 @@ fn symbol_file_name(id: &str) -> Result<String> {
 
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    if format < FORMAT_CABLE_CORE_SIZE && project.cables.values().any(|c| !c.core_size.is_empty()) {
+        return Err(ProjectError::Canonical {
+            path: PathBuf::from("cables.json"),
+            reason: "a cable with a saved core size requires format 13".into(),
+        });
+    }
     if format < FORMAT_WORKSPACE_DETAILS && uses_workspace_details(project) {
         return Err(ProjectError::Canonical {
             path: PathBuf::from("pages"),
@@ -870,6 +880,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_CABLE_CORE_SIZE => ".ecad/backup-before-format-13",
         FORMAT_WORKSPACE_DETAILS => ".ecad/backup-before-format-12",
         FORMAT_PLANNED_PATHS => ".ecad/backup-before-format-11",
         FORMAT_CAD => ".ecad/backup-before-format-10",
@@ -959,6 +970,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_CABLE_CORE_SIZE => "physical cable core sizes",
         FORMAT_WORKSPACE_DETAILS => "machine layout symbol overrides and planned cable details",
         FORMAT_PLANNED_PATHS => "planned machine cable paths",
         FORMAT_CAD => "native CAD geometry",
@@ -1183,6 +1195,12 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
     let path = dir.join("cables.json");
     if path.exists() {
         for c in read_json::<Vec<Cable>>(&path)? {
+            if head.format < FORMAT_CABLE_CORE_SIZE && !c.core_size.is_empty() {
+                return Err(ProjectError::Canonical {
+                    path,
+                    reason: "a cable with a saved core size requires format 13".into(),
+                });
+            }
             project.apply(Command::AddCable(c)).map_err(model(&path))?;
         }
     }
@@ -1946,6 +1964,31 @@ mod tests {
         assert_eq!(q.parts_numbered("EX-CT-24DC").len(), 2);
         // No M9 data: written as format 2, readable by older versions (D45).
         assert_eq!(format_of(dir.path()).unwrap(), FORMAT_BASE);
+    }
+
+    #[test]
+    fn only_a_saved_physical_cable_size_requires_format_13() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = ecad_model::sample::start_circuit().unwrap();
+        save(&p, dir.path()).unwrap();
+        let original_format = format_of(dir.path()).unwrap();
+        assert!(original_format <= FORMAT_WORKSPACE_DETAILS);
+        let id = ecad_model::CableId::new();
+        let cable = Cable {
+            id,
+            tag: "-TEST-CABLE".into(),
+            kind: "Fixture cable".into(),
+            cores: 4,
+            shielded: true,
+            core_size: "1,5".into(),
+        };
+        assert!(p.apply(Command::AddCable(Cable { core_size: "-2".into(), ..cable.clone() })).is_err());
+        p.apply(Command::AddCable(cable.clone())).unwrap();
+        assert!(render(&p, FORMAT_WORKSPACE_DETAILS).is_err());
+        save(&p, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_CABLE_CORE_SIZE);
+        assert!(dir.path().join(".ecad/backup-before-format-13/cables.json").is_file());
+        assert_eq!(load(dir.path()).unwrap().cables[&id], cable);
     }
 
     /// D45: format 2 projects stay format 2 until M9 data is saved; then format 3, with the

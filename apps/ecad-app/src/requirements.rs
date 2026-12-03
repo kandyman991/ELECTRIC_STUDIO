@@ -1,6 +1,7 @@
 use super::{App, ERROR, Frame, UiEvent, egui, structure_choice};
 use ecad_editor::{EquipmentSource, LayoutInfo};
 use ecad_model::SectionId;
+use ecad_model::requirements::field_devices::{FieldDevice, GROUPS};
 use ecad_model::requirements::{RequirementId, RequirementKind};
 use ecad_model::structure::LocationKind;
 use serde_json::{Value, json};
@@ -160,6 +161,7 @@ impl App {
 pub(super) struct EquipmentFields {
     project: std::path::PathBuf,
     kind: RequirementKind,
+    field: Option<FieldDevice>,
     description: String,
     quantity: u32,
     section: Option<SectionId>,
@@ -171,6 +173,7 @@ impl Default for EquipmentFields {
         Self {
             project: Default::default(),
             kind: RequirementKind::Motor,
+            field: None,
             description: String::new(),
             quantity: 1,
             section: None,
@@ -222,7 +225,39 @@ impl App {
         if layout.machine_canvas.is_none() && ui.button("Open machine workspace").clicked() {
             events.push(UiEvent::MachineWorkspace { enabled: true });
         }
-        ui.small("Place equipment blocks to plan the machine, not its wiring.");
+        ui.small("Place equipment, then use Terminals & wiring to connect it.");
+        egui::containers::menu::MenuButton::new("+ Field device…")
+            .config(
+                egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("field-catalog")
+                    .min_scrolled_height(300.0)
+                    .max_height(380.0)
+                    .auto_shrink([true, false])
+                    .show(ui, |ui| {
+                        ui.set_min_width(215.0);
+                        for (group, heading) in GROUPS.iter().enumerate() {
+                            egui::CollapsingHeader::new(*heading).default_open(group == 0).show(ui, |ui| {
+                                for &field in FieldDevice::ALL.iter().filter(|f| f.preset().group == group) {
+                                    if ui.button(field.preset().label).clicked() {
+                                        events.push(UiEvent::PlanEquipment {
+                                            source: EquipmentSource::NewField { field },
+                                        });
+                                        ui.close();
+                                    }
+                                }
+                                if *heading == "Field wiring" && ui.button("Passive junction box").clicked() {
+                                    events.push(UiEvent::PlanEquipment {
+                                        source: EquipmentSource::NewLocation { kind: LocationKind::JunctionBox },
+                                    });
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+            });
         ui.horizontal_wrapped(|ui| {
             for kind in [RequirementKind::Motor, RequirementKind::Sensor, RequirementKind::Actuator] {
                 if ui
@@ -335,6 +370,20 @@ impl App {
                         }
                     },
                 );
+                let options = FieldDevice::ALL.iter().copied().filter(|f| f.preset().kind == fields.kind);
+                if fields.field.is_some_and(|f| f.preset().kind != fields.kind) {
+                    fields.field = None;
+                }
+                if options.clone().next().is_some() {
+                    egui::ComboBox::from_id_salt("equipment-field-variant")
+                        .selected_text(fields.field.map_or("Generic / no preset", |f| f.preset().label))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut fields.field, None, "Generic / no preset");
+                            for field in options {
+                                ui.selectable_value(&mut fields.field, Some(field), field.preset().label);
+                            }
+                        });
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut fields.description).hint_text("Description").desired_width(190.0),
                 );
@@ -350,16 +399,25 @@ impl App {
                     }
                 });
                 if ui.button("Add row").clicked() {
-                    events.push(UiEvent::AddEquipmentRow {
-                        kind: fields.kind,
-                        description: fields.description.clone(),
-                        quantity: fields.quantity,
-                        section: fields.section,
+                    events.push(if let Some(field) = fields.field {
+                        UiEvent::AddFieldEquipmentRow {
+                            field,
+                            description: fields.description.clone(),
+                            quantity: fields.quantity,
+                            section: fields.section,
+                        }
+                    } else {
+                        UiEvent::AddEquipmentRow {
+                            kind: fields.kind,
+                            description: fields.description.clone(),
+                            quantity: fields.quantity,
+                            section: fields.section,
+                        }
                     });
                 }
             });
             ui.separator();
-            if frame.requirements.is_empty() {
+            if frame.requirements.is_empty() && frame.equipment_enclosures.is_empty() {
                 ui.label("No equipment listed yet.");
             } else {
                 egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
@@ -369,7 +427,7 @@ impl App {
                         }
                         ui.end_row();
                         for row in &frame.requirements {
-                            ui.label(kind_label(row.kind));
+                            ui.label(row.field_device.map_or_else(|| kind_label(row.kind), |f| f.preset().label));
                             ui.label(if row.description.is_empty() { "·" } else { &row.description });
                             ui.label(row.quantity.to_string());
                             ui.label(&row.section);
@@ -396,6 +454,20 @@ impl App {
                                     }
                                 });
                             });
+                            ui.end_row();
+                        }
+                        for row in &frame.equipment_enclosures {
+                            ui.label(if row.kind == LocationKind::JunctionBox {
+                                "Passive junction box"
+                            } else {
+                                "Cabinet"
+                            });
+                            ui.label(if row.description.is_empty() { "·" } else { &row.description });
+                            ui.label("1");
+                            ui.label("·");
+                            ui.label("1/1");
+                            ui.label(&row.designation);
+                            ui.label("");
                             ui.end_row();
                         }
                     });

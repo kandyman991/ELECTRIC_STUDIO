@@ -516,7 +516,14 @@ mod tests {
     fn cables_have_unique_tags_and_cores() {
         let mut p = start_circuit().unwrap();
         let w = CableId::from_u128(1);
-        let cable = Cable { id: w, tag: "-W1".into(), kind: "3G1,5".into(), cores: 3, shielded: false };
+        let cable = Cable {
+            id: w,
+            tag: "-W1".into(),
+            kind: "3G1,5".into(),
+            cores: 3,
+            core_size: String::new(),
+            shielded: false,
+        };
         p.apply(Command::AddCable(cable.clone())).unwrap();
         assert_eq!(
             p.apply(Command::AddCable(Cable { id: CableId::from_u128(2), ..cable.clone() })).unwrap_err(),

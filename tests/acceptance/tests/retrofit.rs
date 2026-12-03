@@ -219,7 +219,14 @@ fn retrofit(original: &Project) -> (Project, History, Retrofit) {
         &mut p,
         &mut h,
         "cable",
-        Command::AddCable(Cable { id: cable, tag: cable_tag, kind: "3x0,34 M12".into(), cores: 3, shielded: false }),
+        Command::AddCable(Cable {
+            id: cable,
+            tag: cable_tag,
+            kind: "3x0,34 M12".into(),
+            cores: 3,
+            core_size: String::new(),
+            shielded: false,
+        }),
     );
     let core = p.allocate_core(cable).unwrap();
     assert_eq!(core, "1");

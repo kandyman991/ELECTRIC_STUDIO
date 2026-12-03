@@ -1,6 +1,7 @@
 use super::Session;
 use crate::{Selected, Tool};
 use ecad_model::connectivity::{Bridge, GroupId};
+use ecad_model::requirements::field_devices::FieldDevice;
 use ecad_model::structure::LocationKind;
 use ecad_model::{
     CableCore, CableId, Command, ConnectionId, Device, DeviceId, Endpoint, PanelItemId, PanelItemKind, Project,
@@ -26,6 +27,7 @@ pub struct WiringDevice {
     pub full_tag: String,
     pub strip: bool,
     pub can_add: bool,
+    pub field_device: Option<FieldDevice>,
     pub terminals: Vec<TerminalRow>,
 }
 
@@ -48,6 +50,7 @@ pub struct WiringConnection {
     pub number: String,
     pub cable: Option<CableId>,
     pub core: String,
+    pub cross_section: String,
 }
 
 fn enclosure(p: &Project, item: PanelItemId) -> Option<ecad_model::LocationId> {
@@ -116,6 +119,14 @@ fn terminal_commands(p: &Project, device: DeviceId, text: &str, feedthrough: boo
         cmds.extend([Command::AddTerminal(entry(second, "2")), Command::AddBridge(Bridge::new(first, second))]);
     }
     Ok(cmds)
+}
+
+fn wire_area(value: &str) -> Result<String, String> {
+    let value = short_label(value, true)?;
+    if !ecad_model::project::valid_conductor_size(&value) {
+        return Err("Enter a positive conductor size in mm², or leave it blank.".into());
+    }
+    Ok(value)
 }
 
 fn physical_core(
@@ -201,6 +212,7 @@ impl Session {
                             peer,
                             label: display.clone(),
                             number: w.number.clone().unwrap_or_default(),
+                            cross_section: w.cross_section.clone(),
                             cable: w.core.as_ref().map(|c| c.cable),
                             core: w.core.as_ref().map(|c| c.core.clone()).unwrap_or_default(),
                         });
@@ -233,6 +245,7 @@ impl Session {
                     tag: d.tag.clone(),
                     full_tag: p.full_designation(id),
                     strip: is_strip,
+                    field_device: FieldDevice::for_device(p, id),
                     can_add: is_strip
                         || (enclosing.is_none()
                             && d.selection.is_none()
@@ -327,6 +340,41 @@ impl Session {
         }
     }
 
+    pub(super) fn machine_add_pins(&mut self, device: DeviceId, labels: &[String]) {
+        let outcome = (|| {
+            if !self.wiring_device(device) {
+                return Err("Select the block containing this device.".into());
+            }
+            let p = self.editor.project();
+            let d = p.devices.get(&device).ok_or("Device not found.")?;
+            if self.wiring_block().and_then(|id| enclosure(p, id)).is_some()
+                || strip(p, device)
+                || d.selection.is_some()
+                || !d.parts.is_empty()
+                || p.functions_of(device).next().is_some()
+            {
+                return Err("Use the existing strip, schematic or product pin definitions.".into());
+            }
+            if labels.is_empty() || labels.len() > 64 {
+                return Err("Enter between 1 and 64 pin labels.".into());
+            }
+            let mut used = std::collections::BTreeSet::new();
+            let mut commands = Vec::new();
+            for label in labels {
+                let name = short_label(label, false)?;
+                if !used.insert(name.to_ascii_lowercase()) {
+                    return Err(format!("Pin {name} is listed more than once."));
+                }
+                commands.extend(terminal_commands(p, device, &name, false)?);
+            }
+            Ok(commands)
+        })();
+        match outcome {
+            Ok(commands) => self.stage_edit("Add field pins", commands, Vec::new(), false),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
     pub(super) fn machine_rename_strip(&mut self, device: DeviceId, tag: &str) {
         let p = self.editor.project();
         if !self.wiring_device(device) || !strip(p, device) {
@@ -369,7 +417,14 @@ impl Session {
         }
     }
 
-    pub(super) fn machine_connect(&mut self, to: TerminalId, number: &str, cable: Option<CableId>, core: &str) {
+    pub(super) fn machine_connect(
+        &mut self,
+        to: TerminalId,
+        number: &str,
+        cable: Option<CableId>,
+        core: &str,
+        cross_section: Option<&str>,
+    ) {
         let outcome = (|| {
             let from = self.machine_wire_from.ok_or("Choose a source terminal first.")?;
             let p = self.editor.project();
@@ -384,13 +439,15 @@ impl Session {
                 return Err("A wire already connects these exact terminals.".into());
             }
             let cable = physical_core(p, None, cable, core)?;
+            let fallback = cable.as_ref().map_or("", |core| p.cables[&core.cable].core_size.as_str());
+            let area = cross_section.filter(|input| !input.trim().is_empty()).unwrap_or(fallback);
             Ok::<_, String>((
                 Wire {
                     id: ConnectionId::new(),
                     from: f,
                     to: t,
                     wire_number: wire_number(number)?,
-                    spec: WireSpec { cable, ..Default::default() },
+                    spec: WireSpec { cable, cross_section: wire_area(area)?, ..Default::default() },
                 },
                 format!("{} → {}", label(p, a), label(p, b)),
             ))
@@ -417,7 +474,14 @@ impl Session {
         })
     }
 
-    pub(super) fn machine_edit_wire(&mut self, id: ConnectionId, number: &str, cable: Option<CableId>, core: &str) {
+    pub(super) fn machine_edit_wire(
+        &mut self,
+        id: ConnectionId,
+        number: &str,
+        cable: Option<CableId>,
+        core: &str,
+        cross_section: Option<&str>,
+    ) {
         let result = (|| {
             if !self.wiring_owns_wire(id) {
                 return Err("That wire is not connected to this block.".into());
@@ -436,14 +500,21 @@ impl Session {
             } else {
                 Vec::new()
             };
-            if original.cable != physical {
-                cmds.push(Command::SetWireSpec { id, spec: WireSpec { cable: physical, ..original.clone() } });
+            let cross_section = match cross_section {
+                Some(value) if value != original.cross_section => wire_area(value)?,
+                _ => original.cross_section.clone(),
+            };
+            if original.cable != physical || original.cross_section != cross_section {
+                cmds.push(Command::SetWireSpec {
+                    id,
+                    spec: WireSpec { cable: physical, cross_section, ..original.clone() },
+                });
             }
             Ok::<_, String>(cmds)
         })();
         match result {
             Ok(cmds) if !cmds.is_empty() => self.stage_edit(
-                "Edit wire label and core",
+                "Edit wire label, core and size",
                 cmds,
                 vec!["The wire keeps its endpoints and ID.".into()],
                 true,
@@ -475,6 +546,7 @@ impl Session {
 mod tests {
     use crate::{Button, EquipmentSource, Session, UiEvent};
     use ecad_model::requirements::RequirementKind;
+    use ecad_model::requirements::field_devices::FieldDevice;
     use ecad_model::structure::LocationKind;
     use ecad_model::{CableId, Endpoint, PanelItemKind, Point};
 
@@ -482,6 +554,183 @@ mod tests {
         let (x, y) = s.view().to_screen(p);
         s.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
         s.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn field_pilot_wires_a_motor_direct_and_two_sensors_through_a_junction_box() {
+        use FieldDevice::{InductionMotor, InductiveProximity, Photoelectric};
+        let temp = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(temp.path()), temp.path()).unwrap();
+        let mut s = Session::open(temp.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let page = s.editor().page();
+        s.handle(UiEvent::AddFieldEquipmentRow {
+            field: InductiveProximity,
+            description: "Infeed sensor".into(),
+            quantity: 1,
+            section: None,
+        });
+        let saved_row = s.requirement_rows()[0].key;
+        let place = |s: &mut Session, source, x: f64, y: f64| {
+            s.handle(UiEvent::PlanEquipment { source });
+            click(s, Point::new(x, y));
+        };
+        place(&mut s, EquipmentSource::NewField { field: InductionMotor }, 85.0, 157.0);
+        place(&mut s, EquipmentSource::Existing { id: saved_row }, 75.0, 75.0);
+        place(&mut s, EquipmentSource::NewField { field: Photoelectric }, 135.0, 45.0);
+        place(&mut s, EquipmentSource::NewLocation { kind: LocationKind::JunctionBox }, 225.0, 87.0);
+        place(&mut s, EquipmentSource::NewLocation { kind: LocationKind::Cabinet }, 300.0, 147.0);
+        let rows = s.requirement_rows();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.placed == 1 && r.field_device.is_some()));
+        assert!(rows.iter().any(|r| r.key == saved_row && r.description == "Infeed sensor"));
+        assert_eq!(s.equipment_enclosures().len(), 2);
+
+        let p = s.editor().project();
+        let field_block = |wanted| {
+            p.panel_items_on(page)
+                .iter()
+                .find_map(|item| match item.kind {
+                    PanelItemKind::Device { device } if FieldDevice::for_device(p, device) == Some(wanted) => {
+                        Some((item.id, device))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let enclosure_block = |wanted| {
+            p.panel_items_on(page)
+                .iter()
+                .find_map(|item| match item.kind {
+                    PanelItemKind::Location { location } if p.structure.locations[&location].kind == wanted => {
+                        Some(item.id)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let motor = field_block(InductionMotor);
+        let sensor_a = field_block(InductiveProximity);
+        let sensor_b = field_block(Photoelectric);
+        let jb = enclosure_block(LocationKind::JunctionBox);
+        let cabinet = enclosure_block(LocationKind::Cabinet);
+        assert!(p.terminals.is_empty() && p.bridges.is_empty() && p.undrawn.is_empty());
+
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        s.handle(UiEvent::FocusMachineBlock { item: motor.0 });
+        s.handle(UiEvent::MachineAddPins { device: motor.1, labels: vec!["U".into(), "u".into()] });
+        assert!(s.editor().project().terminals.is_empty(), "a duplicate must reject the entire batch");
+        for (block, field) in [(motor, InductionMotor), (sensor_a, InductiveProximity), (sensor_b, Photoelectric)] {
+            s.handle(UiEvent::FocusMachineBlock { item: block.0 });
+            let row = &s.machine_wiring_panel().unwrap().devices[0];
+            assert_eq!(row.field_device, Some(field));
+            let labels = field
+                .preset()
+                .pins
+                .iter()
+                .map(|&name| if field == Photoelectric && name == "OUT" { "SIGNAL".into() } else { name.into() })
+                .collect();
+            s.handle(UiEvent::MachineAddPins { device: block.1, labels });
+        }
+        assert_eq!(s.editor().project().terminals.len(), 10);
+        assert!(s.editor().project().bridges.is_empty(), "functional labels never join pins");
+        for (block, total) in [(jb, 6), (cabinet, 10)] {
+            s.handle(UiEvent::FocusMachineBlock { item: block });
+            s.handle(UiEvent::MachineAddStrip { block, tag: String::new(), first_terminal: "1".into() });
+            let strip = s.machine_wiring_panel().unwrap().devices[0].id;
+            for n in 2..=total {
+                s.handle(UiEvent::MachineAddTerminal { device: strip, designation: n.to_string() });
+            }
+        }
+        for (tag, kind, cores, shielded) in [
+            ("-WM", "test motor cable", 4, false),
+            ("-WSA", "test sensor cable", 3, true),
+            ("-WSB", "test sensor cable", 3, false),
+            ("-WJ", "test trunk cable", 6, true),
+        ] {
+            s.handle(UiEvent::AddCable {
+                tag: tag.into(),
+                kind: kind.into(),
+                cores,
+                shielded,
+                core_size: Some(if tag == "-WM" { "1.5" } else { "" }.into()),
+            });
+        }
+        let p = s.editor().project();
+        let ports = p.machine_terminals_by_block(page);
+        let pin = |block, name: &str, side: &str| {
+            *ports[&block]
+                .iter()
+                .find(|id| {
+                    let t = &p.terminals[id];
+                    t.designation == name && t.point == side
+                })
+                .unwrap()
+        };
+        let cable = |tag| p.cables.values().find(|c| c.tag == tag).unwrap().id;
+        let (wm, wa, wb, wj) = (cable("-WM"), cable("-WSA"), cable("-WSB"), cable("-WJ"));
+        let mut runs = Vec::new();
+        let mut expected = Vec::new();
+        for (i, label) in ["U", "V", "W", "PE"].into_iter().enumerate() {
+            let n = (i + 1).to_string();
+            let from = pin(motor.0, label, "");
+            let to = pin(cabinet, &n, "1");
+            runs.push((motor.0, from, cabinet, to, wm, n, "1.5"));
+            expected.push((from, to));
+        }
+        for (sensor, cable, offset, out) in [(sensor_a, wa, 0, "OUT"), (sensor_b, wb, 3, "SIGNAL")] {
+            for (i, label) in ["SUPPLY", "COMMON", out].into_iter().enumerate() {
+                let j = (offset + i + 1).to_string();
+                let c = (offset + i + 5).to_string();
+                let src = pin(sensor.0, label, "");
+                let dst = pin(cabinet, &c, "1");
+                runs.push((sensor.0, src, jb, pin(jb, &j, "1"), cable, (i + 1).to_string(), "0.5"));
+                runs.push((jb, pin(jb, &j, "2"), cabinet, dst, wj, j, "0.75"));
+                expected.push((src, dst));
+            }
+        }
+        for (a, from, b, to, cable, core, area) in runs {
+            s.handle(UiEvent::FocusMachineBlock { item: a });
+            s.handle(UiEvent::MachineWireFrom { id: from });
+            s.handle(UiEvent::FocusMachineBlock { item: b });
+            s.handle(UiEvent::MachineConnectWire {
+                to,
+                number: String::new(),
+                cable: Some(cable),
+                core,
+                cross_section: Some(if cable == wm { "" } else { area }.into()),
+            });
+        }
+        let p = s.editor().project();
+        assert_eq!(p.undrawn.len(), 16);
+        assert_eq!(p.undrawn.values().filter(|w| w.spec.cross_section == "1.5").count(), 4);
+        assert!(p.cables[&wj].shielded);
+        assert_eq!(p.cables[&wm].core_size, "1.5");
+        let net = p.netlist();
+        for &(src, dst) in &expected {
+            let n = net.nets.iter().find(|n| n.endpoints.contains(&Endpoint::Terminal(src))).unwrap();
+            assert!(n.endpoints.contains(&Endpoint::Terminal(dst)));
+            assert_eq!(
+                n.endpoints
+                    .iter()
+                    .filter(|e| expected.iter().any(|(_, other)| **e == Endpoint::Terminal(*other)))
+                    .count(),
+                1
+            );
+        }
+        s.handle(UiEvent::FocusMachineBlock { item: jb });
+        let panel = s.machine_wiring_panel().unwrap();
+        assert_eq!(panel.bridges.len(), 6);
+        assert!(panel.devices[0].terminals.iter().all(|t| t.connections.len() == 1));
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(temp.path()).unwrap();
+        assert_eq!(reopened.editor().project().netlist(), net);
+        assert_eq!(reopened.requirement_rows(), s.requirement_rows());
+        assert_eq!(reopened.editor().project().cables[&wm].core_size, "1.5");
+        assert_eq!(ecad_project::format_of(temp.path()).unwrap(), ecad_project::FORMAT_CABLE_CORE_SIZE);
+        assert!(temp.path().join(".ecad/backup-before-format-13/project.json").is_file());
+        assert_eq!(reopened.editor().project().undrawn, s.editor().project().undrawn);
     }
 
     #[test]
@@ -531,7 +780,13 @@ mod tests {
             s.handle(UiEvent::MachineAddTerminal { device: strip.id, designation: "2".into() });
         }
         for tag in ["-WCA", "-WCB"] {
-            s.handle(UiEvent::AddCable { tag: tag.into(), kind: "test".into(), cores: 2, shielded: false });
+            s.handle(UiEvent::AddCable {
+                tag: tag.into(),
+                kind: "test".into(),
+                cores: 2,
+                shielded: false,
+                core_size: None,
+            });
         }
         let p = s.editor().project();
         let of = p.machine_terminals_by_block(page);
@@ -563,6 +818,7 @@ mod tests {
                 number: String::new(),
                 cable: Some(cable),
                 core: core.into(),
+                cross_section: Some("0.75".into()),
             });
         };
         wire(&mut s, sensor, sensor_out, jb, j11, a, "1");

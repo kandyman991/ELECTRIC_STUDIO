@@ -4,6 +4,8 @@ use crate::{
     Vec3, ViewError, add_circle, add_line, add_rect, add_text, cad, dash_pattern, justified, on, text, v,
 };
 use ecad_model::requirements::RequirementKind;
+use ecad_model::requirements::field_devices::{FieldDevice, FieldGlyph};
+mod field_glyphs;
 use ecad_model::structure::LocationKind;
 use ecad_model::{Graphic, LayoutKind, PageId, PanelItem, PanelItemKind, Point, Project, Role, SymbolDef};
 use std::sync::Arc;
@@ -106,6 +108,10 @@ pub(super) fn draw(
         }
         if let Some(def) = graphic_symbol(project, item) {
             insert_symbol(d, def, centre, half * 1.65)?;
+        } else if let PanelItemKind::Device { device } = item.kind
+            && let Some(field) = FieldDevice::for_device(project, device)
+        {
+            field_glyphs::draw(d, centre, half, field.preset().glyph)?;
         } else {
             // These are view glyphs, not an inferred device type or a real size.
             match (zone_kind, planned_kind) {

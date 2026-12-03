@@ -151,3 +151,29 @@ explicit internal bridges. Inter-terminal jumpers are listed beneath their strip
 side to inspect all of its connections, prepare a wire, or stage a label change. Changing
 a label preserves the terminal IDs and wire endpoints. The diagram is electrical, not
 a physical-scale rendering of the enclosure, and adds no project format.
+
+### Field devices in the Machine workspace
+
+**+ Field device…** groups the first batch of planning types by function: motors
+and motion, detection, actuators, operator stations, and field wiring. Each
+uses an overview pictogram, not a standardized schematic symbol or a product
+footprint. Existing manual symbol selections take precedence. Placement and
+the **Equipment list** share a requirement and a linked device; a placed
+passive junction box remains a location and is listed without inventing a
+second device or requirement.
+
+Selecting a device in **Terminals & wiring** shows its real pins and
+connections. Where available, **Start with …** offers editable *functional*
+labels before adding pins. Pin numbers, ratings, internal contacts, and
+mating links are never inferred; use the actual manufacturer's drawings to
+enter them. Blank/manual setup supports custom connectors, operator boxes,
+distribution boxes, and other variants. A listed emergency stop is a
+planning device, not a validated safety function.
+
+Use **Cables** to give a real cable its type, core count, common conductor
+size and shield flag. Connect a named/numbered core between two specific
+pins or feed-through sides; it uses the cable size by default, with an
+optional per-wire override. Changing the cable default never rewrites
+existing assignments. Projects that save a physical cable's common size
+use format 13 and retain the previous project files in an upgrade backup. Planning path metadata is independent and does not create a cable
+or wiring. The terminal diagram shows only real connections.

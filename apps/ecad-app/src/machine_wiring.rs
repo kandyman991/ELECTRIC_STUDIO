@@ -8,6 +8,7 @@ pub(super) struct Fields {
     block: Option<PanelItemId>,
     strip_tag: String,
     strip_first: String,
+    pin_draft: Option<(DeviceId, String)>,
     new_terminal: BTreeMap<DeviceId, String>,
     terminal_edit: Option<(TerminalId, String)>,
     strip_edit: Option<(DeviceId, String)>,
@@ -21,6 +22,7 @@ struct WireFields {
     number: String,
     cable: Option<CableId>,
     core: String,
+    cross_section: String,
 }
 
 impl WireFields {
@@ -43,9 +45,19 @@ impl WireFields {
                     }
                 }
             });
-        if self.cable.is_some() {
+        if let Some(cable) = frame.cables.iter().find(|c| Some(c.id) == self.cable) {
+            let count = if cable.cores == 0 { "core count unknown".into() } else { format!("{} cores", cable.cores) };
+            let shield = if cable.shielded { "shielded" } else { "unshielded" };
+            ui.small(format!(
+                "{} · {count} · {shield}",
+                if cable.kind.is_empty() { "Type unspecified" } else { &cable.kind }
+            ));
             ui.add(egui::TextEdit::singleline(&mut self.core).hint_text("Core number or label"));
+            if !cable.core_size.is_empty() {
+                ui.small(format!("Cable default: {} mm² for new connections.", cable.core_size));
+            }
         }
+        ui.add(egui::TextEdit::singleline(&mut self.cross_section).hint_text("Conductor size (mm², optional)"));
     }
 }
 
@@ -61,6 +73,7 @@ impl App {
             fields.strip_tag.clear();
             fields.strip_first.clear();
             fields.new_terminal.clear();
+            fields.pin_draft = None;
             fields.terminal_edit = None;
             fields.strip_edit = None;
             fields.target = None;
@@ -81,7 +94,7 @@ impl App {
         }
         ui.separator();
         let mut show_diagram = false;
-        let mut open_cables = false;
+        let open_cables = ui.small_button("Manage real cables…").clicked();
         egui::ScrollArea::vertical().id_salt("wiring-inspector").show(ui, |ui| {
             let Some(block) = panel.block else {
                 ui.label("Select a device, cabinet or junction box.");
@@ -123,6 +136,25 @@ impl App {
                             events.push(UiEvent::MachineRenameStrip { device: *id, tag: tag.clone() });
                         }
                     }
+                    if let Some(field) = device.field_device {
+                        let preset = field.preset();
+                        ui.label(preset.label);
+                        if device.can_add && !preset.pins.is_empty() && device.terminals.is_empty()
+                            && ui.small_button(format!("Start with {}…", preset.pin_variant)).clicked()
+                        {
+                            fields.pin_draft = Some((device.id, preset.pins.join(", ")));
+                        }
+                        if let Some((id, draft)) = &mut fields.pin_draft
+                            && *id == device.id && device.can_add && device.terminals.is_empty()
+                        {
+                            ui.small("Edit these functional labels to match your device. No manufacturer pinout or internal links are assumed.");
+                            ui.text_edit_multiline(draft);
+                            if ui.button("Add these pins").clicked() {
+                                let labels = draft.split([',', '\n']).map(|s| s.trim().to_owned()).collect();
+                                events.push(UiEvent::MachineAddPins { device: device.id, labels });
+                            }
+                        }
+                    }
                     if device.can_add {
                         let name = fields.new_terminal.entry(device.id).or_default();
                         ui.add(egui::TextEdit::singleline(name).hint_text(if device.strip {
@@ -160,6 +192,9 @@ impl App {
                             for c in &t.connections {
                                 ui.push_id(c.id.0, |ui| {
                                     ui.label(format!("{} → {}", c.label, c.peer));
+                                    if !c.cross_section.is_empty() {
+                                        ui.small(format!("{} mm²", c.cross_section));
+                                    }
                                     if ui.small_button("Edit wire…").clicked() {
                                         fields.edit_wire = Some((
                                             c.id,
@@ -167,6 +202,7 @@ impl App {
                                                 number: c.number.clone(),
                                                 cable: c.cable,
                                                 core: c.core.clone(),
+                                                cross_section: c.cross_section.clone(),
                                             },
                                         ));
                                     }
@@ -180,6 +216,7 @@ impl App {
                                                 number: details.number.clone(),
                                                 cable: details.cable,
                                                 core: details.core.clone(),
+                                                cross_section: Some(details.cross_section.clone()),
                                             });
                                         }
                                     }
@@ -205,15 +242,13 @@ impl App {
                             }
                             if fields.target == Some(t.id) && panel.from.as_ref().is_some_and(|f| f.id != t.id) {
                                 fields.wire.controls(ui, frame);
-                                if ui.small_button("Manage real cables…").clicked() {
-                                    open_cables = true;
-                                }
                                 if ui.button("Connect wire").clicked() {
                                     events.push(UiEvent::MachineConnectWire {
                                         to: t.id,
                                         number: fields.wire.number.clone(),
                                         cable: fields.wire.cable,
                                         core: fields.wire.core.clone(),
+                                        cross_section: Some(fields.wire.cross_section.clone()),
                                     });
                                 }
                             }

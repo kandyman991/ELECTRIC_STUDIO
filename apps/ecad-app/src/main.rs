@@ -219,6 +219,7 @@ struct CableEdit {
     kind: String,
     cores: u32,
     shielded: bool,
+    core_size: String,
 }
 
 /// The "New black box" window: terminal names as comma-separated lists.
@@ -1797,21 +1798,32 @@ impl App {
             ui.small("Put a wire in a cable from the wire's panel: pick the cable and type the core.");
             let ids: Vec<String> = frame.cables.iter().map(|c| format!("{:?}", c.id)).collect();
             self.cable_edits.retain(|k, _| ids.contains(k));
-            egui::Grid::new("cables-grid").striped(true).num_columns(6).show(ui, |ui| {
-                for h in ["Tag", "Type", "Cores", "Shield", "Wires", ""] {
+            egui::Grid::new("cables-grid").striped(true).num_columns(7).show(ui, |ui| {
+                for h in ["Tag", "Type", "Cores", "Size (mm²)", "Shield", "Wires", ""] {
                     ui.strong(h);
                 }
                 ui.end_row();
                 for c in &frame.cables {
-                    let current =
-                        CableEdit { tag: c.tag.clone(), kind: c.kind.clone(), cores: c.cores, shielded: c.shielded };
+                    let current = CableEdit {
+                        tag: c.tag.clone(),
+                        kind: c.kind.clone(),
+                        cores: c.cores,
+                        shielded: c.shielded,
+                        core_size: c.core_size.clone(),
+                    };
                     let buf = self.cable_edits.entry(format!("{:?}", c.id)).or_insert_with(|| current.clone());
                     let t = ui.add(egui::TextEdit::singleline(&mut buf.tag).desired_width(80.0));
                     let k = ui.add(egui::TextEdit::singleline(&mut buf.kind).desired_width(140.0));
                     let n = ui.add(egui::DragValue::new(&mut buf.cores).range(0..=99));
+                    let area = ui.add(egui::TextEdit::singleline(&mut buf.core_size).desired_width(65.0));
                     let s = ui.checkbox(&mut buf.shielded, "");
                     ui.label(c.used.to_string());
-                    let commit = t.lost_focus() || k.lost_focus() || n.drag_stopped() || n.lost_focus() || s.changed();
+                    let commit = t.lost_focus()
+                        || k.lost_focus()
+                        || n.drag_stopped()
+                        || n.lost_focus()
+                        || area.lost_focus()
+                        || s.changed();
                     if commit && *buf != current {
                         events.push(UiEvent::UpdateCable {
                             id: c.id,
@@ -1819,6 +1831,7 @@ impl App {
                             kind: buf.kind.clone(),
                             cores: buf.cores,
                             shielded: buf.shielded,
+                            core_size: Some(buf.core_size.clone()),
                         });
                     }
                     if ui
@@ -1837,6 +1850,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut b.tag).hint_text("-WM1").desired_width(80.0));
                 ui.add(egui::TextEdit::singleline(&mut b.kind).hint_text("4G2,5").desired_width(140.0));
                 ui.add(egui::DragValue::new(&mut b.cores).range(0..=99).prefix("cores "));
+                ui.add(egui::TextEdit::singleline(&mut b.core_size).desired_width(65.0).hint_text("mm²"));
                 ui.checkbox(&mut b.shielded, "shield");
                 if ui.add_enabled(!b.tag.trim().is_empty(), egui::Button::new("Add")).clicked() {
                     events.push(UiEvent::AddCable {
@@ -1844,6 +1858,7 @@ impl App {
                         kind: b.kind.clone(),
                         cores: b.cores,
                         shielded: b.shielded,
+                        core_size: Some(b.core_size.clone()),
                     });
                     *b = CableEdit::default();
                 }

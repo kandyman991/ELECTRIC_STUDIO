@@ -433,7 +433,14 @@ pub fn with_power() -> Result<Project> {
     let m1 = device(&mut p, 0x115, "-M1", "Conveyor motor")?;
     place(&mut p, m1, "iec.motor_3", 0x22c, PAGE_4, (-92.0, -48.0))?;
     let wm1 = CableId::from_u128(0x500);
-    p.apply(Command::AddCable(Cable { id: wm1, tag: "-WM1".into(), kind: "4G2,5".into(), cores: 4, shielded: true }))?;
+    p.apply(Command::AddCable(Cable {
+        id: wm1,
+        tag: "-WM1".into(),
+        kind: "4G2,5".into(),
+        cores: 4,
+        core_size: String::new(),
+        shielded: true,
+    }))?;
     for (i, (contact, motor)) in [("2", "U"), ("4", "V"), ("6", "W")].into_iter().enumerate() {
         let id = ConnectionId::from_u128(0x330 + i as u128);
         p.connect(Connection {

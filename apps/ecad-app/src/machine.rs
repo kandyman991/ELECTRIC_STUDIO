@@ -110,6 +110,9 @@ impl App {
                     ui.strong(&row.tag);
                     ui.label(&row.description);
                     ui.small("Drag to move. Paths follow the block.");
+                    if ui.button("View pins and wires").clicked() {
+                        events.push(UiEvent::MachineWiring { enabled: true });
+                    }
                     let current = map.selected_symbol.as_ref().map(|s| s.0.as_str());
                     let label = current
                         .and_then(|id| frame.palette.iter().find(|p| p.id == id))
