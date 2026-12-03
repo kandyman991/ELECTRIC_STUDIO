@@ -492,6 +492,61 @@ mod tests {
     }
 
     #[test]
+    fn every_second_batch_preset_places_once_and_round_trips_as_one_equipment_row() {
+        let dir = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(dir.path()), dir.path()).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let batch: Vec<_> = FieldDevice::ALL.iter().copied().filter(|f| f.preset().group >= 5).collect();
+        for (i, &field) in batch.iter().enumerate() {
+            if i % 2 == 0 {
+                s.handle(UiEvent::AddFieldEquipmentRow {
+                    field,
+                    description: String::new(),
+                    quantity: 1,
+                    section: None,
+                });
+                if field.preset().kind == RequirementKind::SafetyEquipment {
+                    assert!(s.structure_change.is_some(), "confirm the new safety requirement");
+                    s.handle(UiEvent::ConfirmStructureChange);
+                }
+                let row = s
+                    .requirement_rows()
+                    .into_iter()
+                    .find(|r| r.field_device == Some(field))
+                    .unwrap_or_else(|| panic!("{field:?}: {:?}", s.message));
+                s.place_equipment(
+                    EquipmentSource::Existing { id: row.key },
+                    Point::new(40.0 + (i % 6) as f64 * 46.0, 40.0 + (i / 6) as f64 * 55.0),
+                );
+            } else {
+                s.place_equipment(
+                    EquipmentSource::NewField { field },
+                    Point::new(40.0 + (i % 6) as f64 * 46.0, 40.0 + (i / 6) as f64 * 55.0),
+                );
+            }
+            if field.preset().kind == RequirementKind::SafetyEquipment {
+                assert!(s.structure_change.is_some(), "confirm placement of the safety device");
+                s.handle(UiEvent::ConfirmStructureChange);
+            }
+        }
+        let rows = s.requirement_rows();
+        assert_eq!(rows.len(), 18);
+        for field in batch {
+            let r = rows.iter().find(|r| r.field_device == Some(field)).unwrap();
+            assert_eq!(r.description, field.preset().label);
+            assert_eq!((r.placed, r.devices.len(), r.can_place), (1, 1, false));
+        }
+        assert!(s.editor().project().terminals.is_empty());
+        assert!(s.editor().project().bridges.is_empty());
+        assert!(s.editor().project().undrawn.is_empty());
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.requirement_rows(), rows);
+    }
+
+    #[test]
     fn layout_first_adds_one_linked_row_and_reopens_without_changing_the_netlist() {
         let (dir, mut s) = session();
         let netlist = s.editor.project().netlist();

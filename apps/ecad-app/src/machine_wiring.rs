@@ -139,10 +139,22 @@ impl App {
                     if let Some(field) = device.field_device {
                         let preset = field.preset();
                         ui.label(preset.label);
-                        if device.can_add && !preset.pins.is_empty() && device.terminals.is_empty()
-                            && ui.small_button(format!("Start with {}…", preset.pin_variant)).clicked()
-                        {
-                            fields.pin_draft = Some((device.id, preset.pins.join(", ")));
+                        if preset.kind == ecad_model::requirements::RequirementKind::SafetyEquipment {
+                            ui.small("Planning only. Pin labels do not validate a safety circuit.");
+                        }
+                        if device.can_add && !preset.pins.is_empty() && device.terminals.is_empty() {
+                            if ui.small_button(format!("Start with {}…", preset.pin_variant)).clicked() {
+                                fields.pin_draft = Some((device.id, preset.pins.join(", ")));
+                            }
+                            if !field.alternate_pin_variants().is_empty() {
+                                ui.collapsing("Other pin variants", |ui| {
+                                    for &(label, pins) in field.alternate_pin_variants() {
+                                        if ui.small_button(label).clicked() {
+                                            fields.pin_draft = Some((device.id, pins.join(", ")));
+                                        }
+                                    }
+                                });
+                            }
                         }
                         if let Some((id, draft)) = &mut fields.pin_draft
                             && *id == device.id && device.can_add && device.terminals.is_empty()

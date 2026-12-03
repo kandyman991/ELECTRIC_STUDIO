@@ -177,3 +177,11 @@ optional per-wire override. Changing the cable default never rewrites
 existing assignments. Projects that save a physical cable's common size
 use format 13 and retain the previous project files in an upgrade backup. Planning path metadata is independent and does not create a cable
 or wiring. The terminal diagram shows only real connections.
+
+The second batch adds **Process instruments**, **Machine safety**, and
+**Auxiliary equipment** to the same picker. RTD, load cell, weighing
+transmitter, and light curtain offer alternate editable label sets. Each
+preset describes only a planning block: no electrical ratings or wiring
+are implied, and the safety entries do not approve a safety function or
+declare a product compatible. The preset name is excluded from product
+compatibility inputs. Batch-two presets need no new file format.

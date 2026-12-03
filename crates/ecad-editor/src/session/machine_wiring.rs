@@ -557,6 +557,129 @@ mod tests {
     }
 
     #[test]
+    fn weighing_fixture_keeps_six_conductors_distinct_and_safety_pins_unlinked() {
+        use FieldDevice::{GuardLock, LoadCell, WeighingTransmitter};
+        let temp = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(temp.path()), temp.path()).unwrap();
+        let mut s = Session::open(temp.path()).unwrap();
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let page = s.editor().page();
+        for (field, x, y) in [(LoadCell, 60.0, 95.0), (WeighingTransmitter, 280.0, 95.0), (GuardLock, 85.0, 153.0)] {
+            s.place_equipment(EquipmentSource::NewField { field }, Point::new(x, y));
+            if field == GuardLock {
+                assert!(s.structure_change.is_some(), "guard-lock placement requires review");
+                s.handle(UiEvent::ConfirmStructureChange);
+            }
+        }
+        s.place_equipment(EquipmentSource::NewLocation { kind: LocationKind::JunctionBox }, Point::new(165.0, 95.0));
+        let p = s.editor().project();
+        let block = |field| {
+            p.panel_items_on(page)
+                .iter()
+                .find_map(|i| match i.kind {
+                    PanelItemKind::Device { device } if FieldDevice::for_device(p, device) == Some(field) => {
+                        Some((i.id, device))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (load, tx, guard) = (block(LoadCell), block(WeighingTransmitter), block(GuardLock));
+        let box_id =
+            p.panel_items_on(page).iter().find(|i| matches!(i.kind, PanelItemKind::Location { .. })).unwrap().id;
+        assert!(p.terminals.is_empty());
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        let labels = LoadCell.alternate_pin_variants()[0].1;
+        for ((item, device), names) in
+            [(load, labels), (tx, WeighingTransmitter.alternate_pin_variants()[0].1), (guard, GuardLock.preset().pins)]
+        {
+            s.handle(UiEvent::FocusMachineBlock { item });
+            s.handle(UiEvent::MachineAddPins { device, labels: names.iter().map(|n| (*n).into()).collect() });
+            if device == guard.1 && s.structure_change.is_some() {
+                s.handle(UiEvent::ConfirmStructureChange);
+            }
+        }
+        assert!(s.editor().project().bridges.is_empty());
+        s.handle(UiEvent::FocusMachineBlock { item: box_id });
+        s.handle(UiEvent::MachineAddStrip { block: box_id, tag: String::new(), first_terminal: "1".into() });
+        let strip = s.machine_wiring_panel().unwrap().devices[0].id;
+        for n in 2..=6 {
+            s.handle(UiEvent::MachineAddTerminal { device: strip, designation: n.to_string() });
+        }
+        for tag in ["-W-FIXTURE-A", "-W-FIXTURE-B"] {
+            s.handle(UiEvent::AddCable {
+                tag: tag.into(),
+                kind: "Fixture cable".into(),
+                cores: 6,
+                shielded: true,
+                core_size: None,
+            });
+        }
+        let p = s.editor().project();
+        let ids = p.machine_terminals_by_block(page);
+        let terminal = |item, label: &str, side: &str| {
+            *ids[&item]
+                .iter()
+                .find(|id| {
+                    let t = &p.terminals[id];
+                    t.designation == label && t.point == side
+                })
+                .unwrap()
+        };
+        let cable = |tag| p.cables.values().find(|c| c.tag == tag).unwrap().id;
+        let (a, b) = (cable("-W-FIXTURE-A"), cable("-W-FIXTURE-B"));
+        let plan: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let n = (i + 1).to_string();
+                (
+                    terminal(load.0, label, ""),
+                    terminal(box_id, &n, "1"),
+                    terminal(box_id, &n, "2"),
+                    terminal(tx.0, label, ""),
+                    n,
+                )
+            })
+            .collect();
+        let guard_pins = ids[&guard.0].clone();
+        for (start, left, right, end, core) in &plan {
+            for (from_block, from, to_block, to, cable) in
+                [(load.0, *start, box_id, *left, a), (box_id, *right, tx.0, *end, b)]
+            {
+                s.handle(UiEvent::FocusMachineBlock { item: from_block });
+                s.handle(UiEvent::MachineWireFrom { id: from });
+                s.handle(UiEvent::FocusMachineBlock { item: to_block });
+                s.handle(UiEvent::MachineConnectWire {
+                    to,
+                    number: String::new(),
+                    cable: Some(cable),
+                    core: core.clone(),
+                    cross_section: None,
+                });
+            }
+        }
+        let project = s.editor().project();
+        assert_eq!(project.undrawn.len(), 12);
+        assert_eq!(project.bridges.len(), 6, "only the six feed-throughs create bridges");
+        let net = project.netlist();
+        for (from, left, right, to, _) in plan {
+            let endpoints = [from, left, right, to].map(Endpoint::Terminal);
+            let actual = net.nets.iter().find(|n| n.endpoints.contains(&endpoints[0])).unwrap();
+            assert_eq!(actual.endpoints.len(), 4);
+            assert!(endpoints.iter().all(|e| actual.endpoints.contains(e)));
+        }
+        s.handle(UiEvent::FocusMachineBlock { item: guard.0 });
+        assert_eq!(guard_pins.len(), 4);
+        let guard_panel = s.machine_wiring_panel().unwrap();
+        assert!(guard_panel.bridges.is_empty());
+        assert!(guard_panel.devices[0].terminals.iter().all(|t| t.connections.is_empty()));
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(temp.path()).unwrap();
+        assert_eq!(reopened.editor().project().netlist(), net);
+    }
+
+    #[test]
     fn field_pilot_wires_a_motor_direct_and_two_sensors_through_a_junction_box() {
         use FieldDevice::{InductionMotor, InductiveProximity, Photoelectric};
         let temp = tempfile::tempdir().unwrap();

@@ -1,5 +1,6 @@
 //! Required engineering inputs and catalogue comparisons for equipment selection.
 
+use super::field_devices::{FieldDevice, KEY as FIELD_PRESET_KEY};
 use super::{ParameterRef, ParameterValue, ProductConstraint, Requirement, RequirementKind};
 use crate::product::{SpecValue, VerificationPolicy};
 use crate::{DeviceId, Part, ProductId, Project, TerminalEntry};
@@ -145,6 +146,13 @@ impl Project {
             Some(ParameterValue::Text { text }) => text,
             _ => String::new(),
         };
+        let field = FieldDevice::from_requirement(requirement);
+        if field.is_some_and(|f| f.preset().group == 6) {
+            return Err("this Machine safety preset is planning only; it has no validated product contract");
+        }
+        if field == Some(FieldDevice::LocalDisconnect) && role() != "main_switch" {
+            return Err("local disconnect needs an explicit switch contract");
+        }
         Ok(match requirement.kind {
             Motor => MOTOR,
             Sensor => SENSOR,
@@ -165,7 +173,7 @@ impl Project {
                 "safety_relay" => RELAY,
                 _ => return Err("role must be emergency_stop or safety_relay"),
             },
-            Generic if !requirement.parameters.is_empty() => &[],
+            Generic if requirement.parameters.keys().any(|key| key != FIELD_PRESET_KEY) => &[],
             Generic => return Err("at least one compatibility parameter is required"),
         })
     }
@@ -232,7 +240,11 @@ impl Project {
         {
             issues.push("motor_current must reference a motor's rated_current".into());
         }
-        for key in requirement.parameters.keys().filter(|key| !fields.iter().any(|field| field.0 == key.as_str())) {
+        for key in requirement
+            .parameters
+            .keys()
+            .filter(|key| key.as_str() != FIELD_PRESET_KEY && !fields.iter().any(|field| field.0 == key.as_str()))
+        {
             if self.requirement_value(requirement, key).is_none() {
                 issues.push(format!("{key} is unresolved"));
             }
@@ -282,7 +294,11 @@ impl Project {
                 issues.push(format!("{key}: {finding}"));
             }
         }
-        for key in requirement.parameters.keys().filter(|key| !fields.iter().any(|field| field.0 == key.as_str())) {
+        for key in requirement
+            .parameters
+            .keys()
+            .filter(|key| key.as_str() != FIELD_PRESET_KEY && !fields.iter().any(|field| field.0 == key.as_str()))
+        {
             if let Ok(resolved) =
                 self.requirements.resolve(&ParameterRef { requirement: requirement.id, parameter: key.clone() })
                 && resolved.value.is_some()
