@@ -1,5 +1,7 @@
 name: Windows build
 
+# Automatic runs verify compilation without uploading files.
+# Use Run workflow to download an unsigned test build (kept for 3 days).
 # A Windows build of the editor, the ecad command and the MCP server, for trying them out. Not signed: Windows SmartScreen will warn
 # ("More info" → "Run anyway") until a code-signing certificate is added.
 on:
@@ -10,7 +12,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'automatic' }}
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p ecad-app -p ecad-cli -p ecad-mcp
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: electric-studio-windows
           path: |
@@ -30,3 +33,4 @@ jobs:
             target/release/ecad-mcp.exe
             target/release/ecad-table-worker.exe
           if-no-files-found: error
+          retention-days: 3

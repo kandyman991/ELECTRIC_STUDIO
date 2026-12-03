@@ -74,11 +74,6 @@ jobs:
           test "$(echo "$out" | grep -c 'has unverified')" = 2
           echo "$out" | grep -q -- '-S0: Example EX-ES-2NC has unverified'
           echo "$out" | grep -q -- '-K3: Example EX-SR-2CH has unverified'
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: demo-output
-          path: out/
 
   bench:
     name: benchmarks (counts, smoke, instructions)
@@ -108,15 +103,6 @@ jobs:
           target/release/ecad-bench prepare-open conveyor "$RUNNER_TEMP/bench-open"
           target/release/ecad-bench measure-open conveyor "$RUNNER_TEMP/bench-open" > bench-open.json
           bash -n bench/run-controlled.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: bench-smoke
-          path: |
-            bench-smoke.json
-            bench-allocations.json
-            bench-catalogue.json
-            bench-open.json
 
   mcp-client:
     name: MCP server with the official client
