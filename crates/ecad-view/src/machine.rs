@@ -80,9 +80,7 @@ pub(super) fn draw(
                 let Some(dev) = project.devices.get(&device) else { continue };
                 let planned =
                     project.requirements.device_links.get(&device).and_then(|id| project.requirements.items.get(id));
-                let caption = planned
-                    .map(|r| if r.description.is_empty() { format!("{:?}", r.kind) } else { r.description.clone() })
-                    .unwrap_or_else(|| dev.description.clone());
+                let caption = project.machine_device_caption(device).unwrap_or_else(|| dev.description.clone());
                 (None, planned.map(|r| r.kind), project.device_selector(device), caption)
             }
             PanelItemKind::Location { location } => {
@@ -92,7 +90,12 @@ pub(super) fn draw(
                     LocationKind::JunctionBox => "Junction box",
                     _ => "Location",
                 };
-                (Some(loc.kind), None, project.location_designation(location), label.into())
+                (
+                    Some(loc.kind),
+                    None,
+                    project.location_designation(location),
+                    if loc.description.is_empty() { label.into() } else { loc.description.clone() },
+                )
             }
             _ => continue,
         };

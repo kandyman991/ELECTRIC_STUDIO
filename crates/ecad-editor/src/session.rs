@@ -49,6 +49,17 @@ pub enum UiEvent {
         x: f64,
         y: f64,
     },
+    SelectMachineContext {
+        x: f64,
+        y: f64,
+    },
+    EditMachineBlock {
+        item: ecad_model::PanelItemId,
+        revision: u64,
+        name: String,
+        tag: String,
+        size: Option<ecad_model::panel::MachineBlockSize>,
+    },
     PointerDown {
         x: f64,
         y: f64,
@@ -1157,6 +1168,7 @@ mod layouts;
 mod library;
 mod lifecycle;
 mod machine;
+pub use machine::MachineBlockProperties;
 pub mod machine_wiring;
 mod modules;
 mod products;
@@ -1349,6 +1361,13 @@ impl Session {
             UiEvent::SelectSchematicContext { x, y } => {
                 let p = self.page_point(x, y);
                 self.editor.select_schematic_context(p);
+            }
+            UiEvent::SelectMachineContext { x, y } => {
+                let p = self.page_point(x, y);
+                self.select_machine_context(p);
+            }
+            UiEvent::EditMachineBlock { item, revision, name, tag, size } => {
+                self.edit_machine_block(item, revision, &name, &tag, size);
             }
             UiEvent::PointerDown { x, y, button: Button::Middle } => self.panning = Some((x, y)),
             UiEvent::PointerUp { button: Button::Middle, .. } => self.panning = None,

@@ -60,6 +60,16 @@ mod tests {
     use crate::*;
 
     #[test]
+    fn unchanged_projects_do_not_acquire_a_machine_outline_hash_field() {
+        let p = Project::new("No custom machine outlines");
+        let value = serde_json::to_value(&p).unwrap();
+        assert!(value.get("machine_block_sizes").is_none());
+        let read: Project = serde_json::from_value(value).unwrap();
+        assert!(read.machine_block_sizes.is_empty());
+        assert_eq!(p.content_hash().unwrap(), read.content_hash().unwrap());
+    }
+
+    #[test]
     fn the_hash_is_stable_and_follows_the_content() {
         let p = sample::with_power().unwrap();
         let h = p.content_hash().unwrap();

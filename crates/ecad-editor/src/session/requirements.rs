@@ -241,7 +241,19 @@ impl Session {
         }
         let updated = Requirement { description: description.trim().into(), quantity, ..row.clone() };
         if &updated != row {
-            self.stage_edit("Edit equipment row", vec![Command::PutRequirement(updated)], Vec::new(), false);
+            let mut commands = Vec::new();
+            if updated.description != row.description {
+                let prior_default =
+                    if row.description.is_empty() { format!("{:?}", row.kind) } else { row.description.clone() };
+                for (&device, &requirement) in &project.requirements.device_links {
+                    if requirement == id && project.devices.get(&device).is_some_and(|d| d.description == prior_default)
+                    {
+                        commands.push(Command::SetDescription { id: device, description: updated.description.clone() });
+                    }
+                }
+            }
+            commands.push(Command::PutRequirement(updated));
+            self.stage_edit("Edit equipment row", commands, Vec::new(), false);
         }
     }
 

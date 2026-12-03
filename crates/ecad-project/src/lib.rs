@@ -72,7 +72,8 @@ use std::path::{Path, PathBuf};
 /// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
 /// functional module instances (M16), format 10 native CAD geometry (C0), and
 /// format 13 an optional common size on a physical cable.
-pub const FORMAT: u32 = 13;
+pub const FORMAT: u32 = 14;
+pub const FORMAT_MACHINE_BLOCK_SIZES: u32 = 14;
 pub const FORMAT_CABLE_CORE_SIZE: u32 = 13;
 pub const FORMAT_WORKSPACE_DETAILS: u32 = 12;
 pub const FORMAT_PLANNED_PATHS: u32 = 11;
@@ -135,7 +136,9 @@ fn uses_workspace_details(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if project.cables.values().any(|c| !c.core_size.is_empty()) {
+    let minimum = if !project.machine_block_sizes.is_empty() {
+        FORMAT_MACHINE_BLOCK_SIZES
+    } else if project.cables.values().any(|c| !c.core_size.is_empty()) {
         FORMAT_CABLE_CORE_SIZE
     } else if uses_workspace_details(project) {
         FORMAT_WORKSPACE_DETAILS
@@ -435,6 +438,8 @@ struct PageFile {
     planned_paths: Vec<ecad_model::PlannedCablePath>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     layout_symbols: std::collections::BTreeMap<ecad_model::PanelItemId, SymbolId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    machine_block_sizes: std::collections::BTreeMap<ecad_model::PanelItemId, ecad_model::panel::MachineBlockSize>,
     /// Native CAD annotations (format 10, C0), in rendering order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<ecad_model::cad::Annotation>,
@@ -522,6 +527,15 @@ fn symbol_file_name(id: &str) -> Result<String> {
 
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    if format < FORMAT_MACHINE_BLOCK_SIZES && !project.machine_block_sizes.is_empty() {
+        return Err(ProjectError::Canonical {
+            path: PathBuf::from("pages"),
+            reason: "machine layout block sizes require format 14".into(),
+        });
+    }
+    for (&id, &size) in &project.machine_block_sizes {
+        project.check_machine_block_size(id, size).map_err(model(Path::new("pages")))?;
+    }
     if format < FORMAT_CABLE_CORE_SIZE && project.cables.values().any(|c| !c.core_size.is_empty()) {
         return Err(ProjectError::Canonical {
             path: PathBuf::from("cables.json"),
@@ -722,6 +736,11 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
                 .into_iter()
                 .filter_map(|item| project.layout_symbols.get(&item.id).map(|s| (item.id, s.clone())))
                 .collect(),
+            machine_block_sizes: project
+                .panel_items_on(*page)
+                .into_iter()
+                .filter_map(|item| project.machine_block_sizes.get(&item.id).map(|&size| (item.id, size)))
+                .collect(),
             annotations: project.annotations_on(*page).into_iter().cloned().collect(),
         };
         let name = format!("pages/{}.json", page.0);
@@ -880,6 +899,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_MACHINE_BLOCK_SIZES => ".ecad/backup-before-format-14",
         FORMAT_CABLE_CORE_SIZE => ".ecad/backup-before-format-13",
         FORMAT_WORKSPACE_DETAILS => ".ecad/backup-before-format-12",
         FORMAT_PLANNED_PATHS => ".ecad/backup-before-format-11",
@@ -970,6 +990,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_MACHINE_BLOCK_SIZES => "custom machine block sizes",
         FORMAT_CABLE_CORE_SIZE => "physical cable core sizes",
         FORMAT_WORKSPACE_DETAILS => "machine layout symbol overrides and planned cable details",
         FORMAT_PLANNED_PATHS => "planned machine cable paths",
@@ -1367,6 +1388,15 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
                 });
             }
             project.apply(Command::SetLayoutSymbol { item, symbol: Some(symbol) }).map_err(model(&path))?;
+        }
+        for (item, size) in file.machine_block_sizes {
+            if head.format < FORMAT_MACHINE_BLOCK_SIZES || project.panel_items.get(&item).map(|p| p.page) != Some(id) {
+                return Err(ProjectError::Canonical {
+                    path: path.clone(),
+                    reason: "workspace block size is in the wrong page or format".into(),
+                });
+            }
+            project.apply(Command::SetMachineBlockSize { item, size: Some(size) }).map_err(model(&path))?;
         }
         // A drawing behind the page; projects saved before M6c have none.
         let underlay = dir.join("underlays").join(format!("{}.json", id.0));

@@ -185,3 +185,12 @@ preset describes only a planning block: no electrical ratings or wiring
 are implied, and the safety entries do not approve a safety function or
 declare a product compatible. The preset name is excluded from product
 compatibility inputs. Batch-two presets need no new file format.
+
+Right-click a Machine component, cabinet, or junction box and choose **Edit
+name, tag and size…**. Name changes update the underlying device or enclosure;
+if several units share a row, their individual names do not overwrite that
+shared equipment name. Tag changes keep their existing impact review. A custom
+outline changes the drawing, hit target and route endpoints without changing
+catalogue dimensions or electrical connections. Turning the override off
+restores the automatic outline. Saving a custom outline uses format 14 and
+keeps the previous files in an upgrade backup.

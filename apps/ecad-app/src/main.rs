@@ -90,6 +90,7 @@ struct App {
     show_equipment: bool,
     equipment_fields: requirements::EquipmentFields,
     machine_fields: machine::Fields,
+    machine_block_edit: Option<machine::BlockEdit>,
     wiring_fields: machine_wiring::Fields,
     terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
@@ -3020,7 +3021,20 @@ impl App {
         for ev in events {
             self.send(ev);
         }
-        if !self.session.editor().on_layout_page() && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
+        if self.session.editor().machine_workspace()
+            && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
+        {
+            if response.secondary_clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.send(UiEvent::SelectMachineContext {
+                    x: f64::from(pos.x - rect.min.x),
+                    y: f64::from(pos.y - rect.min.y),
+                });
+            }
+            response.context_menu(|ui| self.machine_block_context_menu(ui));
+        } else if !self.session.editor().on_layout_page()
+            && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
         {
             if response.secondary_clicked()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -3343,6 +3357,7 @@ impl eframe::App for App {
                 self.cables_window(&ctx, &frame);
             }
             self.terminal_diagram_window(&ctx, &frame);
+            self.machine_block_editor(&ctx);
             if self.black_box.open {
                 self.black_box_window(&ctx);
             }
@@ -3474,6 +3489,7 @@ fn main() -> eframe::Result {
                 show_equipment: false,
                 equipment_fields: Default::default(),
                 machine_fields: Default::default(),
+                machine_block_edit: None,
                 wiring_fields: Default::default(),
                 terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),

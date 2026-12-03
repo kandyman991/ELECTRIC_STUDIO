@@ -799,6 +799,11 @@ pub enum Command {
         item: PanelItemId,
         symbol: Option<SymbolId>,
     },
+
+    SetMachineBlockSize {
+        item: PanelItemId,
+        size: Option<crate::panel::MachineBlockSize>,
+    },
     /// Set or clear a cable's route and entered lengths (M15). Never changes a wire, a core or
     /// the cable itself.
     SetCableRoute {
@@ -1217,6 +1222,9 @@ pub struct Project {
     /// Purely graphical overrides for machine workspace blocks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layout_symbols: BTreeMap<PanelItemId, SymbolId>,
+    /// Custom overview outlines, kept separate from physical product dimensions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine_block_sizes: BTreeMap<PanelItemId, crate::panel::MachineBlockSize>,
     /// Cable routes on machine layouts and entered cable lengths (M15), by cable;
     /// `cable-routes.json`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2831,10 +2839,11 @@ impl Project {
                 let previous = &self.panel_items[&item.id];
                 if (previous.page != item.page || previous.kind != item.kind)
                     && (self.planned_paths.values().any(|p| p.from == item.id || p.to == item.id)
-                        || self.layout_symbols.contains_key(&item.id))
+                        || self.layout_symbols.contains_key(&item.id)
+                        || self.machine_block_sizes.contains_key(&item.id))
                 {
                     return Err(ModelError::Layout(
-                        "Remove attached planned paths and symbol overrides before changing the block identity.".into(),
+                        "Remove attached paths and layout overrides before changing the block identity.".into(),
                     ));
                 }
                 let slot = self.panel_items.get_mut(&item.id).ok_or(ModelError::NoPanelItem(item.id))?;
@@ -2845,12 +2854,16 @@ impl Project {
                 let attached: Vec<_> =
                     self.planned_paths.values().filter(|path| path.from == id || path.to == id).map(|p| p.id).collect();
                 let symbol = self.layout_symbols.remove(&id);
-                if attached.is_empty() && symbol.is_none() {
+                let size = self.machine_block_sizes.remove(&id);
+                if attached.is_empty() && symbol.is_none() && size.is_none() {
                     return Ok(Command::AddPanelItem(item));
                 }
                 let mut undo = vec![Command::AddPanelItem(item)];
                 if symbol.is_some() {
                     undo.push(Command::SetLayoutSymbol { item: id, symbol });
+                }
+                if size.is_some() {
+                    undo.push(Command::SetMachineBlockSize { item: id, size });
                 }
                 undo.extend(
                     attached.into_iter().filter_map(|id| self.planned_paths.remove(&id)).map(Command::AddPlannedPath),
@@ -2888,6 +2901,16 @@ impl Project {
                     None => self.layout_symbols.remove(&item),
                 };
                 Ok(Command::SetLayoutSymbol { item, symbol: old })
+            }
+            Command::SetMachineBlockSize { item, size } => {
+                let old = match size {
+                    Some(size) => {
+                        self.check_machine_block_size(item, size)?;
+                        self.machine_block_sizes.insert(item, size)
+                    }
+                    None => self.machine_block_sizes.remove(&item),
+                };
+                Ok(Command::SetMachineBlockSize { item, size: old })
             }
             Command::SetCableRoute { cable, route } => self.set_cable_route(cable, route),
             Command::AddBox(b) => {
@@ -3515,11 +3538,12 @@ impl Project {
             }
         }
         if panel.kind != LayoutKind::Machine
-            && self.panel_items_on(page).iter().any(|i| self.layout_symbols.contains_key(&i.id))
+            && self
+                .panel_items_on(page)
+                .iter()
+                .any(|i| self.layout_symbols.contains_key(&i.id) || self.machine_block_sizes.contains_key(&i.id))
         {
-            return Err(ModelError::Layout(
-                "Remove workspace symbol overrides before changing the layout type.".into(),
-            ));
+            return Err(ModelError::Layout("Remove workspace overrides before changing the layout type.".into()));
         }
         for path in self.planned_paths_on(page) {
             if panel.kind != LayoutKind::Machine || !path.waypoints.iter().all(|&p| panel.contains_plan_point(p)) {
