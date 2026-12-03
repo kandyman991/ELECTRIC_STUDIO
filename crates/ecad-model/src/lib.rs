@@ -19,6 +19,7 @@ pub mod layout;
 pub mod layouts;
 pub mod lengths;
 pub mod library;
+pub mod machine_wiring;
 pub mod modules;
 pub mod naming;
 pub mod numbering;

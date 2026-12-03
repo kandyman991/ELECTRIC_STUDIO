@@ -1,0 +1,598 @@
+use super::Session;
+use crate::{Selected, Tool};
+use ecad_model::connectivity::{Bridge, GroupId};
+use ecad_model::structure::LocationKind;
+use ecad_model::{
+    CableCore, CableId, Command, ConnectionId, Device, DeviceId, Endpoint, PanelItemId, PanelItemKind, Project,
+    TerminalEntry, TerminalId, Wire, WireSpec,
+};
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WiringPanel {
+    pub block: Option<PanelItemId>,
+    pub block_label: String,
+    pub enclosure: bool,
+    pub devices: Vec<WiringDevice>,
+    pub from: Option<TerminalRow>,
+    /// Only actual bridges, not an assumption that all points on a strip are joined.
+    pub bridges: Vec<(TerminalId, TerminalId)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WiringDevice {
+    pub id: DeviceId,
+    pub tag: String,
+    pub full_tag: String,
+    pub strip: bool,
+    pub can_add: bool,
+    pub terminals: Vec<TerminalRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalRow {
+    pub id: TerminalId,
+    pub group: GroupId,
+    pub label: String,
+    pub designation: String,
+    pub side: String,
+    pub renameable: bool,
+    pub connections: Vec<WiringConnection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WiringConnection {
+    pub id: ConnectionId,
+    pub peer: String,
+    pub label: String,
+    pub number: String,
+    pub cable: Option<CableId>,
+    pub core: String,
+}
+
+fn enclosure(p: &Project, item: PanelItemId) -> Option<ecad_model::LocationId> {
+    let PanelItemKind::Location { location } = p.panel_items.get(&item)?.kind else { return None };
+    matches!(p.structure.locations.get(&location)?.kind, LocationKind::Cabinet | LocationKind::JunctionBox)
+        .then_some(location)
+}
+
+fn strip(p: &Project, device: DeviceId) -> bool {
+    p.functions_of(device).any(|f| p.role(f.id).is_ok_and(|r| r == ecad_model::Role::Terminal))
+        || p.bridges.iter().any(|b| {
+            p.terminals.get(&b.a).zip(p.terminals.get(&b.b)).is_some_and(|(a, b)| {
+                a.device == device
+                    && b.device == device
+                    && a.group == b.group
+                    && a.channel.is_none()
+                    && b.channel.is_none()
+                    && matches!((a.point.as_str(), b.point.as_str()), ("1", "2") | ("2", "1"))
+            })
+        })
+}
+
+fn label(p: &Project, t: &TerminalEntry) -> String {
+    let name = format!("{}:{}", p.full_designation(t.device), t.designation);
+    if t.point.is_empty() { name } else { format!("{name} (side {})", t.point) }
+}
+
+fn short_label(value: &str, optional: bool) -> Result<String, String> {
+    let value = value.trim();
+    if (!optional && value.is_empty()) || value.len() > 64 || value.chars().any(char::is_control) {
+        return Err("Enter a single-line label of at most 64 bytes.".into());
+    }
+    Ok(value.into())
+}
+
+fn terminal_commands(p: &Project, device: DeviceId, text: &str, feedthrough: bool) -> Result<Vec<Command>, String> {
+    let designation = if text.trim().is_empty() && feedthrough {
+        p.allocate_terminal_number(device).map_err(|e| e.to_string())?
+    } else {
+        short_label(text, false)?
+    };
+    if p.terminals.values().any(|t| t.device == device && t.designation.eq_ignore_ascii_case(&designation)) {
+        return Err(format!("Terminal {designation} already exists on this device."));
+    }
+    if feedthrough && let Some(cap) = p.numbering.capacities.get(&device) {
+        let used: std::collections::BTreeSet<_> =
+            p.terminals.values().filter(|t| t.device == device).map(|t| t.group).collect();
+        if used.len() >= *cap as usize {
+            return Err("This strip has no more terminal positions.".into());
+        }
+    }
+    let raw = uuid::Uuid::new_v4();
+    let first = TerminalId(raw);
+    let entry = |id, point: &str| TerminalEntry {
+        id,
+        device,
+        group: GroupId(raw),
+        point: point.into(),
+        designation: designation.clone(),
+        channel: None,
+        unreconciled: false,
+    };
+    let mut cmds = vec![Command::AddTerminal(entry(first, if feedthrough { "1" } else { "" }))];
+    if feedthrough {
+        let second = TerminalId(uuid::Uuid::new_v4());
+        cmds.extend([Command::AddTerminal(entry(second, "2")), Command::AddBridge(Bridge::new(first, second))]);
+    }
+    Ok(cmds)
+}
+
+fn physical_core(
+    p: &Project,
+    except: Option<ConnectionId>,
+    cable: Option<CableId>,
+    core: &str,
+) -> Result<Option<CableCore>, String> {
+    let Some(cable) = cable else {
+        return if core.trim().is_empty() { Ok(None) } else { Err("Select the cable for that core.".into()) };
+    };
+    let core = short_label(core, false)?;
+    let c = p.cables.get(&cable).ok_or("That cable no longer exists.")?;
+    let used = p
+        .connections
+        .values()
+        .filter(|w| Some(w.id) != except)
+        .filter_map(|w| w.spec.cable.as_ref())
+        .chain(p.undrawn.values().filter(|w| Some(w.id) != except).filter_map(|w| w.spec.cable.as_ref()))
+        .filter(|s| s.cable == cable)
+        .count();
+    if c.cores > 0 && (used >= c.cores as usize || core.parse::<u32>().is_ok_and(|i| i == 0 || i > c.cores)) {
+        return Err(format!("{} has no such free core.", c.tag));
+    }
+    Ok(Some(CableCore { cable, core }))
+}
+
+fn wire_number(text: &str) -> Result<Option<String>, String> {
+    let n = short_label(text, true)?;
+    Ok((!n.is_empty()).then_some(n))
+}
+
+impl Session {
+    fn wiring_block(&self) -> Option<PanelItemId> {
+        if self.editor.machine_wiring()
+            && let Some(Selected::PanelItem(id)) = self.editor.selection()
+            && self.editor.project().planned_path_anchor(self.editor.page(), id).is_some()
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn wiring_device(&self, device: DeviceId) -> bool {
+        self.wiring_block().is_some_and(|block| {
+            self.editor.project().machine_block_devices(self.editor.page(), block).contains(&device)
+        })
+    }
+
+    pub(super) fn machine_wiring_panel(&self) -> Option<WiringPanel> {
+        if !self.editor.machine_wiring() {
+            return None;
+        }
+        let p = self.editor.project();
+        let block = self.wiring_block();
+        let enclosing = block.and_then(|id| enclosure(p, id));
+        let owns = block.map(|b| p.machine_block_devices(self.editor.page(), b)).unwrap_or_default();
+        let belongs = |id| p.terminals.get(&id).is_some_and(|t| owns.contains(&t.device));
+        let mut connections = std::collections::BTreeMap::<_, Vec<_>>::new();
+        if !owns.is_empty() {
+            for w in p.machine_conductors() {
+                let display = w
+                    .core
+                    .as_ref()
+                    .and_then(|c| p.cables.get(&c.cable).map(|k| format!("{}:{}", k.tag, c.core)))
+                    .or_else(|| w.number.clone())
+                    .unwrap_or_else(|| "Wire".into());
+                for (here, peer) in [(w.from, w.to), (w.to, w.from)] {
+                    if let Endpoint::Terminal(id) = here
+                        && belongs(id)
+                    {
+                        let peer = if let Endpoint::Terminal(pid) = peer
+                            && let Some(t) = p.terminals.get(&pid)
+                        {
+                            label(p, t)
+                        } else {
+                            let (tag, point) = p.describe_end_full(&peer);
+                            if point.is_empty() { tag } else { format!("{tag}:{point}") }
+                        };
+                        connections.entry(id).or_default().push(WiringConnection {
+                            id: w.id,
+                            peer,
+                            label: display.clone(),
+                            number: w.number.clone().unwrap_or_default(),
+                            cable: w.core.as_ref().map(|c| c.cable),
+                            core: w.core.as_ref().map(|c| c.core.clone()).unwrap_or_default(),
+                        });
+                    }
+                }
+            }
+        }
+        let row = |t: &TerminalEntry| TerminalRow {
+            id: t.id,
+            group: t.group,
+            label: label(p, t),
+            designation: t.designation.clone(),
+            side: t.point.clone(),
+            renameable: t.channel.is_none(),
+            connections: connections.get(&t.id).cloned().unwrap_or_default(),
+        };
+        let bridges = p.bridges.iter().filter(|b| belongs(b.a) && belongs(b.b)).map(|b| (b.a, b.b)).collect();
+        let mut devices: Vec<_> = owns
+            .into_iter()
+            .filter_map(|id| {
+                let d = p.devices.get(&id)?;
+                let is_strip = strip(p, id);
+                let mut rows: Vec<_> = p.terminals.values().filter(|t| t.device == id).map(row).collect();
+                rows.sort_by(|a, b| {
+                    let key = |r: &TerminalRow| r.designation.parse::<u64>().unwrap_or(u64::MAX);
+                    key(a).cmp(&key(b)).then(a.designation.cmp(&b.designation)).then(a.side.cmp(&b.side))
+                });
+                Some(WiringDevice {
+                    id,
+                    tag: d.tag.clone(),
+                    full_tag: p.full_designation(id),
+                    strip: is_strip,
+                    can_add: is_strip
+                        || (enclosing.is_none()
+                            && d.selection.is_none()
+                            && d.parts.is_empty()
+                            && p.functions_of(id).next().is_none()),
+                    terminals: rows,
+                })
+            })
+            .collect();
+        devices.sort_by(|a, b| a.full_tag.cmp(&b.full_tag));
+        let from = self.machine_wire_from.and_then(|id| p.terminals.get(&id)).map(row);
+        let block_label = block
+            .and_then(|id| p.panel_items.get(&id))
+            .map(|item| match item.kind {
+                PanelItemKind::Device { device } => p.full_designation(device),
+                PanelItemKind::Location { location } => p.location_designation(location),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        Some(WiringPanel { block, block_label, enclosure: enclosing.is_some(), devices, from, bridges })
+    }
+
+    pub(super) fn toggle_machine_wiring(&mut self, enabled: bool) {
+        self.editor.set_machine_wiring(enabled);
+        self.editor.set_tool(Tool::Select);
+        self.inspected_path = None;
+        self.machine_wire_from = None;
+        self.message = Some(if enabled {
+            "Select a block to work on its terminals and real wiring.".into()
+        } else {
+            "Planning view. Dashed paths do not alter wiring.".into()
+        });
+    }
+
+    pub(super) fn machine_add_strip(&mut self, block: PanelItemId, tag: &str, first_terminal: &str) {
+        let outcome = (|| {
+            if self.wiring_block() != Some(block) {
+                return Err("Select the cabinet or junction box first.".into());
+            }
+            let p = self.editor.project();
+            let location = enclosure(p, block).ok_or("Select a cabinet or junction box.")?;
+            let device = DeviceId::new();
+            let tag = if tag.trim().is_empty() {
+                p.new_device_tag("-X", self.editor.page(), None, Some(location))
+            } else {
+                short_label(tag, false)?
+            };
+            let mut cmds = vec![Command::AddDevice(Device {
+                location: Some(location),
+                ..Device::new(device, &tag, "Terminal strip")
+            })];
+            cmds.extend(terminal_commands(
+                p,
+                device,
+                if first_terminal.trim().is_empty() { "1" } else { first_terminal },
+                true,
+            )?);
+            Ok((format!("Add terminal strip {tag}"), cmds))
+        })();
+        match outcome {
+            Ok((title, cmds)) => self.stage_edit(
+                &title,
+                cmds,
+                vec!["The first feed-through has two internally joined sides.".into()],
+                false,
+            ),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    pub(super) fn machine_add_terminal(&mut self, device: DeviceId, designation: &str) {
+        let outcome = (|| {
+            if !self.wiring_device(device) {
+                return Err("Select the block containing this device.".into());
+            }
+            let p = self.editor.project();
+            let d = p.devices.get(&device).ok_or("Device not found.")?;
+            let feedthrough = strip(p, device);
+            if !feedthrough
+                && (self.wiring_block().and_then(|id| enclosure(p, id)).is_some()
+                    || d.selection.is_some()
+                    || !d.parts.is_empty()
+                    || p.functions_of(device).next().is_some())
+            {
+                return Err("This device's pins are defined by its schematic or product.".into());
+            }
+            terminal_commands(p, device, designation, feedthrough)
+        })();
+        match outcome {
+            Ok(cmds) => self.stage_edit("Add terminal", cmds, Vec::new(), false),
+            Err(err) => self.message = Some(err),
+        }
+    }
+
+    pub(super) fn machine_rename_strip(&mut self, device: DeviceId, tag: &str) {
+        let p = self.editor.project();
+        if !self.wiring_device(device) || !strip(p, device) {
+            return;
+        }
+        match short_label(tag, false) {
+            Ok(tag) if p.devices.get(&device).is_some_and(|d| d.tag != tag) => self.stage_edit(
+                "Rename terminal strip",
+                vec![Command::RenameDevice { id: device, tag }],
+                vec!["Stable terminal IDs and wire ends stay unchanged.".into()],
+                true,
+            ),
+            Ok(_) => {}
+            Err(err) => self.message = Some(err),
+        }
+    }
+
+    pub(super) fn machine_rename_terminal(&mut self, id: TerminalId, new: &str) {
+        let p = self.editor.project();
+        if let Some(t) = p.terminals.get(&id)
+            && self.wiring_device(t.device)
+            && t.designation != new.trim()
+        {
+            self.stage_edit(
+                "Rename terminal",
+                vec![Command::RenameTerminalGroup { terminal: id, designation: new.into() }],
+                vec![format!("{} → {}; wire endpoints stay unchanged.", label(p, t), new.trim())],
+                true,
+            );
+        }
+    }
+
+    pub(super) fn machine_start_wire(&mut self, id: TerminalId) {
+        let p = self.editor.project();
+        if let Some(t) = p.terminals.get(&id)
+            && self.wiring_device(t.device)
+        {
+            self.machine_wire_from = Some(id);
+            self.message = Some(format!("From {}. Select the destination block and terminal.", label(p, t)));
+        }
+    }
+
+    pub(super) fn machine_connect(&mut self, to: TerminalId, number: &str, cable: Option<CableId>, core: &str) {
+        let outcome = (|| {
+            let from = self.machine_wire_from.ok_or("Choose a source terminal first.")?;
+            let p = self.editor.project();
+            let a = p.terminals.get(&from).ok_or("The source terminal no longer exists.")?;
+            let b = p.terminals.get(&to).ok_or("The destination terminal no longer exists.")?;
+            let on_workspace = p.machine_terminals_by_block(self.editor.page());
+            if !self.wiring_device(b.device) || !on_workspace.values().any(|pts| pts.contains(&from)) || from == to {
+                return Err("Choose two distinct terminals on this machine workspace.".into());
+            }
+            let (f, t) = (Endpoint::Terminal(from), Endpoint::Terminal(to));
+            if p.machine_conductors().any(|w| (w.from, w.to) == (f, t) || (w.from, w.to) == (t, f)) {
+                return Err("A wire already connects these exact terminals.".into());
+            }
+            let cable = physical_core(p, None, cable, core)?;
+            Ok::<_, String>((
+                Wire {
+                    id: ConnectionId::new(),
+                    from: f,
+                    to: t,
+                    wire_number: wire_number(number)?,
+                    spec: WireSpec { cable, ..Default::default() },
+                },
+                format!("{} → {}", label(p, a), label(p, b)),
+            ))
+        })();
+        match outcome {
+            Ok((wire, note)) => {
+                let id = wire.id;
+                self.stage_edit("Connect wire", vec![Command::AddWire(wire)], vec![note], false);
+                if self.editor.project().undrawn.contains_key(&id) {
+                    self.machine_wire_from = None;
+                }
+            }
+            Err(err) => self.message = Some(err),
+        }
+    }
+
+    fn wiring_owns_wire(&self, id: ConnectionId) -> bool {
+        let Some(block) = self.wiring_block() else { return false };
+        let p = self.editor.project();
+        let by_block = p.machine_terminals_by_block(self.editor.page());
+        let Some(pts) = by_block.get(&block) else { return false };
+        p.machine_conductors().any(|w| {
+            w.id == id && [w.from, w.to].into_iter().any(|e| matches!(e,Endpoint::Terminal(t) if pts.contains(&t)))
+        })
+    }
+
+    pub(super) fn machine_edit_wire(&mut self, id: ConnectionId, number: &str, cable: Option<CableId>, core: &str) {
+        let result = (|| {
+            if !self.wiring_owns_wire(id) {
+                return Err("That wire is not connected to this block.".into());
+            }
+            let p = self.editor.project();
+            let number = wire_number(number)?;
+            let physical = physical_core(p, Some(id), cable, core)?;
+            let original = p
+                .connections
+                .get(&id)
+                .map(|w| &w.spec)
+                .or_else(|| p.undrawn.get(&id).map(|w| &w.spec))
+                .ok_or("Wire not found.")?;
+            let mut cmds = if number.as_deref() != p.wire_number(id) {
+                p.set_wire_number_commands(id, number)
+            } else {
+                Vec::new()
+            };
+            if original.cable != physical {
+                cmds.push(Command::SetWireSpec { id, spec: WireSpec { cable: physical, ..original.clone() } });
+            }
+            Ok::<_, String>(cmds)
+        })();
+        match result {
+            Ok(cmds) if !cmds.is_empty() => self.stage_edit(
+                "Edit wire label and core",
+                cmds,
+                vec!["The wire keeps its endpoints and ID.".into()],
+                true,
+            ),
+            Ok(_) => {}
+            Err(err) => self.message = Some(err),
+        }
+    }
+
+    pub(super) fn machine_remove_wire(&mut self, id: ConnectionId) {
+        if !self.wiring_owns_wire(id) {
+            return;
+        }
+        let p = self.editor.project();
+        let op = if p.undrawn.contains_key(&id) { Command::RemoveWire(id) } else { Command::Disconnect(id) };
+        match p.removal(vec![op]) {
+            Ok(cmds) => self.stage_edit(
+                "Disconnect wire",
+                cmds,
+                vec!["Removes the canonical wire from every view.".into()],
+                true,
+            ),
+            Err(err) => self.message = Some(err.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Button, EquipmentSource, Session, UiEvent};
+    use ecad_model::requirements::RequirementKind;
+    use ecad_model::structure::LocationKind;
+    use ecad_model::{CableId, Endpoint, PanelItemKind, Point};
+
+    fn click(s: &mut Session, p: Point) {
+        let (x, y) = s.view().to_screen(p);
+        s.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
+        s.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn side_details_are_live_and_a_label_change_keeps_two_separate_nets() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut s = Session::open(temp.path()).unwrap();
+        let original = s.editor().project().netlist();
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let page = s.editor().page();
+        for (src, x) in [
+            (EquipmentSource::New { kind: RequirementKind::Sensor }, 80.0),
+            (EquipmentSource::NewLocation { kind: LocationKind::JunctionBox }, 175.0),
+            (EquipmentSource::NewLocation { kind: LocationKind::Cabinet }, 275.0),
+        ] {
+            s.handle(UiEvent::PlanEquipment { source: src });
+            click(&mut s, Point::new(x, 100.0));
+        }
+        let p = s.editor().project();
+        let location = |want| {
+            p.panel_items_on(page)
+                .iter()
+                .find(|i| matches!(i.kind,PanelItemKind::Location {location} if p.location_designation(location)==want))
+                .unwrap()
+                .id
+        };
+        let (jb, cab) = (location("+JB1"), location("+CAB1"));
+        let (sensor, dev) = p
+            .panel_items_on(page)
+            .into_iter()
+            .find_map(|i| match i.kind {
+                PanelItemKind::Device { device } => Some((i.id, device)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(p.netlist(), original);
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        s.handle(UiEvent::FocusMachineBlock { item: sensor });
+        for name in ["OUT", "COM"] {
+            s.handle(UiEvent::MachineAddTerminal { device: dev, designation: name.into() });
+        }
+        for item in [jb, cab] {
+            s.handle(UiEvent::FocusMachineBlock { item });
+            s.handle(UiEvent::MachineAddStrip { block: item, tag: String::new(), first_terminal: "1".into() });
+            let strip = s.machine_wiring_panel().unwrap().devices.remove(0);
+            assert!(strip.strip);
+            assert_eq!(strip.terminals.len(), 2);
+            s.handle(UiEvent::MachineAddTerminal { device: strip.id, designation: "2".into() });
+        }
+        for tag in ["-WCA", "-WCB"] {
+            s.handle(UiEvent::AddCable { tag: tag.into(), kind: "test".into(), cores: 2, shielded: false });
+        }
+        let p = s.editor().project();
+        let of = p.machine_terminals_by_block(page);
+        let port = |block, label, side| {
+            *of[&block]
+                .iter()
+                .find(|id| {
+                    let t = &p.terminals[id];
+                    t.designation == label && t.point == side
+                })
+                .unwrap()
+        };
+        let sensor_out = port(sensor, "OUT", "");
+        let sensor_com = port(sensor, "COM", "");
+        let j11 = port(jb, "1", "1");
+        let j12 = port(jb, "1", "2");
+        let j21 = port(jb, "2", "1");
+        let j22 = port(jb, "2", "2");
+        let cab1 = port(cab, "1", "1");
+        let cab2 = port(cab, "2", "1");
+        let cable = |tag| p.cables.values().find(|c| c.tag == tag).unwrap().id;
+        let (a, b) = (cable("-WCA"), cable("-WCB"));
+        let wire = |s: &mut Session, from, src, to, dst, cable: CableId, core: &str| {
+            s.handle(UiEvent::FocusMachineBlock { item: from });
+            s.handle(UiEvent::MachineWireFrom { id: src });
+            s.handle(UiEvent::FocusMachineBlock { item: to });
+            s.handle(UiEvent::MachineConnectWire {
+                to: dst,
+                number: String::new(),
+                cable: Some(cable),
+                core: core.into(),
+            });
+        };
+        wire(&mut s, sensor, sensor_out, jb, j11, a, "1");
+        wire(&mut s, sensor, sensor_com, jb, j21, a, "1");
+        assert_eq!(s.editor().project().undrawn.len(), 1, "a cable core cannot be used twice");
+        wire(&mut s, sensor, sensor_com, jb, j21, a, "2");
+        wire(&mut s, jb, j12, cab, cab1, b, "1");
+        wire(&mut s, jb, j22, cab, cab2, b, "2");
+        let p = s.editor().project();
+        assert_eq!(p.undrawn.len(), 4);
+        let wires = p.undrawn.clone();
+        let net = p.netlist();
+        let main = net.nets.iter().find(|n| n.endpoints.contains(&Endpoint::Terminal(sensor_out))).unwrap();
+        assert!(main.endpoints.contains(&Endpoint::Terminal(cab1)));
+        assert!(!main.endpoints.contains(&Endpoint::Terminal(cab2)));
+        s.handle(UiEvent::FocusMachineBlock { item: jb });
+        s.handle(UiEvent::MachineRenameTerminal { id: j11, designation: "IN-1".into() });
+        s.handle(UiEvent::ConfirmStructureChange);
+        let panel = s.machine_wiring_panel().unwrap();
+        assert_eq!(panel.bridges.len(), 2);
+        let strip = &panel.devices[0];
+        let first = strip.terminals.iter().find(|x| x.id == j11).unwrap();
+        let second = strip.terminals.iter().find(|x| x.id == j12).unwrap();
+        assert_eq!((&first.designation, &second.designation), (&"IN-1".to_string(), &"IN-1".to_string()));
+        assert!(first.connections[0].peer.contains("OUT"));
+        assert!(second.connections[0].peer.contains("+CAB1"));
+        assert_eq!(s.editor().project().undrawn, wires);
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(temp.path()).unwrap();
+        assert_eq!(reopened.editor().project().undrawn, wires);
+        assert_eq!(reopened.editor().project().netlist(), net);
+    }
+}

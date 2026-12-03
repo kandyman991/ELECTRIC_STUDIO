@@ -32,6 +32,17 @@ impl Editor {
             && self.project.panels.get(&self.page).is_some_and(|p| p.kind == ecad_model::LayoutKind::Machine)
     }
 
+    pub fn machine_wiring(&self) -> bool {
+        self.machine_workspace() && self.machine_wiring
+    }
+
+    pub(crate) fn set_machine_wiring(&mut self, enabled: bool) {
+        if self.machine_workspace() && self.machine_wiring != enabled {
+            self.machine_wiring = enabled;
+            self.scene += 1;
+        }
+    }
+
     pub(crate) fn set_machine_workspace(&mut self, enabled: bool) {
         if enabled && self.project.panels.get(&self.page).map(|p| p.kind) != Some(ecad_model::LayoutKind::Machine) {
             return;

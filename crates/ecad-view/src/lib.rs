@@ -811,9 +811,10 @@ pub fn machine_primitives(
     page: PageId,
     background: [u8; 3],
     groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    wiring: bool,
 ) -> Result<Vec<Primitive>> {
     let mut d = Drawing::new_metric();
-    machine::draw(&mut d, project, page, groups)?;
+    machine::draw(&mut d, project, page, groups, wiring)?;
     let mut out = Vec::new();
     draw_primitives(&d, background, &mut out);
     Ok(out)
@@ -827,6 +828,7 @@ pub fn machine_area_pdf(
     min: Point,
     max: Point,
     groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    wiring: bool,
 ) -> Result<Vec<u8>> {
     use cadcraft_doc::geom::{Bounds2, Vec2};
     use cadcraft_io::pdf::PdfOptions;
@@ -839,7 +841,7 @@ pub fn machine_area_pdf(
     }
     let scale = (420.0 / w).min(297.0 / h);
     let mut d = Drawing::new_metric();
-    machine::draw(&mut d, project, page, groups)?;
+    machine::draw(&mut d, project, page, groups, wiring)?;
     let options = PdfOptions {
         paper_mm: Some((w * scale, h * scale)),
         landscape: Some(false),

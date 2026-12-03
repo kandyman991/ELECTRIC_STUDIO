@@ -170,6 +170,45 @@ pub enum UiEvent {
     MachineWorkspace {
         enabled: bool,
     },
+    MachineWiring {
+        enabled: bool,
+    },
+    MachineAddStrip {
+        block: ecad_model::PanelItemId,
+        tag: String,
+        first_terminal: String,
+    },
+    MachineAddTerminal {
+        device: DeviceId,
+        designation: String,
+    },
+    MachineRenameStrip {
+        device: DeviceId,
+        tag: String,
+    },
+    MachineRenameTerminal {
+        id: ecad_model::TerminalId,
+        designation: String,
+    },
+    MachineWireFrom {
+        id: ecad_model::TerminalId,
+    },
+    MachineCancelWire,
+    MachineConnectWire {
+        to: ecad_model::TerminalId,
+        number: String,
+        cable: Option<ecad_model::CableId>,
+        core: String,
+    },
+    MachineEditWire {
+        id: ecad_model::ConnectionId,
+        number: String,
+        cable: Option<ecad_model::CableId>,
+        core: String,
+    },
+    MachineRemoveWire {
+        id: ecad_model::ConnectionId,
+    },
     ToggleMachineZone {
         section: ecad_model::SectionId,
     },
@@ -887,6 +926,7 @@ pub struct LayoutInfo {
     pub cables: Vec<String>,
     pub planned_paths: Vec<PlannedPathRow>,
     pub machine_canvas: Option<machine::MachineCanvas>,
+    pub machine_wiring: Option<machine_wiring::WiringPanel>,
     pub inspected_path: Option<ecad_model::PlannedPathId>,
     pub unplaced_locations: Vec<MachineLocationRow>,
 }
@@ -1052,6 +1092,7 @@ pub struct Session {
     panning: Option<(f64, f64)>,
     fitted: bool,
     inspected_path: Option<ecad_model::PlannedPathId>,
+    machine_wire_from: Option<ecad_model::TerminalId>,
     message: Option<String>,
     pending: Option<Pending>,
     closing: bool,
@@ -1096,6 +1137,7 @@ mod layouts;
 mod library;
 mod lifecycle;
 mod machine;
+pub mod machine_wiring;
 mod modules;
 mod products;
 mod requirements;
@@ -1172,6 +1214,7 @@ impl Session {
             panning: None,
             fitted: false,
             inspected_path: None,
+            machine_wire_from: None,
             message: None,
             pending: None,
             closing: false,
@@ -1488,6 +1531,18 @@ impl Session {
             UiEvent::MachineWorkspace { enabled } => self.toggle_machine_workspace(enabled),
             UiEvent::CenterMachineWorkspace { at } => self.center_machine_workspace(at),
             UiEvent::ExportMachineArea { path } => self.export_machine_area(&path),
+            UiEvent::MachineWiring { enabled } => self.toggle_machine_wiring(enabled),
+            UiEvent::MachineAddStrip { block, tag, first_terminal } => {
+                self.machine_add_strip(block, &tag, &first_terminal)
+            }
+            UiEvent::MachineAddTerminal { device, designation } => self.machine_add_terminal(device, &designation),
+            UiEvent::MachineRenameStrip { device, tag } => self.machine_rename_strip(device, &tag),
+            UiEvent::MachineRenameTerminal { id, designation } => self.machine_rename_terminal(id, &designation),
+            UiEvent::MachineWireFrom { id } => self.machine_start_wire(id),
+            UiEvent::MachineCancelWire => self.machine_wire_from = None,
+            UiEvent::MachineConnectWire { to, number, cable, core } => self.machine_connect(to, &number, cable, &core),
+            UiEvent::MachineEditWire { id, number, cable, core } => self.machine_edit_wire(id, &number, cable, &core),
+            UiEvent::MachineRemoveWire { id } => self.machine_remove_wire(id),
             UiEvent::ToggleMachineZone { section } => self.toggle_machine_zone(section),
             UiEvent::FocusMachineBlock { item } => self.focus_machine_block(item),
             UiEvent::SelectPlannedCablePath { id } => self.inspect_planned_path(id),
@@ -1518,6 +1573,7 @@ impl Session {
                     self.fit();
                 }
                 self.inspected_path = None;
+                self.machine_wire_from = None;
                 self.report(r);
             }
             UiEvent::AddPage => {
@@ -1841,6 +1897,8 @@ impl Session {
         self.dir = dir;
         self.panning = None;
         self.inspected_path = None;
+        self.machine_wire_from = None;
+        self.inspected_path = None;
         self.lifecycle = Default::default();
         self.documentation = Default::default();
         self.after_open();
@@ -2058,6 +2116,7 @@ impl Session {
             planned_paths,
             unplaced_locations,
             machine_canvas: self.machine_canvas(),
+            machine_wiring: self.machine_wiring_panel(),
             width: panel.width,
             height: panel.height,
             scale: project.panel_frame(page).map_or(1.0, |f| f.scale),

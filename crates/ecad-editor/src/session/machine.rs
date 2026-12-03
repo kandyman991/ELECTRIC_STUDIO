@@ -94,6 +94,7 @@ impl Session {
             min,
             max,
             &self.editor.machine_groups(),
+            self.editor.machine_wiring(),
         )
         .map_err(|e| e.to_string())
         .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
@@ -200,6 +201,7 @@ impl Session {
 
     pub(super) fn pick_planned_path(&mut self, at: Point) -> bool {
         if !self.editor.machine_workspace()
+            || self.editor.machine_wiring()
             || !matches!(self.editor.tool(), Tool::Select)
             || self.editor.panel_hit(at).is_some()
         {

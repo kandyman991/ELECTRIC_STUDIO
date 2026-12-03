@@ -207,6 +207,7 @@ pub struct Editor {
     history: History,
     page: PageId,
     machine_workspace: bool,
+    machine_wiring: bool,
     collapsed_machine_sections: std::collections::BTreeSet<ecad_model::SectionId>,
     tool: Tool,
     placement_section: Option<ecad_model::SectionId>,
@@ -289,6 +290,7 @@ impl Editor {
             history: History::new(),
             page,
             machine_workspace: false,
+            machine_wiring: false,
             collapsed_machine_sections: Default::default(),
             tool: Tool::Select,
             placement_section: None,
@@ -396,7 +398,13 @@ impl Editor {
     /// The page drawn as plain primitives, for the given background colour.
     pub fn base(&self, background: [u8; 3]) -> Result<Vec<Primitive>, ecad_view::ViewError> {
         if self.machine_workspace() {
-            ecad_view::machine_primitives(&self.project, self.page, background, &self.machine_groups())
+            ecad_view::machine_primitives(
+                &self.project,
+                self.page,
+                background,
+                &self.machine_groups(),
+                self.machine_wiring(),
+            )
         } else {
             ecad_view::page_primitives(&self.project, self.page, background)
         }
@@ -440,6 +448,7 @@ impl Editor {
         if page != self.page {
             self.page = page;
             self.machine_workspace = false;
+            self.machine_wiring = false;
             self.collapsed_machine_sections.clear();
             self.selection = None;
             self.hover = None;

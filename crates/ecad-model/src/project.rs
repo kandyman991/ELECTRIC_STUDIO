@@ -764,6 +764,10 @@ pub enum Command {
     },
     /// A terminal, drawn or not yet (format 2 files list them before the drawings).
     AddTerminal(TerminalEntry),
+    RenameTerminalGroup {
+        terminal: TerminalId,
+        designation: String,
+    },
     #[serde(skip)]
     RestoreTerminal(TerminalEntry),
     /// Remove a terminal no drawing shows.
@@ -2709,6 +2713,36 @@ impl Project {
                     f.node = Some(node);
                 }
                 Ok(Command::Rebind { id, node: old })
+            }
+            Command::RenameTerminalGroup { terminal, designation } => {
+                let t = self.terminals.get(&terminal).ok_or(ModelError::NoTerminal(terminal.0))?;
+                let designation = designation.trim().to_owned();
+                if designation.is_empty() || designation.len() > 64 || designation.chars().any(char::is_control) {
+                    return Err(ModelError::BadIdentifier(designation));
+                }
+                let (device, group, old) = (t.device, t.group, t.designation.clone());
+                if self
+                    .terminals
+                    .values()
+                    .any(|v| v.device == device && v.group == group && (v.channel.is_some() || v.designation != old))
+                {
+                    return Err(ModelError::Layout(
+                        "Edit PLC or multi-designation terminals in their dedicated editor.".into(),
+                    ));
+                }
+                if designation != old {
+                    self.check_slot(device, &designation, false)?;
+                    self.check_available(&crate::Identifier::Terminal { device, designation: designation.clone() })?;
+                    if self.terminals.values().any(|v| {
+                        v.device == device && v.group != group && v.designation.eq_ignore_ascii_case(&designation)
+                    }) {
+                        return Err(ModelError::DuplicateNumber(self.device(device)?.tag.clone(), designation));
+                    }
+                    for v in self.terminals.values_mut().filter(|v| v.device == device && v.group == group) {
+                        v.designation.clone_from(&designation);
+                    }
+                }
+                Ok(Command::RenameTerminalGroup { terminal, designation: old })
             }
             Command::AddTerminal(t) => {
                 self.check_requirement_channel_reservation(&t)?;

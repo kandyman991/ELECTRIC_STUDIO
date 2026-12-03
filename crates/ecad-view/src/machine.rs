@@ -13,13 +13,18 @@ pub(super) fn draw(
     project: &Project,
     page: PageId,
     groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    wiring: bool,
 ) -> Result<()> {
     if project.panels.get(&page).map(|p| p.kind) != Some(LayoutKind::Machine) {
         return Ok(());
     }
     let ink = on(LAYER_PANEL);
     let labels = on(LAYER_TAGS);
+    let bundles = if wiring { wire_bundles(project, page) } else { Default::default() };
     for path in project.planned_paths_on(page) {
+        if bundles.contains_key(&(path.from.min(path.to), path.from.max(path.to))) {
+            continue;
+        }
         let Some(points) = project.workspace_path_points(path, groups) else { continue };
         let length = |pair: &[Point]| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
         for pair in points.windows(2) {
@@ -49,6 +54,9 @@ pub(super) fn draw(
         }
     }
 
+    if wiring {
+        draw_wires(d, project, page, groups, bundles)?;
+    }
     for (id, group) in groups {
         add_rect(d, &ink, group.min, group.max)?;
         let mid = Point::new(group.min.x / 2.0 + group.max.x / 2.0, group.min.y / 2.0 + group.max.y / 2.0);
@@ -197,4 +205,106 @@ fn insert_symbol(d: &mut Drawing, symbol: &SymbolDef, centre: Point, size: f64) 
     )
     .map(|_| ())
     .map_err(|e| ViewError::Drawing(e.to_string()))
+}
+
+type WireBundles = std::collections::BTreeMap<
+    (ecad_model::PanelItemId, ecad_model::PanelItemId),
+    Vec<ecad_model::machine_wiring::MachineConductor>,
+>;
+
+fn wire_bundles(project: &Project, page: PageId) -> WireBundles {
+    use ecad_model::Endpoint::Terminal;
+    let lookup: std::collections::BTreeMap<_, _> = project
+        .machine_terminals_by_block(page)
+        .into_iter()
+        .flat_map(|(block, ids)| ids.into_iter().map(move |id| (id, block)))
+        .collect();
+    let mut bundles = WireBundles::new();
+    for wire in project.machine_conductors() {
+        let (Terminal(from), Terminal(to)) = (wire.from, wire.to) else { continue };
+        let Some((&a, &b)) = lookup.get(&from).zip(lookup.get(&to)) else { continue };
+        if a != b {
+            bundles.entry((a.min(b), a.max(b))).or_default().push(wire);
+        }
+    }
+    bundles
+}
+
+fn draw_wires(
+    d: &mut Drawing,
+    project: &Project,
+    page: PageId,
+    groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    bundles: WireBundles,
+) -> Result<()> {
+    let guides: std::collections::BTreeMap<_, _> =
+        project.planned_paths_on(page).map(|p| ((p.from.min(p.to), p.from.max(p.to)), p)).collect();
+    let mut ink = on("MACHINE_WIRES");
+    ink.color = crate::Color::True(cadcraft_doc::color::Rgb(67, 171, 209));
+    for ((a, b), mut wires) in bundles {
+        let path = ecad_model::PlannedCablePath {
+            id: ecad_model::PlannedPathId::from_u128(0),
+            page,
+            from: a,
+            to: b,
+            waypoints: guides
+                .get(&(a, b))
+                .map(|p| if p.from == a { p.waypoints.clone() } else { p.waypoints.iter().rev().copied().collect() })
+                .unwrap_or_default(),
+            spec: Default::default(),
+        };
+        let Some(points) = project.workspace_path_points(&path, groups) else { continue };
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { continue };
+        let (dx, dy) = (last.x - first.x, last.y - first.y);
+        let span = dx.hypot(dy);
+        if !span.is_finite() || span <= 0.001 {
+            continue;
+        }
+        wires.sort_by_key(|w| w.id);
+        let count = wires.len() as f64;
+        let step = 3.7_f64.min(19.0 / count);
+        let mid = points
+            .windows(2)
+            .max_by(|a, b| {
+                let len = |p: &[Point]| (p[1].x - p[0].x).hypot(p[1].y - p[0].y);
+                len(a).total_cmp(&len(b))
+            })
+            .map(|p| Point::new(p[0].x / 2.0 + p[1].x / 2.0, p[0].y / 2.0 + p[1].y / 2.0));
+        for (i, wire) in wires.into_iter().enumerate() {
+            let offset = (i as f64 - (count - 1.0) / 2.0) * step;
+            let shift = |p: Point| Point::new(p.x - dy / span * offset, p.y + dx / span * offset);
+            for pair in points.windows(2) {
+                add_line(d, &ink, shift(pair[0]), shift(pair[1]))?;
+            }
+            if count <= 4.0
+                && let Some(at) = mid
+            {
+                let name = wire
+                    .core
+                    .as_ref()
+                    .and_then(|c| project.cables.get(&c.cable).map(|k| format!("{}:{}", k.tag, c.core)))
+                    .or(wire.number)
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    let at = shift(at);
+                    let label: String = name.chars().take(32).collect();
+                    add_text(
+                        d,
+                        &ink,
+                        justified(Point::new(at.x, at.y + 0.5), 2.7, &label, HAlign::Center, VAlign::Bottom),
+                    )?;
+                }
+            }
+        }
+        if count > 4.0
+            && let Some(at) = mid
+        {
+            add_text(
+                d,
+                &ink,
+                justified(Point::new(at.x, at.y + 8.0), 3.3, &format!("{count} wires"), HAlign::Center, VAlign::Bottom),
+            )?;
+        }
+    }
+    Ok(())
 }

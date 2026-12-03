@@ -23,6 +23,10 @@ impl App {
                 self.send(UiEvent::Fit);
             }
         });
+        let wiring = frame.layout.as_ref().is_some_and(|layout| layout.machine_wiring.is_some());
+        if ui.selectable_label(wiring, "Terminals & wiring").clicked() {
+            self.send(UiEvent::MachineWiring { enabled: !wiring });
+        }
         if ui.button("Export visible area PDF…").clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_title("Export visible machine area")
@@ -44,6 +48,10 @@ impl App {
         let Some(layout) = &frame.layout else { return false };
         if layout.kind != "machine" {
             return false;
+        }
+        if layout.machine_wiring.is_some() {
+            self.machine_wiring_inspector(ui, frame);
+            return true;
         }
         let fields = &mut self.machine_fields;
         if fields.project != self.session.dir() {

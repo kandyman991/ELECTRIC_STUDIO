@@ -134,3 +134,20 @@ Projects use format 12 only when saving symbol overrides or planned cable detail
 usual recoverable pre-upgrade backup. Pan and zoom to a section, then choose
 **Export visible area PDF** to print just that workspace view. The generated plan PDF is
 separate from schematic and physical layout sheet exports.
+
+## Real wiring and the enclosure terminal diagram
+
+In **Machine → Terminals & wiring**, select a cabinet or junction box to add a terminal
+strip. An explicitly added feed-through joins only its two sides; separate terminal
+groups are not bridged automatically. Use **Wire from here** and **Wire to here** to
+connect actual terminals, then choose a real cable and core if needed. These are canonical
+wires shared with schematic representations and reports. Dashed planning paths alone
+create no electrical connectivity.
+
+Select **Terminal diagram** for a graphical view of the enclosure. Each physical terminal
+group is drawn once with its sides and wire destinations. Blue stubs mean a wire is
+actually connected; an open circle means no wire on that side. Amber links show only
+explicit internal bridges. Inter-terminal jumpers are listed beneath their strip. Click a
+side to inspect all of its connections, prepare a wire, or stage a label change. Changing
+a label preserves the terminal IDs and wire endpoints. The diagram is electrical, not
+a physical-scale rendering of the enclosure, and adds no project format.

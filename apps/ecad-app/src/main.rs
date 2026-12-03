@@ -19,8 +19,10 @@ mod assistant;
 mod cad;
 mod geometry;
 mod machine;
+mod machine_wiring;
 mod modules;
 mod requirements;
+mod terminal_diagram;
 
 const BG: [u8; 3] = [30, 33, 39];
 const ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
@@ -88,6 +90,8 @@ struct App {
     show_equipment: bool,
     equipment_fields: requirements::EquipmentFields,
     machine_fields: machine::Fields,
+    wiring_fields: machine_wiring::Fields,
+    terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
     /// The functional module window (M16) and its fields.
     show_modules: bool,
@@ -3323,6 +3327,7 @@ impl eframe::App for App {
             if self.show_cables {
                 self.cables_window(&ctx, &frame);
             }
+            self.terminal_diagram_window(&ctx, &frame);
             if self.black_box.open {
                 self.black_box_window(&ctx);
             }
@@ -3454,6 +3459,8 @@ fn main() -> eframe::Result {
                 show_equipment: false,
                 equipment_fields: Default::default(),
                 machine_fields: Default::default(),
+                wiring_fields: Default::default(),
+                terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),
                 show_modules: false,
                 module_fields: Default::default(),
