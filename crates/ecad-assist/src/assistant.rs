@@ -185,10 +185,16 @@ impl Assistant {
         let history: Vec<(String, String)> = self
             .entries
             .iter()
+            .rev()
+            .filter(|e| e.revision == snapshot.revision)
             .filter_map(|e| match &e.state {
                 EntryState::Done(a) => Some((e.question.clone(), a.text.clone())),
                 _ => None,
             })
+            .take(self.limits.history_turns)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
             .collect();
         let id = self.next;
         self.next += 1;

@@ -180,7 +180,11 @@ pub fn send(
 ) -> Result<u16> {
     cancel.check()?;
     let unavailable = |reason: String| AssistError::Unavailable { endpoint: endpoint.to_string(), reason };
-    let connect = limits.connect.min(deadline.saturating_duration_since(Instant::now())).max(Duration::from_millis(1));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(AssistError::Timeout(format!("connecting to {endpoint}")));
+    }
+    let connect = limits.connect.min(remaining).max(Duration::from_millis(1));
     let stream = TcpStream::connect_timeout(&endpoint.addr(), connect).map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
             AssistError::Timeout(format!("connecting to {endpoint}"))
@@ -206,7 +210,6 @@ fn exchange(
     sink: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<u16> {
     let _ = stream.set_nodelay(true);
-    stream.set_write_timeout(Some(limits.idle)).map_err(|e| AssistError::Disconnected(e.to_string()))?;
     let body = body.unwrap_or_default();
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: electric-studio-assistant\r\nAccept: application/json, application/x-ndjson\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
@@ -216,13 +219,32 @@ fn exchange(
         head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    let write = |s: &mut TcpStream, b: &[u8]| {
-        s.write_all(b).map_err(|e| {
-            if cancel.is_cancelled() { AssistError::Cancelled } else { AssistError::Disconnected(e.to_string()) }
-        })
-    };
-    write(&mut stream, head.as_bytes())?;
-    write(&mut stream, body)?;
+    for mut bytes in [head.as_bytes(), body] {
+        while !bytes.is_empty() {
+            cancel.check()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(AssistError::Timeout(format!("sending request to {endpoint}")));
+            }
+            stream
+                .set_write_timeout(Some(limits.idle.min(remaining)))
+                .map_err(|e| AssistError::Disconnected(e.to_string()))?;
+            match stream.write(bytes) {
+                Ok(0) => return Err(AssistError::Disconnected(format!("writing to {endpoint}"))),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    cancel.check()?;
+                    return Err(match e.kind() {
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                            AssistError::Timeout(format!("sending request to {endpoint}"))
+                        }
+                        _ => AssistError::Disconnected(e.to_string()),
+                    });
+                }
+            }
+        }
+    }
     let mut c =
         Conn { stream, buf: Vec::new(), pos: 0, deadline, idle: limits.idle, cancel, endpoint: endpoint.to_string() };
 

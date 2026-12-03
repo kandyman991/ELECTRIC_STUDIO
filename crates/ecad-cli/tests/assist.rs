@@ -126,3 +126,31 @@ fn assist_from_the_command_line_is_read_only_local_and_off_by_default() {
     assert!(o.status.success());
     assert_eq!(ecad(&settings, &["assist", "ask", dir, "again"]).status.code(), Some(2));
 }
+
+#[test]
+fn assistant_does_not_recover_a_project_or_write_settings_inside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("conveyor");
+    let settings = tmp.path().join("assistant.json");
+    let dir = project.to_str().unwrap();
+    let created = ecad(&settings, &["new-sample", dir, "conveyor"]);
+    assert!(created.status.success(), "{}", text(&created));
+
+    let staged = project.join("project.json.ecad-new");
+    std::fs::write(&staged, b"synthetic staged project").unwrap();
+    let before = files(&project);
+    let refused = ecad(&settings, &["assist", "enable", dir]);
+    assert!(!refused.status.success() && text(&refused).contains("save is pending"), "{}", text(&refused));
+    assert_eq!(files(&project), before);
+    std::fs::remove_file(staged).unwrap();
+    let before = files(&project);
+    let refused = ecad(&project.join("project.json"), &["assist", "enable", dir]);
+    assert!(!refused.status.success() && text(&refused).contains("outside the project"), "{}", text(&refused));
+    assert_eq!(files(&project), before);
+    assert!(ecad(&settings, &["assist", "enable", dir, "--model", "fake:1b"]).status.success());
+    std::fs::write(project.join(".ecad-save.json"), b"synthetic pending journal").unwrap();
+    let before = files(&project);
+    let refused = ecad(&settings, &["assist", "ask", dir, "What sections exist?"]);
+    assert!(!refused.status.success() && text(&refused).contains("save is pending"), "{}", text(&refused));
+    assert_eq!(files(&project), before);
+}

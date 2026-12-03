@@ -1,7 +1,20 @@
 # AI1 local read-only assistant: review evidence
 
-Status: **implemented, awaiting independent review.** Not accepted. Nothing here authorizes AI2
-or any later milestone, or waives a production gate.
+Status: **independent review completed on PR #68; AI1 acceptance takes effect on its verified
+merge.** The Windows desktop acceptance checklist remains open under #61.
+
+## Independent review
+
+| Finding | Correction |
+|---|---|
+| F01. A CLI load, a lifecycle report or a listed library could run save recovery. A settings override could target a project file. | Use read-only loaders that refuse pending transactions, including report and shared-library reads. Validate the settings destination and use unique atomic temporary files. Regressions leave synthetic journals, staged files and project bytes intact. |
+| F02. A loopback Ollama can still forward a cloud model request. | Filter cloud models, reject remote metadata and require Ollama's explicit local model selector on metadata and inference requests. No redirect is followed. |
+| F03. Raw tool call arguments, conversational text and structured lifecycle notes could bypass withholding. | Redact project values in prompts, history and results, withhold known structured fields, validate argument types before dispatch and sanitize refused calls before echoing them. Evidence hashes the result actually sent. |
+| F04. Reference substring matching could show a guessed identifier as grounded, and answers could carry stale context into a new revision. | Use whole identifiers from results, gate cross-probing on a current revision and unambiguous device, clear on project or policy changes and limit history to the current editor revision. |
+| F05. HTTP writes could exceed the overall deadline; a provider could return too many tool calls. | Apply the remaining deadline to writes, check time and cancellation between actions, bound provider tool calls and diagnostics, and route Ctrl+Enter before the prompt editor consumes it. |
+
+Sections 5–7 retain the initial implementation's validation and real-model results. The
+independent validation record is below section 8.
 
 - **Branch and base.** Branch `ai1-local-assistant` (isolated worktree), from accepted main
   `a3337ed`:
@@ -104,7 +117,7 @@ Provider code stays out of the model, editor core and persistence. There is:
 | Bounded asynchronous inference; streaming; cancellation | `assistant` threads, `Event::Text`, `Cancel` | `one_question_at_a_time_stop_clear_and_streaming`, `stopping_mid_stream_ends_at_once_…` | Auto |
 | Connection and request timeouts | `http::Limits`, deadline | `a_silent_provider_times_out_…`, `bounds_hold` | Auto |
 | Structured errors | `AssistError` (14 states) | every test | Auto |
-| Per-project AI data-access policy | `ProjectPolicy` (on/off, exclusions), per user (D-AI1-1) | settings, CLI, acceptance | Auto, **Owner** |
+| Per-project AI data-access policy | `ProjectPolicy` (on/off, exclusions), per user (D-AI1-1) | settings, CLI, acceptance | Auto, owner approved |
 | Provider code outside model, editor core, persistence | crate boundaries | no change to those crates | Auto (build) |
 | No frameworks, agent libraries, vector databases, services | std threads + own HTTP | `Cargo.lock` | Implemented |
 | Independent Ollama: discover, select, check availability | `models`, `status`, panel, CLI | ollama tests; real run | Auto, Real |
@@ -301,7 +314,7 @@ Raw outputs remain on the workstation in `~/electric-ai1-realmodel/rm-out/` (run
 `run2_qwen3_8b`; run 1 was overwritten by run 2 and is recorded above from its captured
 output).
 
-## 8. Owner decisions requested
+## 8. Decisions
 
 - **D-AI1-1 — Where the per-project policy lives.**
   - Architecture 11.6 puts the data policy in `project.json`. Every `Project` field is part
@@ -313,31 +326,45 @@ output).
     That contradicts "reading is exempt" and AI1's invariance requirement.
   - AI1 keeps activation and exclusions in the person's own settings, keyed by the project
     folder. A moved or copied project starts off.
-  - *Recommend approve.* With AI5 (external providers), add a project-carried ceiling ("no AI
+  - **Approved by the owner on 3 December 2026.** With AI5 (external providers), add a project-carried ceiling ("no AI
     for this project") in `project.json` as a separate decision.
   - Alternative: a non-hashed project file, which needs a manifest and format change.
 - **D-AI1-2 — Withholding by exact value.**
   - The excluded values' text is replaced in every result, whatever query carries it (the
     cover page, report headers).
   - Architecture 11.6 specifies *refusal* for external providers.
-  - *Recommend approve for local providers*, keeping refusal for AI5.
+  - **Approve for AI1** with structured withholding and redaction before any provider message. Preserve refusal for external providers.
 - **D-AI1-3 — Own HTTP client.**
   - About 300 lines instead of a client crate, so every byte that can leave is decided in one
     reviewed place, with no TLS, proxy or redirect code paths and no new dependency.
-  - *Recommend approve.*
+  - **Approve** with explicit local model selection, no redirects and bounded HTTP reads and writes.
 - **D-AI1-4 — Argument grounding.**
   - Free-text query arguments must appear in the question, earlier conversation or results.
     This prevents invented filters, observed with a real model.
   - It can refuse a value the engineer knows but hasn't written; the model is told to list
     names first.
-  - *Recommend approve.*
+  - **Approve** with current-revision user context and query results as the sources for free-text filter values.
 - **D-AI1-5 — The allowlist.**
   - 32 read-only queries offered to MCP clients today.
   - Excluded: file-reading previews (`preview_geometry_import`), change and record previews
     (`symbol_impact`, `preview_module_change`, `preview_replacement`, `preview_refresh`,
     `preview_numbering_scope`, `validate_module_parameters`), and the library-definition,
     object-store and CAD detail queries not needed to explain the project.
-  - *Recommend approve*; extend by explicit review.
+  - **Approve** the existing list with read-only transitively checked query paths. Review each future addition.
+
+### Independent validation
+
+- **Legion/Linux:** formatting, strict workspace Clippy, locked workspace tests (721 passed,
+  3 ignored) and the desktop and CLI builds passed. Linux worker containment remained enabled.
+- **Scripted desktop walkthrough:** a disposable conveyor was off by default and made zero
+  provider requests. Model selection, partial streaming, Stop and Ctrl+Enter worked. A design
+  edit marked the old answer stale and removed its cross-probe controls. The assistant actions
+  left the project files byte-identical.
+- **Real Ollama smoke:** Ollama 0.40.18 with `qwen3:8b` ran `list_structure`, returned all seven
+  section designations and left the separate fixture byte-identical. This was one question.
+  The earlier nine-question evaluation remains 5 fully correct, 3 partial and 1 wrong.
+- **Hosted evidence:** [PR #68 checks](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/68/checks).
+  The full manual Windows desktop checklist remains open under #61.
 
 ## 9. Known limitations
 

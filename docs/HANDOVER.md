@@ -16,7 +16,7 @@ merged PR.
 - **Previously accepted milestone:** M14 documentation set, PR #59 merged at `706e2f5` after independent review (F01–F08 closed); the stored-generated-content amendment approved. [Final acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/59#issuecomment-7323966140).
 - **Previously accepted milestone:** C0 native CAD geometry, PR #64 merged at `e09c01c` on 2 Dec 2026. All six hosted checks passed on corrective head `2f91fbb`; 607 local tests passed, zero failed, three ignored. F01–F05 closed; D-C0-1–5 approved with production conditions. [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/64#issuecomment-7345606008); [evidence](C0_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Latest accepted milestones:** C2 symbol and component geometry editors ([PR #67](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/67), merge `9090983`, D-C2-1–6 approved) and MD1–MD3 manufacturer catalogue interoperability ([PR #65](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/65), merge `a3337ed`), both on 2 Dec 2026.
-- **In review:** AI1 local read-only assistant, implemented on branch `ai1-local-assistant` from `a3337ed`, **awaiting independent review** ([evidence](AI1_REVIEW.md), [guide](ASSISTANT.md)); not accepted; AI2 not started; MD4 develops in parallel.
+- **AI1 local read-only assistant:** acceptance takes effect on verified merge of [PR #68](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/68). The owner approved D-AI1-1. Manual Windows acceptance remains under #61. [Evidence](AI1_REVIEW.md) · [Guide](ASSISTANT.md).
 - **Previously accepted milestone:** C1 interactive CAD tools, PR #66 merged at `781e410` on 2 Dec 2026. All six hosted checks passed on corrective head `0b15592`; 635 local tests passed, zero failed, three ignored; eight additional fresh conveyor acceptance runs passed. F01–F08 and CI230 correction resolved. D-C1-1/2 approved; Windows manual checklist explicitly deferred to #61 (not passed). [Owner approval](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/66#issuecomment-7352165825); [evidence](C1_REVIEW.md). **C2 accepted:** [PR #67](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/67) merged at `9090983` on 2 Dec 2026. All six hosted checks passed on corrective head `449c9d0`; 671 Legion tests passed, zero failed, three ignored. D-C2-1–6 approved; the Windows manual checklist is deferred to #61 (not passed). [Evidence](C2_REVIEW.md). PR #65 remains separate; MD4 follows its verified acceptance. Production gates #39/#51/#61/#63 remain mandatory.
 - **Previously accepted milestone:** M16 functional modules, PR #62 merged at `1db179a` on 2 Dec 2026. All six hosted checks passed on corrective head `22e2e49`; 583 local tests passed, zero failed, three ignored. F01–F06 closed; all six owner decisions approved. [Evidence](M16_REVIEW.md). Production gates #39/#51/#61 remain mandatory.
 - **Previously accepted milestone:** M15 layout engineering foundation, PR #60 merged at `dea64d15` on 2 Dec 2026. All six exact-head jobs at `32f9537` and 558 Legion local tests passed; F01–F07 closed. Owner approved the five M15 decisions with amendments. [Owner acceptance](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/60#issuecomment-7337700538). [Evidence](M15_REVIEW.md); [guide](LAYOUTS.md). C1/C2 and all outstanding manufacturing requirements are mandatory before first production release ([#61](https://github.com/kandyman991/ELECTRIC_STUDIO/issues/61), #39, #51). M11 equipment requirements merged as `e356802`. [M11 owner acceptance and verification](https://github.com/kandyman991/ELECTRIC_STUDIO/pull/56#issuecomment-7305629308).
@@ -62,7 +62,7 @@ merged PR.
   test), `tests/acceptance/tests/documentation.rs`, model unit tests, CLI test.
 - **Open decisions and limitations:** [M14_REVIEW.md](M14_REVIEW.md).
 
-## AI1 local read-only assistant (implemented, awaiting independent review)
+## AI1 local read-only assistant
 
 - **Crate `ecad-assist`** (depends on `ecad-model` and `ecad-editor`; nothing depends on it but
   the app, the CLI and tests): `endpoint` (loopback-only parsing, no name resolution), `http`
@@ -79,7 +79,7 @@ merged PR.
   HTTP; scripted provider on the conveyor), unit tests, `crates/ecad-cli/tests/assist.rs`,
   `tests/acceptance/tests/lifecycle/assistant.rs` (nine questions, attacks, invariance on the
   installed conveyor in an approved package). Real-model run recorded in AI1_REVIEW.md.
-- **Owner decisions requested:** D-AI1-1…5 ([AI1_REVIEW.md](AI1_REVIEW.md)). No project
+- **Decisions and corrections:** D-AI1-1…5 and F01–F05 ([AI1_REVIEW.md](AI1_REVIEW.md)). No project
   format change; no new external dependency.
 
 ## C2 symbol and component geometry editors (accepted)

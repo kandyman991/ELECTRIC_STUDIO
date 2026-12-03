@@ -341,7 +341,7 @@ pub fn load_baseline(dir: &Path, which: &BaselineRef) -> Result<(Baseline, Proje
 
 /// The working project as committed.
 fn working(dir: &Path) -> Result<Project, String> {
-    ecad_project::load(dir).map_err(err)
+    ecad_project::load_read_only(dir).map_err(err)
 }
 
 /// Issued documents of a baseline, as issued (for reissue detection).

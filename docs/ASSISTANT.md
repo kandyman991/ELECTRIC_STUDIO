@@ -1,12 +1,11 @@
 # Local assistant (AI1)
 
-*Implemented, awaiting independent review ([evidence](AI1_REVIEW.md)).*
+[AI1 acceptance and validation](AI1_REVIEW.md).
 
 Electric Studio's assistant explains the open project in plain language: its sections, devices,
 products, wiring, PLC I/O, checks, layouts, baselines and what still blocks a release. It is
 **read-only**: it reads the project only through Electric Studio's read-only queries and can
-never change, approve, release, renumber or import anything. It runs a model **on your own
-computer** with [Ollama](https://ollama.com); nothing is sent anywhere else.
+never change, approve, release, renumber or import anything. It connects only to a loopback address and asks [Ollama](https://ollama.com) to run a local model. Use a loopback endpoint you control.
 
 It is **off** until you turn it on for a project, and Electric Studio works fully without it
 or without Ollama installed.
@@ -17,7 +16,7 @@ Electric Studio never installs Ollama or downloads models; you do both, once:
 
 1. Install Ollama from ollama.com (Windows, macOS or Linux) and start it. It listens on
    `http://127.0.0.1:11434`. It uses your GPU when it can and the CPU otherwise.
-2. Download a model that **supports tool calls** (the assistant reads the project through
+2. Use an Ollama version that supports its explicit local model selector (validated on 0.40.18). Download a **local model that supports tool calls** (the assistant reads the project through
    them), for example `ollama pull qwen3:8b`. Any tool-capable model works; Electric Studio
    assumes no particular family. `ecad assist status` shows which installed models can call
    tools.
@@ -32,8 +31,9 @@ Electric Studio never installs Ollama or downloads models; you do both, once:
    revision or approval. A copied or moved project starts with the assistant off again.
 3. Choose which confidential values are never given to the model: the customer, the plant
    name, free-text notes (numbering reservations, product verification notes) and people's
-   names. Customer, plant and notes are excluded by default. Their exact text is replaced by
-   `[withheld]` in everything the model reads.
+   names. Customer, plant and notes are excluded by default. The assistant redacts recognized
+   fields and known exact values from results, prompts and history. Keep other confidential
+   free text out of model prompts.
 4. The panel shows the connection (`Connected: Ollama 0.x at http://127.0.0.1:11434`) and your
    models. Choose one. If Ollama isn't running, the panel says so; start it and press
    **Check**. You can change the address, but only to one on this computer (`127.0.0.1`, `::1`
@@ -98,7 +98,7 @@ app panel / ecad assist ─▶ ecad-assist ─▶ engine ──▶ registry read
 - **Network.** The endpoint must be plain `http` on a loopback address. It is parsed without
   any name lookup, so nothing can resolve or connect elsewhere. The HTTP client is
   Electric Studio's own and small:
-  - it never follows redirects;
+  - it never follows redirects and requires Ollama to select the local model source;
   - it bounds headers, bodies and line lengths;
   - it has connection, idle and overall timeouts;
   - stopping closes the socket at once.
@@ -109,7 +109,7 @@ app panel / ecad assist ─▶ ecad-assist ─▶ engine ──▶ registry read
   - the arguments must be the query's own arguments and plain values;
   - nothing that looks like a path or address is accepted;
   - a free-text value (a page, tag, baseline or product name) must appear in your question,
-    the earlier conversation or a result it already read. Small models otherwise guess filters
+    an earlier user message from the same revision or a result it already read. Small models otherwise guess filters
     ("page #1") and answer from the wrong subset; a guessed value is refused with the advice
     to list the valid names first;
   - queries run on a private copy of the project taken when you asked, through the registry
@@ -136,7 +136,8 @@ app panel / ecad assist ─▶ ecad-assist ─▶ engine ──▶ registry read
   - Answers are tied to the project folder and the editor revision they were asked at.
   - Opening another project stops anything running and clears the conversation; updates from
     a stopped answer are dropped.
-  - An answer made before a later edit is marked as such.
+  - An answer made before a later edit is marked as such. Its cross-probe buttons are inactive,
+    and its question and answer are excluded from later model context.
 
 ## Limits of AI1
 

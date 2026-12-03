@@ -47,6 +47,20 @@ impl Context {
     /// The project's libraries, from its own list, each checked against the id it was listed
     /// with.
     pub fn load(project_dir: &Path, project: &Project, actor: &Actor) -> Context {
+        Self::load_using(project_dir, project, actor, library::open)
+    }
+
+    /// Read the listed libraries without running transaction recovery.
+    pub fn load_read_only(project_dir: &Path, project: &Project, actor: &Actor) -> Context {
+        Self::load_using(project_dir, project, actor, library::open_read_only)
+    }
+
+    fn load_using(
+        project_dir: &Path,
+        project: &Project,
+        actor: &Actor,
+        open: impl Fn(&Path) -> ecad_project::Result<Library>,
+    ) -> Context {
         let mut ctx = Context {
             actor: actor.label(),
             person: matches!(actor, Actor::Person { .. }),
@@ -55,7 +69,7 @@ impl Context {
             ..Context::default()
         };
         for r in &project.libraries {
-            match library::open(&library_dir(project_dir, &r.path)) {
+            match open(&library_dir(project_dir, &r.path)) {
                 Ok(lib) if lib.id() == r.id => {
                     ctx.problems.extend(lib.problems.iter().map(|p| format!("library {}: {p}", r.name)));
                     ctx.libraries.push(lib);

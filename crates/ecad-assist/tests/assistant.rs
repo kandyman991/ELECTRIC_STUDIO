@@ -218,7 +218,8 @@ fn bounds_hold() {
         );
     let a = ask(&many, &snap, &Limits { queries: 4, calls_per_round: 6, ..Limits::default() }, "?").0.unwrap();
     assert_eq!(a.evidence.len(), 4);
-    assert_eq!(a.refusals.len(), 5, "3 over the per-turn bound, 2 over the per-question bound");
+    assert_eq!(a.refusals.len(), 3, "one summary for the per-turn bound, two over the per-question bound");
+    assert!(a.refusals.iter().any(|r| r.reason.contains("in one turn")));
     // Result size: truncated, and said so.
     let one = Mock::new(|_, n| if n == 0 { MockTurn::call("list_devices", json!({})) } else { MockTurn::say("ok") });
     let a = ask(&one, &snap, &Limits { result_chars: 200, ..Limits::default() }, "?").0.unwrap();
@@ -426,4 +427,91 @@ fn invented_argument_values_are_refused_with_advice_and_listed_ones_run() {
     assert_eq!(a.refusals.len(), 1);
     assert!(a.refusals[0].reason.contains("listing query"), "{:?}", a.refusals[0]);
     assert_eq!(a.evidence.iter().map(|e| e.query.as_str()).collect::<Vec<_>>(), ["project_overview", "list_devices"]);
+}
+
+#[test]
+fn exclusions_apply_to_prompts_history_and_rejected_calls() {
+    let (dir, p) = project();
+    let snap = snapshot(dir.path(), &p, on());
+    let mock = Mock::new(|_, turn| {
+        if turn == 0 {
+            MockTurn::call("device_details", json!({"tag": {"text": "Zeta Confidential Foods"}}))
+        } else {
+            MockTurn::say("No data.")
+        }
+    });
+    let history = [("Ask about Plant Nineteen".into(), "Ask Zeta Confidential Foods".into())];
+    let answer = engine::ask(
+        &mock,
+        "mock:latest",
+        &snap,
+        &history,
+        "Does Zeta Confidential Foods own Plant Nineteen?",
+        &Limits::default(),
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(answer.refusals.len(), 1);
+    for r in mock.requests() {
+        let wire = serde_json::to_string(&r).unwrap();
+        assert!(!wire.contains("Plant Nineteen") && !wire.contains("Zeta Confidential Foods"), "{wire}");
+    }
+}
+
+#[test]
+fn a_prefix_of_an_observed_identifier_is_not_grounded() {
+    let (dir, mut p) = project();
+    p.name = "Review object -QA950".into();
+    let snap = snapshot(dir.path(), &p, on());
+    let mock = Mock::new(|_, turn| {
+        if turn == 0 { MockTurn::call("project_overview", json!({})) } else { MockTurn::say("See -QA95 and -QA950.") }
+    });
+    let answer = ask(&mock, &snap, &Limits::default(), "Name the object").0.unwrap();
+    let refs: BTreeMap<_, _> = answer.references.iter().map(|r| (r.text.as_str(), (r.grounded, r.device))).collect();
+    assert_eq!(refs.get("-QA95"), Some(&(false, None)));
+    assert_eq!(refs.get("-QA950"), Some(&(true, None)));
+}
+
+#[test]
+fn a_new_editor_revision_does_not_reuse_the_prior_answer() {
+    let (dir, p) = project();
+    let mock = Arc::new(Mock::new(|_, _| MockTurn::say("First answer -QQ1.")));
+    let mut assistant = Assistant::new(mock.clone());
+    let snap = snapshot(dir.path(), &p, on());
+    let revision = snap.revision;
+    assistant.ask(snap, "mock:latest", "First question").unwrap();
+    assert!(assistant.wait(Duration::from_secs(5)));
+    let next = Snapshot { revision: revision + 1, ..snapshot(dir.path(), &p, on()) };
+    assistant.ask(next, "mock:latest", "New question").unwrap();
+    assert!(assistant.wait(Duration::from_secs(5)));
+    let requests = mock.requests();
+    assert!(!requests[1].messages.iter().any(|m| m.content.contains("First")));
+}
+
+#[test]
+fn reading_a_listed_library_never_runs_its_save_recovery() {
+    let (dir, mut project) = project();
+    let library_dir = tempfile::tempdir().unwrap();
+    let library = ecad_project::library::create(library_dir.path(), "Review fixture", "test").unwrap();
+    project.libraries.push(ecad_model::product::LibraryRef {
+        id: library.id(),
+        name: library.manifest.name,
+        path: library_dir.path().to_str().unwrap().into(),
+    });
+    let staged = library_dir.path().join("library.json.ecad-new");
+    std::fs::write(&staged, b"synthetic staged manifest").unwrap();
+    let before = files(library_dir.path());
+    let snap = snapshot(dir.path(), &project, on());
+    let mock = Mock::new(|_, turn| {
+        if turn == 0 {
+            MockTurn::call("library_search", json!({"query": "Review"}))
+        } else {
+            MockTurn::say("The linked library is unavailable.")
+        }
+    });
+    let answer = ask(&mock, &snap, &Limits::default(), "Search the library for Review").0.unwrap();
+    assert_eq!(answer.evidence.len(), 1);
+    assert!(results(&mock.requests()[1]).contains("save is pending"));
+    assert_eq!(files(library_dir.path()), before);
 }

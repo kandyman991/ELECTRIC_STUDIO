@@ -170,6 +170,7 @@ fn lifecycle_status_models_capabilities_and_a_streamed_answer_with_tools() {
     assert_eq!(reply.tool_calls[1].arguments, json!({"tag": "-K1"}), "string arguments parsed");
     let sent: serde_json::Value = serde_json::from_str(&fake.requests.lock().unwrap().last().unwrap().2).unwrap();
     assert_eq!(sent["stream"], true);
+    assert_eq!(sent["model"], "alpha:7b:local");
     assert_eq!(sent["options"]["num_ctx"], 4096);
     assert_eq!(sent["tools"][0]["function"]["name"], "list_devices");
     // Nothing else was ever asked of the provider: no pulls, no installs.
@@ -281,4 +282,33 @@ fn a_dropped_connection_mid_answer_is_reported() {
     let o = Ollama::new(fake.endpoint);
     let r = o.chat(&request(), soon(), &Cancel::new(), &mut |_| {});
     assert!(matches!(r, Err(AssistError::Disconnected(_))), "{r:?}");
+}
+
+#[test]
+fn cloud_models_are_excluded_and_remote_aliases_never_receive_chat() {
+    let fake = serve(Arc::new(|_, path, body| match path {
+        "/api/tags" => Reply::Json(
+            200,
+            json!({"models": [
+                {"name": "alpha:7b"}, {"name": "external:cloud"},
+                {"name": "ordinary:latest", "remote_host": "https://provider.invalid"}
+            ]})
+            .to_string(),
+        ),
+        "/api/show" => {
+            assert_eq!(serde_json::from_str::<serde_json::Value>(body).unwrap()["model"], "ordinary:latest:local");
+            Reply::Json(200, json!({"remote_model": "remote", "capabilities": ["tools"]}).to_string())
+        }
+        _ => Reply::Json(500, "{}".into()),
+    }));
+    let provider = Ollama::new(fake.endpoint.clone());
+    let cancel = Cancel::new();
+    let models = provider.models(soon(), &cancel).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].name, "alpha:7b");
+    let mut call = request();
+    call.model = "external:cloud".into();
+    assert!(matches!(provider.chat(&call, soon(), &cancel, &mut |_| {}), Err(AssistError::ModelNotFound(_))));
+    assert!(matches!(provider.capabilities("ordinary:latest", soon(), &cancel), Err(AssistError::ModelNotFound(_))));
+    assert_eq!(fake.requests.lock().unwrap().len(), 2);
 }

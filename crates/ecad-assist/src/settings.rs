@@ -11,6 +11,7 @@
 use crate::error::{AssistError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The settings file's name.
@@ -65,7 +66,7 @@ impl Default for ProjectPolicy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     /// The local provider's address (loopback only; checked when used).
     pub endpoint: String,
@@ -85,7 +86,10 @@ impl Default for Settings {
 /// assistant off again.
 pub fn project_key(dir: &Path) -> String {
     let p = dir.canonicalize().unwrap_or_else(|_| std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned()));
-    p.to_string_lossy().into_owned()
+    p.to_str().map_or_else(
+        || format!("encoded-path:{}", ecad_model::product::sha256_hex(p.as_os_str().as_encoded_bytes())),
+        str::to_owned,
+    )
 }
 
 /// Where the settings file is: `$ECAD_ASSIST_SETTINGS`, else the platform's per-user
@@ -108,33 +112,69 @@ pub fn default_path() -> Result<PathBuf> {
     dir.map(|d| d.join(FILE)).ok_or_else(|| AssistError::Settings("no per-user configuration folder".into()))
 }
 
+/// Resolve the settings destination and refuse paths inside the active project, including
+/// directory aliases. Paths in another project folder are also refused.
+pub fn project_settings_path(path: &Path, project: &Path) -> Result<PathBuf> {
+    let err = |e: std::io::Error| AssistError::Settings(format!("{}: {e}", path.display()));
+    let absolute = std::path::absolute(path).map_err(err)?;
+    let project = project.canonicalize().map_err(err)?;
+    let mut existing = absolute.as_path();
+    let mut suffix = Vec::new();
+    let resolved = loop {
+        match existing.canonicalize() {
+            Ok(p) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let name = existing.file_name().ok_or_else(|| err(e))?;
+                suffix.push(name);
+                existing = existing.parent().ok_or_else(|| AssistError::Settings("no settings parent".into()))?;
+            }
+            Err(e) => return Err(err(e)),
+        }
+    };
+    let candidate = suffix.into_iter().rev().fold(resolved, |p, name| p.join(name));
+    if candidate.starts_with(project) || candidate.ancestors().skip(1).any(|p| p.join("project.json").is_file()) {
+        return Err(AssistError::Settings("assistant settings must be outside the project folder".into()));
+    }
+    Ok(candidate)
+}
+
 impl Settings {
     /// Read the settings; a missing file gives the defaults (assistant off everywhere). A
     /// damaged file is an error, never read as "on".
     pub fn load(path: &Path) -> Result<Settings> {
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => m,
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
             Err(e) => return Err(AssistError::Settings(format!("{}: {e}", path.display()))),
         };
-        if meta.len() > MAX {
+        let meta = file.metadata().map_err(|e| AssistError::Settings(format!("{}: {e}", path.display())))?;
+        if !meta.is_file() {
+            return Err(AssistError::Settings(format!("{}: expected a regular settings file", path.display())));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| AssistError::Settings(format!("{}: {e}", path.display())))?;
+        if bytes.len() as u64 > MAX {
             return Err(AssistError::Settings(format!("{}: larger than {MAX} bytes", path.display())));
         }
-        let bytes = std::fs::read(path).map_err(|e| AssistError::Settings(format!("{}: {e}", path.display())))?;
         serde_json::from_slice(&bytes).map_err(|e| AssistError::Settings(format!("{}: {e}", path.display())))
     }
 
     /// Write the settings atomically (a temporary file renamed over the old one).
     pub fn save(&self, path: &Path) -> Result<()> {
         let err = |e: std::io::Error| AssistError::Settings(format!("{}: {e}", path.display()));
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(err)?;
-        }
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir).map_err(err)?;
         let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| AssistError::Settings(e.to_string()))?;
         bytes.push(b'\n');
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, &bytes).map_err(err)?;
-        std::fs::rename(&tmp, path).map_err(err)
+        if bytes.len() as u64 > MAX {
+            return Err(AssistError::Settings(format!("{}: larger than {MAX} bytes", path.display())));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        tmp.write_all(&bytes).map_err(err)?;
+        tmp.persist(path).map_err(|e| err(e.error))?;
+        Ok(())
     }
 
     /// The policy of the project at `key` (off when never set).

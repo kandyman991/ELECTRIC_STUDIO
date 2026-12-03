@@ -307,6 +307,9 @@ fn pick_folder(title: &str) -> Option<PathBuf> {
 
 impl App {
     fn send(&mut self, ev: UiEvent) {
+        if matches!(&ev, UiEvent::Open { .. } | UiEvent::New { .. }) {
+            self.assistant.reset_project();
+        }
         self.session.handle(ev);
     }
 

@@ -5,7 +5,7 @@
 
 use super::{App, ERROR, QUIET, UiEvent, WARNING, egui};
 use ecad_assist::assistant::{EntryState, ProviderState};
-use ecad_assist::settings::{Excluded, Settings, default_path, project_key};
+use ecad_assist::settings::{Excluded, Settings, default_path, project_key, project_settings_path};
 use ecad_assist::{Assistant, Snapshot};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,12 +33,20 @@ impl Panel {
             return;
         }
         self.loaded = true;
-        match default_path() {
+        match default_path().and_then(|path| {
+            let dir = self.dir.as_deref().ok_or_else(|| ecad_assist::AssistError::Settings("no project".into()))?;
+            project_settings_path(&path, dir)
+        }) {
             Ok(p) => {
+                self.error = None;
                 match Settings::load(&p) {
                     Ok(s) => self.settings = s,
                     // A damaged file is reported and the assistant stays off.
-                    Err(e) => self.error = Some(e.to_string()),
+                    Err(e) => {
+                        self.path = None;
+                        self.error = Some(e.to_string());
+                        return;
+                    }
                 }
                 self.path = Some(p);
             }
@@ -78,9 +86,21 @@ impl Panel {
         }
     }
 
+    pub(super) fn reset_project(&mut self) {
+        if let Some(mut core) = self.core.take() {
+            core.shutdown(Duration::ZERO);
+        }
+        self.input.clear();
+        self.settings = Settings::default();
+        self.loaded = false;
+        self.path = None;
+        self.error = None;
+    }
+
     /// Called every frame, open or not: applies background updates and follows the open project.
     pub fn tick(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         if self.dir.as_deref() != Some(dir) {
+            self.reset_project();
             self.dir = Some(dir.to_owned());
             self.key = Some(project_key(dir));
         }
@@ -97,7 +117,11 @@ impl Panel {
 
 impl App {
     pub(super) fn assistant_panel(&mut self, ui: &mut egui::Ui, frame: &super::Frame) {
+        let reload = !self.assistant.loaded;
         self.assistant.load();
+        if reload && self.assistant.settings.policy(self.assistant.key.as_deref().unwrap_or_default()).enabled {
+            self.assistant.connect();
+        }
         let revision = self.session.editor().revision();
         let mut events = Vec::new();
         let panel = &mut self.assistant;
@@ -117,7 +141,7 @@ impl App {
 
         // Per-project activation: a person's explicit act, stored outside the project.
         let mut changed = ui
-            .checkbox(&mut policy.enabled, "Let the assistant read this project")
+            .add_enabled(panel.path.is_some(), egui::Checkbox::new(&mut policy.enabled, "Let the assistant read this project"))
             .on_hover_text("Stored in your own settings, not in the project: turning it on or off changes no project file, revision or approval.")
             .changed();
         if !policy.enabled {
@@ -141,12 +165,14 @@ impl App {
         if changed {
             panel.settings.set_policy(&key, policy.clone());
             panel.save();
-            if !policy.enabled {
-                if let Some(c) = &mut panel.core {
-                    c.clear();
-                }
-            } else if panel.core.is_none() {
+            if let Some(c) = &mut panel.core {
+                c.clear();
+            }
+            if policy.enabled && panel.error.is_none() {
                 panel.connect();
+            }
+            if panel.error.is_some() {
+                return;
             }
         }
         if !policy.enabled {
@@ -164,8 +190,9 @@ impl App {
             if (r.lost_focus() && panel.endpoint != panel.settings.endpoint) || ui.button("Check").clicked() {
                 panel.settings.endpoint = panel.endpoint.trim().to_owned();
                 panel.save();
-                panel.error = None;
-                panel.connect();
+                if panel.error.is_none() {
+                    panel.connect();
+                }
             }
         });
         let Some(core) = panel.core.as_mut() else { return };
@@ -265,7 +292,7 @@ impl App {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(egui::RichText::new("In the project:").small());
                                     for r in grounded {
-                                        match r.device {
+                                        match r.device.filter(|_| e.revision == revision) {
                                             Some(d) => {
                                                 if ui
                                                     .small_button(&r.text)
@@ -360,24 +387,40 @@ impl App {
 
         // Input and controls.
         let workspace = frame.workspace.is_some();
+        let input_id = ui.scope_id().with("assistant-question");
+        let shortcut = ui.memory(|m| m.has_focus(input_id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         ui.add(
             egui::TextEdit::multiline(&mut panel.input)
+                .id(input_id)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .hint_text("Ask about this project…"),
         );
         let mut status = None;
         ui.horizontal(|ui| {
-            let can_send = !core.busy()
+            let can_send = panel.error.is_none()
+                && !core.busy()
                 && !panel.input.trim().is_empty()
                 && !model.is_empty()
                 && models.contains(&model)
                 && !workspace;
             let send = ui.add_enabled(can_send, egui::Button::new("Send"));
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-            if send.clicked() || (can_send && enter) {
+            if send.clicked() || (can_send && shortcut) {
                 let dir = self.session.dir().to_owned();
-                let snapshot = Snapshot::new(dir, self.session.editor().project().clone(), revision, policy.clone());
+                let current_settings = panel
+                    .path
+                    .as_ref()
+                    .and_then(|path| project_settings_path(path, &dir).ok())
+                    .and_then(|path| Settings::load(&path).ok());
+                if current_settings.as_ref() != Some(&panel.settings) {
+                    panel.loaded = false;
+                    core.clear();
+                    panel.error =
+                        Some("Assistant settings changed. Review the current settings before asking again.".into());
+                    return;
+                }
+                let snapshot = Snapshot::new(dir, self.session.editor().project().clone(), revision, policy);
                 match core.ask(snapshot, &model, &panel.input) {
                     Ok(()) => panel.input.clear(),
                     Err(e) => status = Some(e.to_string()),

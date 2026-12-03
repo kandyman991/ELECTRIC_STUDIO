@@ -109,6 +109,26 @@ pub fn chat_body(r: &ChatRequest) -> Value {
     json!({ "model": r.model, "messages": messages, "tools": tools, "stream": true, "options": options })
 }
 
+// Ollama can otherwise route requests received on localhost to its cloud service.
+// The explicit source selector makes Ollama refuse a cloud manifest, even one
+// copied under an ordinary model name.
+fn local_model(model: &str) -> Result<String> {
+    let model = model.strip_suffix(":local").unwrap_or(model);
+    if model.trim() != model
+        || model.is_empty()
+        || model.len() > 200
+        || model.contains("://")
+        || model.rsplit(':').next().is_some_and(|tag| tag == "cloud" || tag.ends_with("-cloud"))
+    {
+        return Err(AssistError::ModelNotFound(format!("{model} (choose an installed local model)")));
+    }
+    Ok(format!("{model}:local"))
+}
+
+fn remote_model(metadata: &Value) -> bool {
+    ["remote_host", "remote_model"].iter().any(|key| metadata.get(key).is_some_and(|v| !v.is_null() && v != ""))
+}
+
 impl Provider for Ollama {
     fn name(&self) -> &str {
         "ollama"
@@ -142,6 +162,9 @@ impl Provider for Ollama {
             .take(1000)
             .filter_map(|m| {
                 let name = m.get("name").or_else(|| m.get("model")).and_then(Value::as_str)?;
+                if remote_model(m) || local_model(name).is_err() {
+                    return None;
+                }
                 let d = m.get("details");
                 let s = |k: &str| d.and_then(|d| d.get(k)).and_then(Value::as_str).map(str::to_owned);
                 Some(ModelInfo {
@@ -158,9 +181,13 @@ impl Provider for Ollama {
     }
 
     fn capabilities(&self, model: &str, deadline: Instant, cancel: &Cancel) -> Result<Capabilities> {
+        let local = local_model(model)?;
         let v = self
-            .get_json("POST", "/api/show", Some(&json!({ "model": model })), deadline, cancel)
+            .get_json("POST", "/api/show", Some(&json!({ "model": local })), deadline, cancel)
             .map_err(|e| not_found(model, e))?;
+        if remote_model(&v) {
+            return Err(AssistError::ModelNotFound(format!("{model} (choose an installed local model)")));
+        }
         let reported: Vec<String> = v
             .get("capabilities")
             .and_then(Value::as_array)
@@ -189,13 +216,18 @@ impl Provider for Ollama {
         cancel: &Cancel,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ChatReply> {
-        let body = serde_json::to_vec(&chat_body(request)).map_err(|e| AssistError::Malformed(e.to_string()))?;
+        let mut body = chat_body(request);
+        body["model"] = json!(local_model(&request.model)?);
+        let body = serde_json::to_vec(&body).map_err(|e| AssistError::Malformed(e.to_string()))?;
         let mut reply = ChatReply::default();
         let mut done = false;
         let mut lines = Lines::new(MAX_LINE);
         let mut handle = |line: &[u8]| -> Result<()> {
             let v: Value =
                 serde_json::from_slice(line).map_err(|e| AssistError::Malformed(format!("stream line: {e}")))?;
+            if done {
+                return Err(AssistError::Malformed("provider sent data after the end of the answer".into()));
+            }
             if let Some(err) = v.get("error") {
                 let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
                 return Err(if message.contains("not found") {
@@ -212,6 +244,9 @@ impl Provider for Ollama {
                     on_text(t);
                 }
                 for c in m.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                    if reply.tool_calls.len() >= 64 {
+                        return Err(AssistError::Limit("too many tool calls in a provider response".into()));
+                    }
                     let f = c.get("function").unwrap_or(c);
                     let name = f.get("name").and_then(Value::as_str).unwrap_or_default();
                     reply.tool_calls.push(ToolCall {

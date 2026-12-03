@@ -5,7 +5,7 @@
 use ecad_assist::engine::{self, Event, Snapshot};
 use ecad_assist::http::Cancel;
 use ecad_assist::provider::Provider;
-use ecad_assist::settings::{Excluded, ProjectPolicy, Settings, default_path, project_key};
+use ecad_assist::settings::{Excluded, ProjectPolicy, Settings, default_path, project_key, project_settings_path};
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -73,8 +73,9 @@ pub fn status(o: &Options) -> Result<ExitCode, String> {
 /// stored in their own settings (no project file changes). `--model` also chooses the model.
 pub fn set(dir: &str, enabled: bool, o: &Options) -> Result<ExitCode, String> {
     let dir = Path::new(dir);
-    ecad_project::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (mut s, path) = settings()?;
+    ecad_project::load_read_only(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = project_settings_path(&default_path().map_err(|e| e.to_string())?, dir).map_err(|e| e.to_string())?;
+    let mut s = Settings::load(&path).map_err(|e| e.to_string())?;
     let key = project_key(dir);
     let mut policy = s.policy(&key);
     policy.enabled = enabled;
@@ -110,7 +111,8 @@ pub fn set(dir: &str, enabled: bool, o: &Options) -> Result<ExitCode, String> {
 /// `ecad assist ask <dir> <question>`: answer from the project's read-only queries.
 pub fn ask(dir: &str, question: &str, o: &Options) -> Result<ExitCode, String> {
     let dir = Path::new(dir);
-    let (s, _) = settings()?;
+    let path = project_settings_path(&default_path().map_err(|e| e.to_string())?, dir).map_err(|e| e.to_string())?;
+    let s = Settings::load(&path).map_err(|e| e.to_string())?;
     let key = project_key(dir);
     let policy: ProjectPolicy = s.policy(&key);
     if !policy.enabled {
@@ -125,7 +127,7 @@ pub fn ask(dir: &str, question: &str, o: &Options) -> Result<ExitCode, String> {
         .map(str::to_owned)
         .or(s.model.clone())
         .ok_or("no model chosen: pass --model or choose one with `ecad assist enable <dir> --model <name>`")?;
-    let project = ecad_project::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let project = ecad_project::load_read_only(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = provider(&s, o)?;
     let snapshot = Snapshot::new(dir.to_owned(), project, 0, policy);
     let mut out = std::io::stdout();

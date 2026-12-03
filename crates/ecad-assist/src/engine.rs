@@ -36,6 +36,7 @@ use ecad_model::{DeviceId, Project};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -88,7 +89,13 @@ pub fn tools() -> Vec<ToolSpec> {
         .filter_map(|n| registry::find(n))
         .map(|d| ToolSpec {
             name: d.name.into(),
-            description: format!("{} — {}", d.title, d.description),
+            description: match d.name {
+                "layout_status" => format!(
+                    "{} — {} Omit the page filter for project-wide questions, including devices with no target layout.",
+                    d.title, d.description
+                ),
+                _ => format!("{} — {}", d.title, d.description),
+            },
             parameters: registry::schema(d),
         })
         .collect()
@@ -187,8 +194,7 @@ impl Snapshot {
                 }
             }
         }
-        let mut v: Vec<String> =
-            v.into_iter().map(|s| s.trim().to_owned()).filter(|s| s.chars().count() >= 2).collect();
+        let mut v: Vec<String> = v.into_iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
         v.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         v.dedup();
         v
@@ -200,7 +206,7 @@ impl Snapshot {
             client_version: env!("CARGO_PKG_VERSION").into(),
             session: session.into(),
         };
-        Context::load(&self.dir, &self.project, &actor)
+        Context::load_read_only(&self.dir, &self.project, &actor)
     }
 }
 
@@ -360,23 +366,79 @@ fn fit(v: Value, max: usize) -> (Value, bool) {
     }
 }
 
-/// Replace every withheld text in every string of `v`; returns how many were replaced.
-fn withhold(v: &mut Value, withheld: &[String]) -> usize {
+/// Withhold matching project data before it can enter any provider message.
+fn withhold_text(s: &mut String, withheld: &[String]) -> usize {
+    let mut n = 0;
+    for w in withheld {
+        if w.chars().count() > 1 {
+            n += s.matches(w).count();
+            *s = s.replace(w, "[withheld]");
+            continue;
+        }
+        let mut previous = 0;
+        let mut out = String::new();
+        for (start, _) in s.match_indices(w) {
+            let end = start + w.len();
+            if s[..start].chars().next_back().is_some_and(char::is_alphanumeric)
+                || s[end..].chars().next().is_some_and(char::is_alphanumeric)
+            {
+                continue;
+            }
+            out.push_str(&s[previous..start]);
+            out.push_str("[withheld]");
+            previous = end;
+            n += 1;
+        }
+        if previous != 0 {
+            out.push_str(&s[previous..]);
+            *s = out;
+        }
+    }
+    n
+}
+
+fn withhold(v: &mut Value, withheld: &[String], policy: &ProjectPolicy) -> usize {
     match v {
-        Value::String(s) => {
-            let mut n = 0;
-            for w in withheld {
-                let c = s.matches(w.as_str()).count();
-                if c > 0 {
-                    *s = s.replace(w.as_str(), "[withheld]");
-                    n += c;
+        Value::String(s) => withhold_text(s, withheld),
+        Value::Array(a) => a.iter_mut().map(|x| withhold(x, withheld, policy)).sum(),
+        Value::Object(o) => {
+            let count = o.len();
+            o.retain(|key, _| withhold_text(&mut key.clone(), withheld) == 0);
+            let mut n = count - o.len();
+            for (key, value) in o {
+                let excluded = match key.as_str() {
+                    "customer" => Some(Excluded::Customer),
+                    "plant" => Some(Excluded::Plant),
+                    "note" | "notes" | "reason" => Some(Excluded::Notes),
+                    "by" | "designer" | "author" | "verifiedBy" => Some(Excluded::People),
+                    _ => None,
+                };
+                if excluded.is_some_and(|field| policy.exclude.contains(&field)) {
+                    if !value.is_null() {
+                        *value = Value::String("[withheld]".into());
+                        n += 1;
+                    }
+                } else {
+                    n += withhold(value, withheld, policy);
                 }
             }
             n
         }
-        Value::Array(a) => a.iter_mut().map(|x| withhold(x, withheld)).sum(),
-        Value::Object(o) => o.values_mut().map(|x| withhold(x, withheld)).sum(),
         _ => 0,
+    }
+}
+
+fn result_identifiers(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(s) => out.extend(identifiers(s)),
+        Value::Array(items) => items.iter().for_each(|item| result_identifiers(item, out)),
+        Value::Object(entries) => {
+            for (key, value) in entries {
+                out.extend(identifiers(key));
+                result_identifiers(value, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -396,7 +458,10 @@ pub fn check_call(call: &ToolCall) -> std::result::Result<Value, String> {
     let def = registry::find(name).ok_or("no such tool")?;
     let args = match &call.arguments {
         Value::Object(o) => o,
-        Value::Null => return Ok(json!({})),
+        Value::Null => {
+            registry::validate(def, &json!({}))?;
+            return Ok(json!({}));
+        }
         _ => return Err("arguments must be an object".into()),
     };
     let mut clean = serde_json::Map::new();
@@ -427,7 +492,9 @@ pub fn check_call(call: &ToolCall) -> std::result::Result<Value, String> {
         }
         clean.insert(k.clone(), v.clone());
     }
-    Ok(Value::Object(clean))
+    let clean = Value::Object(clean);
+    registry::validate(def, &clean)?;
+    Ok(clean)
 }
 
 /// The first free-text argument whose value appears nowhere in `known` (lower-cased): the
@@ -442,7 +509,15 @@ fn invented(name: &str, args: &Value, known: &str) -> Option<(String, String)> {
             Value::Number(n) => n.to_string(),
             _ => continue,
         };
-        if !text.is_empty() && !known.contains(&text.to_lowercase()) {
+        let lower = text.to_lowercase();
+        let seen = known.match_indices(&lower).any(|(start, _)| {
+            let end = start + lower.len();
+            !(lower.starts_with(char::is_alphanumeric)
+                && known[..start].chars().next_back().is_some_and(char::is_alphanumeric)
+                || lower.ends_with(char::is_alphanumeric)
+                    && known[end..].chars().next().is_some_and(char::is_alphanumeric))
+        });
+        if !text.is_empty() && !seen {
             return Some((a.name.to_owned(), text));
         }
     }
@@ -500,55 +575,55 @@ pub fn ask(
     if model.trim().is_empty() {
         return Err(AssistError::ModelNotFound("(none chosen)".into()));
     }
+    let check_time = || {
+        cancel.check()?;
+        if Instant::now() >= deadline {
+            return Err(AssistError::Timeout(format!("no answer within {} s", limits.duration.as_secs())));
+        }
+        Ok(())
+    };
+    check_time()?;
     let caps = provider.capabilities(model, deadline, cancel)?;
     if !caps.tools {
         return Err(AssistError::NoTools(model.into()));
     }
+    check_time()?;
     let withheld = snapshot.withheld();
     let session = sha(format!("{}{}{:?}", snapshot.key, snapshot.revision, started).as_bytes());
     let ctx = snapshot.context(&session[..16]);
 
-    let mut name = Value::String(snapshot.project.name.clone());
-    withhold(&mut name, &withheld);
-    let system = format!(
-        "{SYSTEM}\n\nThe open project is `{}` (editor revision {}). The engineer asks about this project only.",
-        name.as_str().unwrap_or_default(),
-        snapshot.revision
-    );
-    let mut messages = vec![Message::new(Role::System, system)];
+    let mut messages = vec![Message::new(Role::System, SYSTEM)];
     let mut kept = 0usize;
+    let mut known = String::new();
     for (q, a) in history.iter().rev().take(limits.history_turns).collect::<Vec<_>>().into_iter().rev() {
-        let (q, _) = truncate(q, limits.history_chars / 4);
-        let (a, _) = truncate(a, limits.history_chars / 2);
+        let (mut q, _) = truncate(q, limits.history_chars / 4);
+        let (mut a, _) = truncate(a, limits.history_chars / 2);
+        withhold_text(&mut q, &withheld);
+        withhold_text(&mut a, &withheld);
         kept += q.len() + a.len();
         if kept > limits.history_chars {
             break;
         }
+        known.push_str(&q.to_lowercase());
+        known.push('\n');
         messages.push(Message::new(Role::User, q));
         messages.push(Message::new(Role::Assistant, a));
     }
+    let mut question = question.to_owned();
+    withhold_text(&mut question, &withheld);
+    known.push_str(&question.to_lowercase());
+    known.push('\n');
     messages.push(Message::new(Role::User, question));
 
     let tools = tools();
     let mut evidence: Vec<Evidence> = Vec::new();
     let mut refusals: Vec<Refusal> = Vec::new();
-    let mut haystack = String::new();
+    let mut seen_identifiers = BTreeSet::new();
     let mut queries = 0usize;
     let mut round = 0usize;
     let mut nudged = false;
-    // What argument values may come from: the question, the earlier conversation, results.
-    let mut known = question.to_lowercase();
-    for (q, a) in history {
-        known.push('\n');
-        known.push_str(&q.to_lowercase());
-        known.push('\n');
-        known.push_str(&a.to_lowercase());
-    }
     let answer = loop {
-        cancel.check()?;
-        if Instant::now() >= deadline {
-            return Err(AssistError::Timeout(format!("no answer within {} s", limits.duration.as_secs())));
-        }
+        check_time()?;
         // The last allowed turn, or no queries left: the model must answer with what it has.
         let last = round + 1 >= limits.rounds || queries >= limits.queries;
         let mut request_messages = messages.clone();
@@ -584,6 +659,7 @@ pub fn ask(
                 too_long = true;
             }
         })?;
+        check_time()?;
         round += 1;
         if reply.tool_calls.is_empty() {
             let (text, truncated) = truncate(reply.content.trim(), limits.answer_chars);
@@ -600,7 +676,7 @@ pub fn ask(
         }
         sink(Event::Working { round: round - 1 });
         if last {
-            for c in &reply.tool_calls {
+            for c in reply.tool_calls.iter().take(limits.calls_per_round) {
                 let r = Refusal {
                     tool: c.name.chars().take(64).collect(),
                     reason: "no more queries for this question".into(),
@@ -610,37 +686,43 @@ pub fn ask(
             }
             return Err(AssistError::Limit(format!("the model kept asking for queries after {} turns", round)));
         }
-        let (working, _) = truncate(&reply.content, 2000);
-        let mut assistant = Message::new(Role::Assistant, working);
-        let calls: Vec<ToolCall> = reply.tool_calls.iter().take(limits.calls_per_round).cloned().collect();
-        assistant.tool_calls = calls
-            .iter()
-            .map(|c| ToolCall { name: c.name.chars().take(64).collect(), arguments: c.arguments.clone() })
-            .collect();
-        messages.push(assistant);
-        for c in reply.tool_calls.iter().skip(limits.calls_per_round) {
-            let r = Refusal {
-                tool: c.name.chars().take(64).collect(),
-                reason: format!("more than {} queries in one turn", limits.calls_per_round),
-            };
-            sink(Event::Refused { name: r.tool.clone(), reason: r.reason.clone() });
-            refusals.push(r);
+        let (mut working, _) = truncate(&reply.content, 2000);
+        withhold_text(&mut working, &withheld);
+        let assistant_index = messages.len();
+        messages.push(Message::new(Role::Assistant, working));
+        if reply.tool_calls.len() > limits.calls_per_round {
+            let reason = format!("more than {} queries in one turn", limits.calls_per_round);
+            sink(Event::Refused { name: "tool calls".into(), reason: reason.clone() });
+            refusals.push(Refusal { tool: "tool calls".into(), reason });
         }
-        for call in calls {
-            cancel.check()?;
+        for call in reply.tool_calls.into_iter().take(limits.calls_per_round) {
+            check_time()?;
             let tool: String = call.name.chars().take(64).collect();
-            let content = match check_call(&call) {
-                Err(reason) => {
-                    sink(Event::Refused { name: tool.clone(), reason: reason.clone() });
+            let mut safe_tool = tool.clone();
+            withhold_text(&mut safe_tool, &withheld);
+            let validated = check_call(&call).and_then(|args| {
+                let mut redacted = args.clone();
+                if withhold(&mut redacted, &withheld, &ProjectPolicy::default()) > 0 {
+                    return Err("argument contains withheld data".into());
+                }
+                Ok(args)
+            });
+            messages[assistant_index].tool_calls.push(ToolCall {
+                name: safe_tool.clone(),
+                arguments: validated.as_ref().map_or_else(|_| json!({}), Clone::clone),
+            });
+            let content = match validated {
+                Err(mut reason) => {
+                    withhold_text(&mut reason, &withheld);
+                    sink(Event::Refused { name: safe_tool.clone(), reason: reason.clone() });
                     refusals.push(Refusal { tool: tool.clone(), reason: reason.clone() });
                     json!({ "refused": reason, "note": "The assistant is read-only; this tool call was not run." })
                         .to_string()
                 }
                 Ok(args) if invented(&tool, &args, &known).is_some() => {
-                    let (arg, value) = invented(&tool, &args, &known).unwrap_or_default();
+                    let (arg, _) = invented(&tool, &args, &known).unwrap_or_default();
                     let reason = format!(
-                        "`{arg}` = `{}` is not a value from the question or an earlier result: call `{tool}` without it, or first call a listing query that gives the valid values",
-                        value.chars().take(60).collect::<String>()
+                        "`{arg}` is not a value from the question or an earlier result: call `{tool}` without it, or first call a listing query that gives the valid values"
                     );
                     sink(Event::Refused { name: tool.clone(), reason: reason.clone() });
                     refusals.push(Refusal { tool: tool.clone(), reason: reason.clone() });
@@ -656,14 +738,12 @@ pub fn ask(
                     queries += 1;
                     match registry::query_with(&ctx, &snapshot.project, &tool, &args) {
                         Ok(mut value) => {
-                            let full = serde_json::to_string(&value).unwrap_or_default();
-                            let digest = sha(full.as_bytes());
-                            let n = withhold(&mut value, &withheld);
+                            let n = withhold(&mut value, &withheld, &snapshot.policy);
                             let (fitted, truncated) = fit(value, limits.result_chars);
                             let text = serde_json::to_string(&fitted).unwrap_or_default();
                             let shown = text.clone();
-                            haystack.push_str(&text);
-                            haystack.push('\n');
+                            let digest = sha(text.as_bytes());
+                            result_identifiers(&fitted, &mut seen_identifiers);
                             known.push_str(&text.to_lowercase());
                             known.push('\n');
                             sink(Event::Query {
@@ -695,7 +775,11 @@ pub fn ask(
                         }
                         Err(e) => {
                             let mut e = Value::String(e);
-                            withhold(&mut e, &withheld);
+                            if let Some(s) = e.as_str() {
+                                let mut s = s.to_owned();
+                                withhold_text(&mut s, &withheld);
+                                e = Value::String(s);
+                            }
                             let e = e.as_str().unwrap_or_default().chars().take(500).collect::<String>();
                             sink(Event::Query {
                                 name: tool.clone(),
@@ -719,7 +803,7 @@ pub fn ask(
                 }
             };
             let mut m = Message::new(Role::Tool, content);
-            m.tool_name = Some(tool);
+            m.tool_name = Some(safe_tool);
             messages.push(m);
         }
     };
@@ -728,8 +812,14 @@ pub fn ask(
     let references = identifiers(&text)
         .into_iter()
         .map(|t| {
-            let device = p.devices.values().find(|d| d.tag == t || p.full_designation(d.id) == t).map(|d| d.id);
-            Reference { grounded: haystack.contains(&t), text: t, device }
+            let grounded = seen_identifiers.contains(&t);
+            let device = if grounded {
+                let mut matches = p.devices.values().filter(|d| d.tag == t || p.full_designation(d.id) == t);
+                matches.next().filter(|_| matches.next().is_none()).map(|d| d.id)
+            } else {
+                None
+            };
+            Reference { grounded, text: t, device }
         })
         .collect();
     Ok(Answer {
@@ -772,6 +862,9 @@ mod tests {
         assert!(call("preview_geometry_import", json!({"file": "/etc/passwd"})).is_err());
         assert!(call("device_details", json!({"path": "x"})).unwrap_err().contains("no argument"));
         assert!(call("device_details", json!({"tag": {"x": 1}})).is_err());
+        assert!(call("device_details", json!({"tag": 1})).is_err());
+        assert!(call("device_details", Value::Null).is_err());
+        assert!(call("report", json!({"name": "not-a-report"})).is_err());
         for bad in ["/etc/passwd", "../other", "C:\\x", "file:///x", "http://evil", "~/x"] {
             assert!(call("baseline_details", json!({"baseline": bad})).is_err(), "{bad}");
         }
@@ -784,6 +877,7 @@ mod tests {
         let known = "which devices are on page 4? ... {\"pages\":[\"cover\",\"4\",\"l1\"]}";
         assert_eq!(invented("list_devices", &json!({"page": "#1"}), known), Some(("page".into(), "#1".into())));
         assert_eq!(invented("list_devices", &json!({"page": "4"}), known), None);
+        assert!(invented("list_devices", &json!({"page": "4"}), "page 40").is_some());
         assert_eq!(invented("layout_status", &json!({"page": "L1"}), known), None, "case-insensitive");
         assert_eq!(
             invented("report", &json!({"name": "plc-io-list"}), known),
@@ -817,7 +911,7 @@ mod tests {
     #[test]
     fn withholding_replaces_every_occurrence() {
         let mut v = json!({"a": "ACME plant, ACME", "b": ["x ACME"], "c": 3});
-        assert_eq!(withhold(&mut v, &["ACME".into()]), 3);
+        assert_eq!(withhold(&mut v, &["ACME".into()], &ProjectPolicy::default()), 3);
         assert!(!v.to_string().contains("ACME"));
     }
 }
