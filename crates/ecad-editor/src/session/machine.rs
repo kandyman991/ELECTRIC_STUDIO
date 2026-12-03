@@ -1,5 +1,6 @@
 use super::Session;
-use crate::{Overlay, Selected, Tool};
+use crate::{Hit, Overlay, Selected, Tool};
+use ecad_model::panel::{LayoutKind, MachineBlockSize, UNKNOWN_SIZE};
 use ecad_model::{Command, PanelItemId, PanelItemKind, PlannedCableSpec, PlannedPathId, Point, SymbolId};
 use serde::Serialize;
 
@@ -26,6 +27,19 @@ pub struct MachineBlockRow {
     pub hidden: bool,
     pub min: Point,
     pub max: Point,
+}
+
+#[derive(Clone, Debug)]
+pub struct MachineBlockProperties {
+    pub id: PanelItemId,
+    pub revision: u64,
+    pub title: String,
+    pub name: String,
+    pub tag: String,
+    pub is_enclosure: bool,
+    pub shared_schedule_row: bool,
+    pub size: Option<MachineBlockSize>,
+    pub automatic: MachineBlockSize,
 }
 
 pub(super) fn expand_panel(panel: &ecad_model::Panel, end: Point) -> Option<ecad_model::Panel> {
@@ -126,6 +140,176 @@ impl Session {
         }
     }
 
+    pub(super) fn select_machine_context(&mut self, p: Point) {
+        if !self.editor.machine_workspace() || !matches!(self.editor.tool(), Tool::Select) {
+            return;
+        }
+        let target = match self.editor.panel_hit(p) {
+            Some(Hit::PanelItem(id)) if self.machine_block_properties(id).is_some() => Some(Selected::PanelItem(id)),
+            _ => None,
+        };
+        self.inspected_path = None;
+        self.editor.select(target);
+    }
+
+    pub fn machine_block_properties(&self, id: PanelItemId) -> Option<MachineBlockProperties> {
+        let p = self.editor.project();
+        let item = p.panel_items.get(&id)?;
+        if !self.editor.machine_workspace()
+            || item.page != self.editor.page()
+            || p.panels.get(&item.page).map(|p| p.kind) != Some(LayoutKind::Machine)
+            || self.editor.machine_hidden(id)
+        {
+            return None;
+        }
+        let (title, name, tag, is_enclosure, shared_schedule_row) = match item.kind {
+            PanelItemKind::Device { device } => {
+                let d = p.devices.get(&device)?;
+                let shared =
+                    p.requirements.device_links.get(&device).and_then(|id| p.requirements.items.get(id)).is_some_and(
+                        |r| {
+                            r.quantity > 1
+                                || p.requirements.device_links.values().filter(|&&id| id == r.id).take(2).count() > 1
+                        },
+                    );
+                (p.device_selector(device), d.description.clone(), d.tag.clone(), false, shared)
+            }
+            PanelItemKind::Location { location } => {
+                let loc = p.structure.locations.get(&location)?;
+                (p.location_designation(location), loc.description.clone(), loc.name.clone(), true, false)
+            }
+            _ => return None,
+        };
+        let (width, height) = p.layout_item_size(item).unwrap_or(UNKNOWN_SIZE);
+        Some(MachineBlockProperties {
+            id,
+            revision: self.editor.revision(),
+            title,
+            name,
+            tag,
+            is_enclosure,
+            shared_schedule_row,
+            size: p.machine_block_sizes.get(&id).copied(),
+            automatic: MachineBlockSize { width, height },
+        })
+    }
+
+    pub(super) fn edit_machine_block(
+        &mut self,
+        id: PanelItemId,
+        revision: u64,
+        name: &str,
+        tag: &str,
+        size: Option<MachineBlockSize>,
+    ) {
+        let result = (|| {
+            let current =
+                self.machine_block_properties(id).ok_or("Select a component or enclosure in the workspace.")?;
+            if self.editor.selection() != Some(Selected::PanelItem(id)) || current.revision != revision {
+                return Err("The block changed. Reopen its properties before applying.".into());
+            }
+            let (name, tag) = (name.trim(), tag.trim());
+            if name.len() > 160 || name.chars().any(char::is_control) {
+                return Err("Use a single-line name of at most 160 bytes.".into());
+            }
+            if tag.is_empty() || tag.len() > 64 || tag.chars().any(char::is_control) {
+                return Err("Use a nonempty tag of at most 64 bytes.".into());
+            }
+            let p = self.editor.project();
+            let item = &p.panel_items[&id];
+            let mut cmds = Vec::new();
+            let rename = tag != current.tag;
+            match item.kind {
+                PanelItemKind::Device { device } => {
+                    if rename {
+                        cmds.push(Command::RenameDevice { id: device, tag: tag.into() });
+                    }
+                    if name != current.name {
+                        cmds.push(Command::SetDescription { id: device, description: name.into() });
+                        if !current.shared_schedule_row
+                            && let Some(row) =
+                                p.requirements.device_links.get(&device).and_then(|r| p.requirements.items.get(r))
+                            && row.description != name
+                        {
+                            cmds.push(Command::PutRequirement(ecad_model::requirements::Requirement {
+                                description: name.into(),
+                                ..row.clone()
+                            }));
+                        }
+                    }
+                }
+                PanelItemKind::Location { location } => {
+                    if rename || name != current.name {
+                        let mut loc = p.structure.locations[&location].clone();
+                        loc.name = tag.into();
+                        loc.description = name.into();
+                        cmds.push(Command::UpdateLocation(loc));
+                    }
+                }
+                _ => return Err("Choose a machine component or enclosure.".into()),
+            }
+            if size != current.size {
+                if let Some(size) = size {
+                    p.check_machine_block_size(id, size).map_err(|e| e.to_string())?;
+                }
+                let actual = size.unwrap_or(current.automatic);
+                let (w, h) = if item.vertical { (actual.height, actual.width) } else { (actual.width, actual.height) };
+                let end = Point::new(item.at.x + w, item.at.y + h);
+                let panel = &p.panels[&item.page];
+                let (_, max) = panel.usable();
+                if end.x > max.x || end.y > max.y {
+                    let panel =
+                        expand_panel(panel, end).ok_or("The block would exceed the Machine workspace limit.")?;
+                    cmds.push(Command::SetPanel { page: item.page, panel: Some(panel) });
+                }
+                cmds.push(Command::SetMachineBlockSize { item: id, size });
+            }
+            Ok::<_, String>((current.title, cmds, rename))
+        })();
+        match result {
+            Ok((title, cmds, rename)) if !cmds.is_empty() => self.stage_edit(
+                &format!("Edit {title}"),
+                cmds,
+                vec!["The block keeps its terminal, cable and wire connections.".into()],
+                rename,
+            ),
+            Ok(_) => self.message = Some("No block changes.".into()),
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    pub fn machine_motor_device(&self, id: PanelItemId) -> Option<ecad_model::DeviceId> {
+        self.machine_block_properties(id)?;
+        let p = self.editor.project();
+        let PanelItemKind::Device { device } = p.panel_items.get(&id)?.kind else { return None };
+        p.is_motor_device(device).then_some(device)
+    }
+
+    pub(super) fn edit_motor_nameplate(
+        &mut self,
+        id: ecad_model::DeviceId,
+        revision: u64,
+        edited: ecad_model::motor_ratings::MotorNameplate,
+    ) {
+        let p = self.editor.project();
+        if self.editor.revision() != revision || !p.devices.contains_key(&id) || !p.is_motor_device(id) {
+            self.message = Some("The motor changed. Reopen its ratings before applying.".into());
+            return;
+        }
+        let nameplate = (!edited.is_empty()).then_some(edited);
+        if p.devices[&id].motor_nameplate == nameplate {
+            self.message = Some("No rating changes.".into());
+            return;
+        }
+        let title = format!("Edit motor ratings for {}", p.device_selector(id));
+        self.stage_edit(
+            &title,
+            vec![Command::SetMotorNameplate { id, nameplate }],
+            vec!["The operating choice does not change terminals, bridges, wire ends or catalogue approvals.".into()],
+            false,
+        );
+    }
+
     pub(super) fn machine_canvas(&self) -> Option<MachineCanvas> {
         if !self.editor.machine_workspace() {
             return None;
@@ -142,7 +326,11 @@ impl Session {
                     PanelItemKind::Device { device } => {
                         let d = project.devices.get(&device)?;
                         let zone = d.section.map(|s| project.section_designation(s)).unwrap_or_default();
-                        (project.device_selector(device), d.description.clone(), zone)
+                        (
+                            project.device_selector(device),
+                            project.machine_device_caption(device).unwrap_or_default(),
+                            zone,
+                        )
                     }
                     PanelItemKind::Location { location } => {
                         let tag = project.location_designation(location);
@@ -288,6 +476,190 @@ mod tests {
         let (x, y) = session.view().to_screen(pt);
         session.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
         session.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn motor_operating_rating_switches_the_whole_set_without_changing_canonical_wiring() {
+        use ecad_model::motor_ratings::{MotorConnection, MotorNameplate, MotorRating};
+        use ecad_model::requirements::field_devices::FieldDevice;
+        let dir = tempfile::tempdir().unwrap();
+        let initial = ecad_model::conveyor::conveyor().unwrap();
+        let schematic_motor = initial.functions.values().find(|f| f.symbol.0 == "iec.motor_3").unwrap().device;
+        ecad_project::save(&initial, dir.path()).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        assert!(s.editor().project().is_motor_device(schematic_motor));
+        s.handle(UiEvent::OpenMachineWorkspace);
+        s.handle(UiEvent::AddFieldEquipmentRow {
+            field: FieldDevice::InductionMotor,
+            description: "Conveyor motor".into(),
+            quantity: 2,
+            section: None,
+        });
+        let row = s.requirement_rows().into_iter().find(|r| r.description == "Conveyor motor").unwrap();
+        for x in [80.0, 170.0] {
+            s.place_equipment(EquipmentSource::Existing { id: row.key }, Point::new(x, 100.0));
+        }
+        let p = s.editor().project();
+        let blocks = s.machine_canvas().unwrap().blocks;
+        assert_eq!(blocks.len(), 2);
+        let motor = s.machine_motor_device(blocks[0].id).unwrap();
+        let other = s.machine_motor_device(blocks[1].id).unwrap();
+        let original_net = p.netlist();
+        let original_drawn = p.connections.clone();
+        let original_undrawn = p.undrawn.clone();
+        let original_requirements = p.requirements.clone();
+        let original = p.content_hash().unwrap();
+        let row = |voltage_v, current_a, connection| MotorRating {
+            voltage_v,
+            current_a,
+            connection,
+            power_factor: Some(0.82),
+            frequency_hz: Some(50.0),
+            speed_rpm: Some(1450),
+        };
+        let mut nameplate = MotorNameplate {
+            power_kw: Some(2.2),
+            ratings: vec![row(230.0, 8.2, MotorConnection::Delta), row(400.0, 4.7, MotorConnection::Star)],
+            operating: None,
+        };
+        let edit = |s: &mut Session, device, nameplate| {
+            s.handle(UiEvent::EditMotorNameplate { device, revision: s.editor().revision(), nameplate })
+        };
+        let invalid = MotorNameplate { operating: Some(3), ..nameplate.clone() };
+        edit(&mut s, motor, invalid);
+        assert_eq!(s.editor().project().content_hash().unwrap(), original);
+        edit(&mut s, motor, nameplate.clone());
+        assert_eq!(s.editor().project().devices[&motor].motor_nameplate, Some(nameplate.clone()));
+        let no_choice = s.editor().project().content_hash().unwrap();
+        nameplate.operating = Some(1);
+        edit(&mut s, motor, nameplate.clone());
+        assert_eq!(
+            s.editor().project().devices[&motor].motor_nameplate.as_ref().unwrap().operating_rating(),
+            Some(&nameplate.ratings[1])
+        );
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor().project().content_hash().unwrap(), no_choice);
+        s.handle(UiEvent::Key { key: KeyName::Redo });
+        let p = s.editor().project();
+        assert!(p.devices[&other].motor_nameplate.is_none(), "shared list row does not share individual ratings");
+        assert_eq!(p.devices[&motor].motor_nameplate, Some(nameplate.clone()));
+        assert_eq!(p.requirements, original_requirements);
+        assert_eq!(p.connections, original_drawn);
+        assert_eq!(p.undrawn, original_undrawn);
+        assert_eq!(p.netlist(), original_net);
+        s.handle(UiEvent::Save);
+        assert_eq!(ecad_project::format_of(dir.path()).unwrap(), ecad_project::FORMAT_MOTOR_RATINGS);
+        assert!(dir.path().join(".ecad/backup-before-format-15/project.json").is_file());
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.editor().project().devices[&motor].motor_nameplate, Some(nameplate));
+        assert_eq!(reopened.editor().project().netlist(), original_net);
+    }
+
+    #[test]
+    fn context_edit_targets_clicked_block_and_round_trips_without_rewiring() {
+        use ecad_model::panel::MachineBlockSize;
+        use ecad_model::requirements::field_devices::FieldDevice;
+        let dir = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(dir.path()), dir.path()).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let page = s.editor().page();
+        s.place_equipment(EquipmentSource::NewField { field: FieldDevice::InductionMotor }, Point::new(80.0, 100.0));
+        s.place_equipment(EquipmentSource::NewLocation { kind: LocationKind::JunctionBox }, Point::new(200.0, 100.0));
+        let p = s.editor().project();
+        let (motor, device) = p
+            .panel_items_on(page)
+            .iter()
+            .find_map(|i| match i.kind {
+                ecad_model::PanelItemKind::Device { device } => Some((i.id, device)),
+                _ => None,
+            })
+            .unwrap();
+        let box_id = p.panel_items_on(page).iter().find(|i| i.id != motor).unwrap().id;
+        let (a, b) = p.planned_path_anchor(page, motor).unwrap();
+        let (c, d) = p.planned_path_anchor(page, box_id).unwrap();
+        let mid = |a: Point, b: Point| Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+        s.handle(UiEvent::PlanCablePath);
+        click(&mut s, mid(a, b));
+        click(&mut s, mid(c, d));
+        let p = s.editor().project();
+        let path = p.planned_paths.values().next().unwrap().clone();
+        let ends = p.planned_path_points(&path).unwrap();
+        s.handle(UiEvent::MachineWiring { enabled: true });
+        click(&mut s, mid(a, b));
+        s.handle(UiEvent::MachineAddTerminal { device, designation: "U".into() });
+        click(&mut s, mid(c, d));
+        s.handle(UiEvent::MachineAddStrip { block: box_id, tag: String::new(), first_terminal: "1".into() });
+        let (from, to) = {
+            let p = s.editor().project();
+            let ports = p.machine_terminals_by_block(page);
+            (ports[&motor][0], *ports[&box_id].iter().find(|id| p.terminals[id].point == "1").unwrap())
+        };
+        click(&mut s, mid(a, b));
+        s.handle(UiEvent::MachineWireFrom { id: from });
+        click(&mut s, mid(c, d));
+        s.handle(UiEvent::MachineConnectWire {
+            to,
+            number: String::new(),
+            cable: None,
+            core: String::new(),
+            cross_section: None,
+        });
+        let original = s.editor().project().clone();
+        assert_eq!(original.undrawn.len(), 1);
+        assert_eq!(s.editor().selection(), Some(crate::Selected::PanelItem(box_id)));
+        let (x, y) = s.view().to_screen(mid(a, b));
+        s.handle(UiEvent::SelectMachineContext { x, y });
+        assert_eq!(s.editor().selection(), Some(crate::Selected::PanelItem(motor)));
+        assert_eq!(s.editor().project(), &original, "a context click changes selection only");
+        let before = s.machine_block_properties(motor).unwrap();
+        let size = MachineBlockSize { width: 110.0, height: 68.0 };
+        let edit = || UiEvent::EditMachineBlock {
+            item: motor,
+            revision: before.revision,
+            name: "Infeed drive motor".into(),
+            tag: "-M85".into(),
+            size: Some(size),
+        };
+        s.handle(UiEvent::EditMachineBlock {
+            item: motor,
+            revision: before.revision.wrapping_add(1),
+            name: "Stale edit".into(),
+            tag: before.tag.clone(),
+            size: Some(size),
+        });
+        assert_eq!(s.editor().project(), &original);
+        s.handle(edit());
+        assert_eq!(s.editor().project(), &original, "tag changes wait for confirmation");
+        assert!(s.structure_change.is_some());
+        s.handle(UiEvent::ConfirmStructureChange);
+        let updated = s.editor().project();
+        assert_eq!(updated.machine_block_sizes[&motor], size);
+        assert_eq!(updated.devices[&device].tag, "-M85");
+        assert_eq!(updated.devices[&device].description, "Infeed drive motor");
+        assert_eq!(s.requirement_rows()[0].description, "Infeed drive motor");
+        assert_eq!(updated.layout_item_size(&updated.panel_items[&motor]), None, "not a catalogue dimension");
+        assert_eq!(updated.planned_paths[&path.id], path);
+        assert_ne!(updated.planned_path_points(&path).unwrap(), ends);
+        assert_eq!(updated.undrawn, original.undrawn);
+        assert_eq!(updated.bridges, original.bridges);
+        let written = updated.content_hash().unwrap();
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor().project(), &original);
+        s.handle(UiEvent::Key { key: KeyName::Redo });
+        assert_eq!(s.editor().project().content_hash().unwrap(), written);
+        s.handle(UiEvent::Save);
+        assert_eq!(ecad_project::format_of(dir.path()).unwrap(), ecad_project::FORMAT_MACHINE_BLOCK_SIZES);
+        assert!(dir.path().join(".ecad/backup-before-format-14/project.json").is_file());
+        let reopened = Session::open(dir.path()).unwrap();
+        let p = reopened.editor().project();
+        assert_eq!(p.content_hash().unwrap(), written);
+        let mut scratch = p.clone();
+        let undo = scratch.apply(Command::RemovePanelItem(motor)).unwrap();
+        assert!(!scratch.machine_block_sizes.contains_key(&motor));
+        scratch.apply(undo).unwrap();
+        assert_eq!(&scratch, p);
     }
 
     #[test]

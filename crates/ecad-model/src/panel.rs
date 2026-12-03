@@ -275,7 +275,12 @@ impl Project {
     /// An item's box on its plate (`min`, `max`), in mm. An item whose size is unknown gets
     /// [`UNKNOWN_SIZE`] for drawing; [`Project::layout_item_size`] says whether it is known.
     pub fn panel_item_rect(&self, item: &PanelItem) -> (Point, Point) {
-        let (along, across) = self.layout_item_size(item).unwrap_or(UNKNOWN_SIZE);
+        let (along, across) = self
+            .machine_block_sizes
+            .get(&item.id)
+            .map(|s| (s.width, s.height))
+            .or_else(|| self.layout_item_size(item))
+            .unwrap_or(UNKNOWN_SIZE);
         let (w, h) = if item.vertical { (across, along) } else { (along, across) };
         (item.at, Point::new(item.at.x + w, item.at.y + h))
     }
@@ -376,6 +381,24 @@ impl PlannedCableSpec {
     }
 }
 
+/// A user-entered outline on a machine overview, not catalogue product geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineBlockSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl MachineBlockSize {
+    pub fn validate(self) -> crate::Result<()> {
+        if [self.width, self.height].iter().all(|v| v.is_finite() && *v > 0.0 && *v <= 1_000_000.0) {
+            Ok(())
+        } else {
+            Err(crate::ModelError::Layout("Enter positive block dimensions, at most 1,000,000 mm.".into()))
+        }
+    }
+}
+
 /// A collapsed functional section in the desktop workspace (not saved in the project).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MachineGroup {
@@ -431,6 +454,27 @@ impl Project {
             ));
         }
         Ok(())
+    }
+
+    pub fn machine_device_caption(&self, device: DeviceId) -> Option<String> {
+        let d = self.devices.get(&device)?;
+        if !d.description.is_empty() {
+            return Some(d.description.clone());
+        }
+        let row = self.requirements.device_links.get(&device).and_then(|id| self.requirements.items.get(id))?;
+        Some(if row.description.is_empty() { format!("{:?}", row.kind) } else { row.description.clone() })
+    }
+
+    pub fn check_machine_block_size(&self, id: PanelItemId, size: MachineBlockSize) -> crate::Result<()> {
+        let item = self.panel_items.get(&id).ok_or(crate::ModelError::NoPanelItem(id))?;
+        if self.panels.get(&item.page).map(|p| p.kind) != Some(LayoutKind::Machine)
+            || !matches!(item.kind, PanelItemKind::Device { .. } | PanelItemKind::Location { .. })
+        {
+            return Err(crate::ModelError::Layout(
+                "This outline applies only to a machine component or enclosure.".into(),
+            ));
+        }
+        size.validate()
     }
 
     pub fn check_layout_symbol(&self, id: PanelItemId, symbol: &crate::SymbolId) -> crate::Result<()> {

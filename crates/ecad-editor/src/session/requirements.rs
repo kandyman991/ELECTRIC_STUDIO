@@ -1,6 +1,7 @@
 use super::Session;
 use crate::Tool;
 use ecad_model::panel::{LayoutKind, PANEL_GRID, PanelItem, PanelItemKind, UNKNOWN_SIZE};
+use ecad_model::requirements::field_devices::FieldDevice;
 use ecad_model::requirements::{ParameterRef, Requirement, RequirementId, RequirementKind};
 use ecad_model::structure::{Location, LocationKind, Section};
 use ecad_model::{Command, Device, DeviceId, LocationId, PanelItemId, Point, Project, SectionId};
@@ -11,6 +12,7 @@ pub struct RequirementRow {
     pub id: String,
     pub key: RequirementId,
     pub kind: RequirementKind,
+    pub field_device: Option<FieldDevice>,
     pub description: String,
     pub quantity: u32,
     pub placed: usize,
@@ -24,7 +26,45 @@ pub struct RequirementRow {
     pub issues: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EquipmentEnclosureRow {
+    pub kind: LocationKind,
+    pub designation: String,
+    pub description: String,
+}
+
 impl Session {
+    pub(super) fn equipment_enclosures(&self) -> Vec<EquipmentEnclosureRow> {
+        let p = self.editor.project();
+        let ids = p
+            .panel_items
+            .values()
+            .filter_map(|item| match item.kind {
+                PanelItemKind::Location { location }
+                    if p.panels.get(&item.page).is_some_and(|panel| panel.kind == LayoutKind::Machine) =>
+                {
+                    Some(location)
+                }
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut rows: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let location = p.structure.locations.get(&id)?;
+                matches!(location.kind, LocationKind::Cabinet | LocationKind::JunctionBox).then(|| {
+                    EquipmentEnclosureRow {
+                        kind: location.kind,
+                        designation: p.location_designation(id),
+                        description: location.description.clone(),
+                    }
+                })
+            })
+            .collect();
+        rows.sort_by(|a, b| a.designation.cmp(&b.designation));
+        rows
+    }
+
     pub(super) fn requirement_rows(&self) -> Vec<RequirementRow> {
         let project = self.editor.project();
         if project.requirements.items.is_empty() {
@@ -85,6 +125,7 @@ impl Session {
                 RequirementRow {
                     key: requirement.id,
                     kind: requirement.kind,
+                    field_device: FieldDevice::from_requirement(requirement),
                     description: requirement.description.clone(),
                     quantity: requirement.quantity,
                     placed,
@@ -121,6 +162,9 @@ impl Session {
 pub enum EquipmentSource {
     New {
         kind: RequirementKind,
+    },
+    NewField {
+        field: FieldDevice,
     },
     Existing {
         id: RequirementId,
@@ -170,6 +214,20 @@ impl Session {
         self.stage_edit("Add equipment row", commands, Vec::new(), false);
     }
 
+    pub(super) fn add_field_equipment_row(
+        &mut self,
+        field: FieldDevice,
+        description: &str,
+        quantity: u32,
+        section: Option<SectionId>,
+    ) {
+        let mut commands = Vec::new();
+        let section = section.unwrap_or_else(|| equipment_section(self.editor.project(), &mut commands));
+        let item = field_equipment_row(field, description, quantity, section);
+        commands.push(Command::PutRequirement(item));
+        self.stage_edit("Add field equipment row", commands, Vec::new(), false);
+    }
+
     pub(super) fn edit_equipment_row(&mut self, id: RequirementId, description: &str, quantity: u32) {
         let project = self.editor.project();
         let Some(row) = project.requirements.items.get(&id) else {
@@ -183,7 +241,19 @@ impl Session {
         }
         let updated = Requirement { description: description.trim().into(), quantity, ..row.clone() };
         if &updated != row {
-            self.stage_edit("Edit equipment row", vec![Command::PutRequirement(updated)], Vec::new(), false);
+            let mut commands = Vec::new();
+            if updated.description != row.description {
+                let prior_default =
+                    if row.description.is_empty() { format!("{:?}", row.kind) } else { row.description.clone() };
+                for (&device, &requirement) in &project.requirements.device_links {
+                    if requirement == id && project.devices.get(&device).is_some_and(|d| d.description == prior_default)
+                    {
+                        commands.push(Command::SetDescription { id: device, description: updated.description.clone() });
+                    }
+                }
+            }
+            commands.push(Command::PutRequirement(updated));
+            self.stage_edit("Edit equipment row", commands, Vec::new(), false);
         }
     }
 
@@ -278,6 +348,12 @@ impl Session {
             EquipmentSource::New { kind } => {
                 let section = equipment_section(project, &mut commands);
                 let row = equipment_row(kind, "", 1, section);
+                commands.push(Command::PutRequirement(row.clone()));
+                row
+            }
+            EquipmentSource::NewField { field } => {
+                let section = equipment_section(project, &mut commands);
+                let row = field_equipment_row(field, "", 1, section);
                 commands.push(Command::PutRequirement(row.clone()));
                 row
             }
@@ -383,6 +459,18 @@ fn equipment_section(project: &Project, commands: &mut Vec<Command>) -> SectionI
     })
 }
 
+fn field_equipment_row(field: FieldDevice, description: &str, quantity: u32, section: SectionId) -> Requirement {
+    let preset = field.preset();
+    let mut row = equipment_row(
+        preset.kind,
+        if description.trim().is_empty() { preset.label } else { description },
+        quantity,
+        section,
+    );
+    field.stamp(&mut row);
+    row
+}
+
 fn equipment_row(kind: RequirementKind, description: &str, quantity: u32, section: SectionId) -> Requirement {
     Requirement {
         id: RequirementId::new(),
@@ -413,6 +501,61 @@ mod tests {
         let (x, y) = session.view().to_screen(frame.to_paper(mm));
         session.handle(UiEvent::PointerDown { x, y, button: Button::Primary });
         session.handle(UiEvent::PointerUp { x, y, button: Button::Primary });
+    }
+
+    #[test]
+    fn every_second_batch_preset_places_once_and_round_trips_as_one_equipment_row() {
+        let dir = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(dir.path()), dir.path()).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        let batch: Vec<_> = FieldDevice::ALL.iter().copied().filter(|f| f.preset().group >= 5).collect();
+        for (i, &field) in batch.iter().enumerate() {
+            if i % 2 == 0 {
+                s.handle(UiEvent::AddFieldEquipmentRow {
+                    field,
+                    description: String::new(),
+                    quantity: 1,
+                    section: None,
+                });
+                if field.preset().kind == RequirementKind::SafetyEquipment {
+                    assert!(s.structure_change.is_some(), "confirm the new safety requirement");
+                    s.handle(UiEvent::ConfirmStructureChange);
+                }
+                let row = s
+                    .requirement_rows()
+                    .into_iter()
+                    .find(|r| r.field_device == Some(field))
+                    .unwrap_or_else(|| panic!("{field:?}: {:?}", s.message));
+                s.place_equipment(
+                    EquipmentSource::Existing { id: row.key },
+                    Point::new(40.0 + (i % 6) as f64 * 46.0, 40.0 + (i / 6) as f64 * 55.0),
+                );
+            } else {
+                s.place_equipment(
+                    EquipmentSource::NewField { field },
+                    Point::new(40.0 + (i % 6) as f64 * 46.0, 40.0 + (i / 6) as f64 * 55.0),
+                );
+            }
+            if field.preset().kind == RequirementKind::SafetyEquipment {
+                assert!(s.structure_change.is_some(), "confirm placement of the safety device");
+                s.handle(UiEvent::ConfirmStructureChange);
+            }
+        }
+        let rows = s.requirement_rows();
+        assert_eq!(rows.len(), 18);
+        for field in batch {
+            let r = rows.iter().find(|r| r.field_device == Some(field)).unwrap();
+            assert_eq!(r.description, field.preset().label);
+            assert_eq!((r.placed, r.devices.len(), r.can_place), (1, 1, false));
+        }
+        assert!(s.editor().project().terminals.is_empty());
+        assert!(s.editor().project().bridges.is_empty());
+        assert!(s.editor().project().undrawn.is_empty());
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.requirement_rows(), rows);
     }
 
     #[test]

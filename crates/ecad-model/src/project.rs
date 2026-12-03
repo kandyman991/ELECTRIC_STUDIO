@@ -203,6 +203,9 @@ pub struct Device {
     /// again after every edit, refresh and reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::product::Selection>,
+    /// User-entered motor data, independent of catalogue approval and actual wiring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motor_nameplate: Option<crate::motor_ratings::MotorNameplate>,
 }
 
 impl Device {
@@ -216,6 +219,7 @@ impl Device {
             section: None,
             location: None,
             selection: None,
+            motor_nameplate: None,
         }
     }
 }
@@ -494,9 +498,17 @@ pub struct Cable {
     /// Number of cores.
     #[serde(default)]
     pub cores: u32,
+    /// Optional common size in mm². An assigned wire may specify a different size.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub core_size: String,
     /// The cable has a shield (drawn as SCH).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shielded: bool,
+}
+
+pub fn valid_conductor_size(value: &str) -> bool {
+    value.is_empty()
+        || (value.len() <= 64 && value.replace(',', ".").parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0))
 }
 
 /// Refuse a value carrying a NaN or infinite number (a coordinate, a size).
@@ -648,6 +660,10 @@ pub enum Command {
         id: DeviceId,
         description: String,
     },
+    SetMotorNameplate {
+        id: DeviceId,
+        nameplate: Option<crate::motor_ratings::MotorNameplate>,
+    },
     Place(Function),
     /// Internal history inverse: restore a drawing, the exact records of the terminals it
     /// affected, and exactly the bridges touching those terminals.
@@ -790,6 +806,11 @@ pub enum Command {
     SetLayoutSymbol {
         item: PanelItemId,
         symbol: Option<SymbolId>,
+    },
+
+    SetMachineBlockSize {
+        item: PanelItemId,
+        size: Option<crate::panel::MachineBlockSize>,
     },
     /// Set or clear a cable's route and entered lengths (M15). Never changes a wire, a core or
     /// the cable itself.
@@ -1150,6 +1171,8 @@ pub enum ModelError {
     /// Engineering edits are closed (S1, D40): an as-built baseline exists and no modification
     /// package is open.
     #[error("{0}")]
+    MotorRating(String),
+    #[error("{0}")]
     Locked(String),
 }
 
@@ -1209,6 +1232,9 @@ pub struct Project {
     /// Purely graphical overrides for machine workspace blocks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layout_symbols: BTreeMap<PanelItemId, SymbolId>,
+    /// Custom overview outlines, kept separate from physical product dimensions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub machine_block_sizes: BTreeMap<PanelItemId, crate::panel::MachineBlockSize>,
     /// Cable routes on machine layouts and entered cable lengths (M15), by cable;
     /// `cable-routes.json`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2251,6 +2277,12 @@ impl Project {
                 if self.devices.contains_key(&d.id) {
                     return Err(ModelError::DuplicateId(d.id.0));
                 }
+                if let Some(nameplate) = &d.motor_nameplate {
+                    nameplate.validate()?;
+                    if nameplate.is_empty() {
+                        return Err(ModelError::MotorRating("An empty nameplate is not a saved record.".into()));
+                    }
+                }
                 self.check_part_refs(&d.parts)?;
                 self.check_tag(&d.tag, d.section, None)?;
                 self.check_assignment(d.section, d.location)?;
@@ -2301,6 +2333,17 @@ impl Project {
                 let d = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
                 let old = std::mem::replace(&mut d.description, description);
                 Ok(Command::SetDescription { id, description: old })
+            }
+            Command::SetMotorNameplate { id, nameplate } => {
+                if let Some(ratings) = &nameplate {
+                    ratings.validate()?;
+                    if ratings.is_empty() {
+                        return Err(ModelError::MotorRating("An empty nameplate is not a saved record.".into()));
+                    }
+                }
+                let device = self.devices.get_mut(&id).ok_or(ModelError::NoDevice(id))?;
+                let old = std::mem::replace(&mut device.motor_nameplate, nameplate);
+                Ok(Command::SetMotorNameplate { id, nameplate: old })
             }
             Command::Place(f) => {
                 finite(&f)?;
@@ -2823,10 +2866,11 @@ impl Project {
                 let previous = &self.panel_items[&item.id];
                 if (previous.page != item.page || previous.kind != item.kind)
                     && (self.planned_paths.values().any(|p| p.from == item.id || p.to == item.id)
-                        || self.layout_symbols.contains_key(&item.id))
+                        || self.layout_symbols.contains_key(&item.id)
+                        || self.machine_block_sizes.contains_key(&item.id))
                 {
                     return Err(ModelError::Layout(
-                        "Remove attached planned paths and symbol overrides before changing the block identity.".into(),
+                        "Remove attached paths and layout overrides before changing the block identity.".into(),
                     ));
                 }
                 let slot = self.panel_items.get_mut(&item.id).ok_or(ModelError::NoPanelItem(item.id))?;
@@ -2837,12 +2881,16 @@ impl Project {
                 let attached: Vec<_> =
                     self.planned_paths.values().filter(|path| path.from == id || path.to == id).map(|p| p.id).collect();
                 let symbol = self.layout_symbols.remove(&id);
-                if attached.is_empty() && symbol.is_none() {
+                let size = self.machine_block_sizes.remove(&id);
+                if attached.is_empty() && symbol.is_none() && size.is_none() {
                     return Ok(Command::AddPanelItem(item));
                 }
                 let mut undo = vec![Command::AddPanelItem(item)];
                 if symbol.is_some() {
                     undo.push(Command::SetLayoutSymbol { item: id, symbol });
+                }
+                if size.is_some() {
+                    undo.push(Command::SetMachineBlockSize { item: id, size });
                 }
                 undo.extend(
                     attached.into_iter().filter_map(|id| self.planned_paths.remove(&id)).map(Command::AddPlannedPath),
@@ -2881,6 +2929,16 @@ impl Project {
                 };
                 Ok(Command::SetLayoutSymbol { item, symbol: old })
             }
+            Command::SetMachineBlockSize { item, size } => {
+                let old = match size {
+                    Some(size) => {
+                        self.check_machine_block_size(item, size)?;
+                        self.machine_block_sizes.insert(item, size)
+                    }
+                    None => self.machine_block_sizes.remove(&item),
+                };
+                Ok(Command::SetMachineBlockSize { item, size: old })
+            }
             Command::SetCableRoute { cable, route } => self.set_cable_route(cable, route),
             Command::AddBox(b) => {
                 finite(&b)?;
@@ -2903,7 +2961,7 @@ impl Project {
                 Ok(Command::AddBox(b))
             }
             Command::AddCable(cable) => {
-                let cable = Cable { tag: cable.tag.trim().to_owned(), ..cable };
+                let cable = Cable { tag: cable.tag.trim().into(), core_size: cable.core_size.trim().into(), ..cable };
                 self.check_cable(&cable)?;
                 if self.cables.contains_key(&cable.id) {
                     return Err(ModelError::DuplicateId(cable.id.0));
@@ -2913,7 +2971,7 @@ impl Project {
                 Ok(Command::RemoveCable(id))
             }
             Command::UpdateCable(cable) => {
-                let cable = Cable { tag: cable.tag.trim().to_owned(), ..cable };
+                let cable = Cable { tag: cable.tag.trim().into(), core_size: cable.core_size.trim().into(), ..cable };
                 self.check_cable(&cable)?;
                 let slot = self.cables.get_mut(&cable.id).ok_or(ModelError::NoCable(cable.id))?;
                 Ok(Command::UpdateCable(std::mem::replace(slot, cable)))
@@ -3507,11 +3565,12 @@ impl Project {
             }
         }
         if panel.kind != LayoutKind::Machine
-            && self.panel_items_on(page).iter().any(|i| self.layout_symbols.contains_key(&i.id))
+            && self
+                .panel_items_on(page)
+                .iter()
+                .any(|i| self.layout_symbols.contains_key(&i.id) || self.machine_block_sizes.contains_key(&i.id))
         {
-            return Err(ModelError::Layout(
-                "Remove workspace symbol overrides before changing the layout type.".into(),
-            ));
+            return Err(ModelError::Layout("Remove workspace overrides before changing the layout type.".into()));
         }
         for path in self.planned_paths_on(page) {
             if panel.kind != LayoutKind::Machine || !path.waypoints.iter().all(|&p| panel.contains_plan_point(p)) {
@@ -3613,6 +3672,9 @@ impl Project {
         }
         if self.cables.values().any(|c| c.id != cable.id && c.tag == cable.tag) {
             return Err(ModelError::DuplicateTag(cable.tag.clone()));
+        }
+        if !valid_conductor_size(&cable.core_size) {
+            return Err(ModelError::Layout("Enter a positive cable core size in mm², or leave it blank.".into()));
         }
         self.check_available(&crate::numbering::Identifier::Cable { tag: cable.tag.clone() })?;
         Ok(())

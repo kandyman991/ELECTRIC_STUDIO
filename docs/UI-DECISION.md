@@ -151,3 +151,65 @@ explicit internal bridges. Inter-terminal jumpers are listed beneath their strip
 side to inspect all of its connections, prepare a wire, or stage a label change. Changing
 a label preserves the terminal IDs and wire endpoints. The diagram is electrical, not
 a physical-scale rendering of the enclosure, and adds no project format.
+
+### Field devices in the Machine workspace
+
+**+ Field device…** groups the first batch of planning types by function: motors
+and motion, detection, actuators, operator stations, and field wiring. Each
+uses an overview pictogram, not a standardized schematic symbol or a product
+footprint. Existing manual symbol selections take precedence. Placement and
+the **Equipment list** share a requirement and a linked device; a placed
+passive junction box remains a location and is listed without inventing a
+second device or requirement.
+
+Selecting a device in **Terminals & wiring** shows its real pins and
+connections. Where available, **Start with …** offers editable *functional*
+labels before adding pins. Pin numbers, ratings, internal contacts, and
+mating links are never inferred; use the actual manufacturer's drawings to
+enter them. Blank/manual setup supports custom connectors, operator boxes,
+distribution boxes, and other variants. A listed emergency stop is a
+planning device, not a validated safety function.
+
+Use **Cables** to give a real cable its type, core count, common conductor
+size and shield flag. Connect a named/numbered core between two specific
+pins or feed-through sides; it uses the cable size by default, with an
+optional per-wire override. Changing the cable default never rewrites
+existing assignments. Projects that save a physical cable's common size
+use format 13 and retain the previous project files in an upgrade backup. Planning path metadata is independent and does not create a cable
+or wiring. The terminal diagram shows only real connections.
+
+The second batch adds **Process instruments**, **Machine safety**, and
+**Auxiliary equipment** to the same picker. RTD, load cell, weighing
+transmitter, and light curtain offer alternate editable label sets. Each
+preset describes only a planning block: no electrical ratings or wiring
+are implied, and the safety entries do not approve a safety function or
+declare a product compatible. The preset name is excluded from product
+compatibility inputs. Batch-two presets need no new file format.
+
+Right-click a Machine component, cabinet, or junction box and choose **Edit
+name, tag and size…**. Name changes update the underlying device or enclosure;
+if several units share a row, their individual names do not overwrite that
+shared equipment name. Tag changes keep their existing impact review. A custom
+outline changes the drawing, hit target and route endpoints without changing
+catalogue dimensions or electrical connections. Turning the override off
+restores the automatic outline. Saving a custom outline uses format 14 and
+keeps the previous files in an upgrade backup.
+
+Right-click a motor in Machine or on a schematic and choose **Motor ratings…**.
+The Equipment list links to the same editor for each placed or linked motor.
+Enter power in kW and as many paired nameplate rows as needed (V, A, Star/Delta
+or unspecified, optional cos φ, Hz and rpm). Choose the whole operating row,
+or leave it unselected. The choice is separate from the nameplate and does
+not change terminal bridges, wiring, catalogue verification, or the shared
+requirement row. Editing these values does not establish that a rating is
+suitable for the actual installation. The nameplate is stored on the device
+and first saving it uses project format 15 with a recoverable backup.
+
+To create a wire without opening the inspector first, right-click one block
+and choose **Connect from here…**, then pick its pin. Right-click the destination
+and choose **Connect to here…**. Select the destination pin or exact side of a
+feed-through, optionally choose a real cable and its core, then connect.
+The menus use the same pin identities, cable-core checks, and undoable
+wire records as **Terminals & wiring**. **Cancel connection** clears the
+armed source. Components with no pins need pins or a terminal strip first.
+This shortcut does not add a new file format or turn a planned path into a wire.

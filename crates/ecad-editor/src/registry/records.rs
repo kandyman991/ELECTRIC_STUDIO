@@ -469,7 +469,7 @@ pub(super) const ADD_CABLE_EXACT: Def = Def {
     args: &[Arg {
         name: "record",
         kind: Kind::Structured(
-            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},"kind":{"type":"string"},"cores":{"type":"integer","minimum":0},"shielded":{"type":"boolean"}},"required":["id","tag"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},"kind":{"type":"string"},"cores":{"type":"integer","minimum":0},"shielded":{"type":"boolean"},"core_size":{"type":"string","maxLength":64}},"required":["id","tag"],"additionalProperties":false}"#,
         ),
         required: true,
         description: "Typed engineering record. Ids are UUIDs; references must resolve in the proposal's project.",

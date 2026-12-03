@@ -70,8 +70,12 @@ use std::path::{Path, PathBuf};
 
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
 /// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
-/// functional module instances (M16), format 10 native CAD geometry (C0).
-pub const FORMAT: u32 = 12;
+/// functional module instances (M16), format 10 native CAD geometry (C0), and
+/// format 13 an optional common size on a physical cable.
+pub const FORMAT: u32 = 15;
+pub const FORMAT_MOTOR_RATINGS: u32 = 15;
+pub const FORMAT_MACHINE_BLOCK_SIZES: u32 = 14;
+pub const FORMAT_CABLE_CORE_SIZE: u32 = 13;
 pub const FORMAT_WORKSPACE_DETAILS: u32 = 12;
 pub const FORMAT_PLANNED_PATHS: u32 = 11;
 pub const FORMAT_CAD: u32 = 10;
@@ -133,7 +137,13 @@ fn uses_workspace_details(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if uses_workspace_details(project) {
+    let minimum = if project.devices.values().any(|d| d.motor_nameplate.is_some()) {
+        FORMAT_MOTOR_RATINGS
+    } else if !project.machine_block_sizes.is_empty() {
+        FORMAT_MACHINE_BLOCK_SIZES
+    } else if project.cables.values().any(|c| !c.core_size.is_empty()) {
+        FORMAT_CABLE_CORE_SIZE
+    } else if uses_workspace_details(project) {
         FORMAT_WORKSPACE_DETAILS
     } else if !project.planned_paths.is_empty() {
         FORMAT_PLANNED_PATHS
@@ -308,6 +318,8 @@ struct DeviceFile {
     /// M9 (format 3): its design definition and selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selection: Option<ecad_model::product::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motor_nameplate: Option<ecad_model::motor_ratings::MotorNameplate>,
 }
 
 /// `structure.json` (M8): written only when the project has sections, locations or a
@@ -375,6 +387,7 @@ impl DeviceFile {
             section: d.section,
             location: d.location,
             selection: d.selection.clone(),
+            motor_nameplate: d.motor_nameplate.clone(),
         }
     }
 
@@ -396,6 +409,7 @@ impl DeviceFile {
             section: self.section,
             location: self.location,
             selection: self.selection,
+            motor_nameplate: self.motor_nameplate,
             ..Device::new(self.id, &self.tag, &self.description)
         }
     }
@@ -431,6 +445,8 @@ struct PageFile {
     planned_paths: Vec<ecad_model::PlannedCablePath>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     layout_symbols: std::collections::BTreeMap<ecad_model::PanelItemId, SymbolId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    machine_block_sizes: std::collections::BTreeMap<ecad_model::PanelItemId, ecad_model::panel::MachineBlockSize>,
     /// Native CAD annotations (format 10, C0), in rendering order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<ecad_model::cad::Annotation>,
@@ -518,6 +534,32 @@ fn symbol_file_name(id: &str) -> Result<String> {
 
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    for d in project.devices.values() {
+        if let Some(ratings) = &d.motor_nameplate {
+            if format < FORMAT_MOTOR_RATINGS || ratings.is_empty() {
+                return Err(ProjectError::Canonical {
+                    path: PathBuf::from("devices.json"),
+                    reason: "a motor nameplate must be nonempty and saved in format 15 or newer".into(),
+                });
+            }
+            ratings.validate().map_err(model(Path::new("devices.json")))?;
+        }
+    }
+    if format < FORMAT_MACHINE_BLOCK_SIZES && !project.machine_block_sizes.is_empty() {
+        return Err(ProjectError::Canonical {
+            path: PathBuf::from("pages"),
+            reason: "machine layout block sizes require format 14".into(),
+        });
+    }
+    for (&id, &size) in &project.machine_block_sizes {
+        project.check_machine_block_size(id, size).map_err(model(Path::new("pages")))?;
+    }
+    if format < FORMAT_CABLE_CORE_SIZE && project.cables.values().any(|c| !c.core_size.is_empty()) {
+        return Err(ProjectError::Canonical {
+            path: PathBuf::from("cables.json"),
+            reason: "a cable with a saved core size requires format 13".into(),
+        });
+    }
     if format < FORMAT_WORKSPACE_DETAILS && uses_workspace_details(project) {
         return Err(ProjectError::Canonical {
             path: PathBuf::from("pages"),
@@ -712,6 +754,11 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
                 .into_iter()
                 .filter_map(|item| project.layout_symbols.get(&item.id).map(|s| (item.id, s.clone())))
                 .collect(),
+            machine_block_sizes: project
+                .panel_items_on(*page)
+                .into_iter()
+                .filter_map(|item| project.machine_block_sizes.get(&item.id).map(|&size| (item.id, size)))
+                .collect(),
             annotations: project.annotations_on(*page).into_iter().cloned().collect(),
         };
         let name = format!("pages/{}.json", page.0);
@@ -870,6 +917,9 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_MOTOR_RATINGS => ".ecad/backup-before-format-15",
+        FORMAT_MACHINE_BLOCK_SIZES => ".ecad/backup-before-format-14",
+        FORMAT_CABLE_CORE_SIZE => ".ecad/backup-before-format-13",
         FORMAT_WORKSPACE_DETAILS => ".ecad/backup-before-format-12",
         FORMAT_PLANNED_PATHS => ".ecad/backup-before-format-11",
         FORMAT_CAD => ".ecad/backup-before-format-10",
@@ -959,6 +1009,9 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_MOTOR_RATINGS => "motor nameplate and operating ratings",
+        FORMAT_MACHINE_BLOCK_SIZES => "custom machine block sizes",
+        FORMAT_CABLE_CORE_SIZE => "physical cable core sizes",
         FORMAT_WORKSPACE_DETAILS => "machine layout symbol overrides and planned cable details",
         FORMAT_PLANNED_PATHS => "planned machine cable paths",
         FORMAT_CAD => "native CAD geometry",
@@ -1183,6 +1236,12 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
     let path = dir.join("cables.json");
     if path.exists() {
         for c in read_json::<Vec<Cable>>(&path)? {
+            if head.format < FORMAT_CABLE_CORE_SIZE && !c.core_size.is_empty() {
+                return Err(ProjectError::Canonical {
+                    path,
+                    reason: "a cable with a saved core size requires format 13".into(),
+                });
+            }
             project.apply(Command::AddCable(c)).map_err(model(&path))?;
         }
     }
@@ -1195,6 +1254,10 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
 
     let path = dir.join("devices.json");
     let records = read_json::<Vec<DeviceFile>>(&path)?;
+    if head.format < FORMAT_MOTOR_RATINGS && records.iter().any(|d| d.motor_nameplate.is_some()) {
+        return Err(ProjectError::Canonical { path, reason: "motor ratings require format 15".into() });
+    }
+
     let mut device_ids = std::collections::BTreeSet::new();
     for d in &records {
         if !device_ids.insert(d.id) {
@@ -1349,6 +1412,15 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
                 });
             }
             project.apply(Command::SetLayoutSymbol { item, symbol: Some(symbol) }).map_err(model(&path))?;
+        }
+        for (item, size) in file.machine_block_sizes {
+            if head.format < FORMAT_MACHINE_BLOCK_SIZES || project.panel_items.get(&item).map(|p| p.page) != Some(id) {
+                return Err(ProjectError::Canonical {
+                    path: path.clone(),
+                    reason: "workspace block size is in the wrong page or format".into(),
+                });
+            }
+            project.apply(Command::SetMachineBlockSize { item, size: Some(size) }).map_err(model(&path))?;
         }
         // A drawing behind the page; projects saved before M6c have none.
         let underlay = dir.join("underlays").join(format!("{}.json", id.0));
@@ -1946,6 +2018,31 @@ mod tests {
         assert_eq!(q.parts_numbered("EX-CT-24DC").len(), 2);
         // No M9 data: written as format 2, readable by older versions (D45).
         assert_eq!(format_of(dir.path()).unwrap(), FORMAT_BASE);
+    }
+
+    #[test]
+    fn only_a_saved_physical_cable_size_requires_format_13() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = ecad_model::sample::start_circuit().unwrap();
+        save(&p, dir.path()).unwrap();
+        let original_format = format_of(dir.path()).unwrap();
+        assert!(original_format <= FORMAT_WORKSPACE_DETAILS);
+        let id = ecad_model::CableId::new();
+        let cable = Cable {
+            id,
+            tag: "-TEST-CABLE".into(),
+            kind: "Fixture cable".into(),
+            cores: 4,
+            shielded: true,
+            core_size: "1,5".into(),
+        };
+        assert!(p.apply(Command::AddCable(Cable { core_size: "-2".into(), ..cable.clone() })).is_err());
+        p.apply(Command::AddCable(cable.clone())).unwrap();
+        assert!(render(&p, FORMAT_WORKSPACE_DETAILS).is_err());
+        save(&p, dir.path()).unwrap();
+        assert_eq!(format_of(dir.path()).unwrap(), FORMAT_CABLE_CORE_SIZE);
+        assert!(dir.path().join(".ecad/backup-before-format-13/cables.json").is_file());
+        assert_eq!(load(dir.path()).unwrap().cables[&id], cable);
     }
 
     /// D45: format 2 projects stay format 2 until M9 data is saved; then format 3, with the

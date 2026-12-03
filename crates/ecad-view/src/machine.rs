@@ -4,6 +4,8 @@ use crate::{
     Vec3, ViewError, add_circle, add_line, add_rect, add_text, cad, dash_pattern, justified, on, text, v,
 };
 use ecad_model::requirements::RequirementKind;
+use ecad_model::requirements::field_devices::{FieldDevice, FieldGlyph};
+mod field_glyphs;
 use ecad_model::structure::LocationKind;
 use ecad_model::{Graphic, LayoutKind, PageId, PanelItem, PanelItemKind, Point, Project, Role, SymbolDef};
 use std::sync::Arc;
@@ -78,9 +80,7 @@ pub(super) fn draw(
                 let Some(dev) = project.devices.get(&device) else { continue };
                 let planned =
                     project.requirements.device_links.get(&device).and_then(|id| project.requirements.items.get(id));
-                let caption = planned
-                    .map(|r| if r.description.is_empty() { format!("{:?}", r.kind) } else { r.description.clone() })
-                    .unwrap_or_else(|| dev.description.clone());
+                let caption = project.machine_device_caption(device).unwrap_or_else(|| dev.description.clone());
                 (None, planned.map(|r| r.kind), project.device_selector(device), caption)
             }
             PanelItemKind::Location { location } => {
@@ -90,7 +90,12 @@ pub(super) fn draw(
                     LocationKind::JunctionBox => "Junction box",
                     _ => "Location",
                 };
-                (Some(loc.kind), None, project.location_designation(location), label.into())
+                (
+                    Some(loc.kind),
+                    None,
+                    project.location_designation(location),
+                    if loc.description.is_empty() { label.into() } else { loc.description.clone() },
+                )
             }
             _ => continue,
         };
@@ -106,6 +111,10 @@ pub(super) fn draw(
         }
         if let Some(def) = graphic_symbol(project, item) {
             insert_symbol(d, def, centre, half * 1.65)?;
+        } else if let PanelItemKind::Device { device } = item.kind
+            && let Some(field) = FieldDevice::for_device(project, device)
+        {
+            field_glyphs::draw(d, centre, half, field.preset().glyph)?;
         } else {
             // These are view glyphs, not an inferred device type or a real size.
             match (zone_kind, planned_kind) {

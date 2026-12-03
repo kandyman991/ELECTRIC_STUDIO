@@ -272,7 +272,13 @@ impl Session {
             self.message = Some("The project changed since this was previewed: preview it again".into());
             return;
         }
+        // A confirmed connection consumes the armed source, just like immediate wiring.
+        let placed_wire = matches!(pending.commands.as_slice(), [Command::AddWire(wire)]
+            if self.machine_wire_from.is_some_and(|id| wire.from == ecad_model::Endpoint::Terminal(id)));
         let r = self.editor.run(&pending.title, pending.commands);
+        if r.is_ok() && placed_wire {
+            self.machine_wire_from = None;
+        }
         self.report(r);
         if self.message.is_none() {
             self.message = Some(match pending.info.relabelled.len() {
