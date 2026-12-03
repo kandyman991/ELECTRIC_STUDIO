@@ -19,6 +19,8 @@ ecad-reports = { workspace = true }
 ecad-project = { workspace = true }
 ecad-editor = { workspace = true }
 ecad-mcp = { path = "../../crates/ecad-mcp" }
+# The local assistant with its scripted provider (AI1).
+ecad-assist = { workspace = true, features = ["mock"] }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 tempfile = { workspace = true }

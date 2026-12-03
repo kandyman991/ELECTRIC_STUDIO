@@ -15,6 +15,7 @@ use ecad_editor::{
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 
+mod assistant;
 mod cad;
 mod geometry;
 mod modules;
@@ -90,6 +91,8 @@ struct App {
     cad_fields: cad::Fields,
     show_symbols: bool,
     geometry_fields: geometry::Fields,
+    /// The read-only local assistant (AI1).
+    assistant: assistant::Panel,
     /// The library window (M9) and its fields.
     show_library: bool,
     library_fields: LibraryFields,
@@ -509,6 +512,13 @@ impl App {
                 .clicked()
             {
                 self.show_symbols = !self.show_symbols;
+            }
+            if ui
+                .selectable_label(self.assistant.open, "Assistant")
+                .on_hover_text("A read-only assistant with a local model (Ollama): off until you turn it on for this project")
+                .clicked()
+            {
+                self.assistant.open = !self.assistant.open;
             }
             if ui
                 .selectable_label(self.show_modules, "Modules")
@@ -3102,6 +3112,15 @@ impl eframe::App for App {
             ui.separator();
             self.library(ui, &before);
         });
+        // The assistant follows the open project every frame, shown or not (AI1).
+        let dir = self.session.dir().to_owned();
+        self.assistant.tick(&ctx, &dir);
+        if self.assistant.open {
+            egui::Panel::right("assistant")
+                .resizable(true)
+                .default_size(360.0)
+                .show(ui, |ui| self.assistant_panel(ui, &before));
+        }
         egui::Panel::right("inspector").default_size(200.0).show(ui, |ui| self.inspector(ui, &before));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             let rect = self.canvas(ui);
@@ -3258,6 +3277,7 @@ fn main() -> eframe::Result {
                 show_cad: false,
                 cad_fields: Default::default(),
                 show_symbols: false,
+                assistant: Default::default(),
                 geometry_fields: Default::default(),
                 show_library: false,
                 library_fields: LibraryFields::default(),

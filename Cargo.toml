@@ -17,6 +17,8 @@ ecad-project = { path = "crates/ecad-project" }
 ecad-editor = { path = "crates/ecad-editor" }
 ecad-exchange = { path = "crates/ecad-exchange" }
 ecad-isolation = { path = "crates/ecad-isolation" }
+# The local assistant (AI1): an optional consumer of the registry, never a source of truth.
+ecad-assist = { path = "crates/ecad-assist" }
 # float_roundtrip: saved coordinates read back exactly (projects compare equal after a round trip).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 eframe = "0.37"

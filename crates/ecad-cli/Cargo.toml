@@ -25,6 +25,7 @@ ecad-view = { workspace = true }
 ecad-reports = { workspace = true }
 ecad-exchange = { workspace = true }
 ecad-editor = { workspace = true }
+ecad-assist = { workspace = true }
 ecad-rules = { workspace = true }
 ecad-project = { workspace = true }
 serde_json = { workspace = true }

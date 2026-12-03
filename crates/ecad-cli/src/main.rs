@@ -3,6 +3,7 @@
 //! Exit codes: 0 done; 1 `check` found errors (or, with `--strict`, warnings); 2 the command
 //! couldn't run (bad arguments, a project that doesn't load, a file that can't be written).
 
+mod assist;
 mod library;
 mod lifecycle;
 
@@ -26,6 +27,15 @@ usage:
       resolves a bare definition's pinned templates from a circuit library (missing or
       different digests are refused). Instantiate with `ecad run <dir> instantiate_module
       record=@<record.json>` (a structured argument may be read from a file with @).
+  ecad assist status [--endpoint <url>] [--json]
+  ecad assist enable|disable <project-dir> [--model <name>] [--endpoint <url>] [--exclude <list>]
+  ecad assist ask <project-dir> <question…> [--model <name>] [--endpoint <url>] [--json]
+      The read-only local assistant (AI1) with an Ollama on this computer (loopback only;
+      Electric Studio never installs Ollama or downloads models). `enable` is your explicit
+      choice for one project folder, kept in your own settings, not in the project; --exclude
+      sets what is never given to a model (customer,plant,notes,people or none; default
+      customer,plant,notes). `ask` answers from the project's read-only queries only and
+      never changes anything; queries and refusals are listed on stderr.
   ecad check <project-dir> [--json] [--strict] [--release]
       Summarise the project and list its errors and warnings.
       --json    print the result as JSON instead
@@ -364,6 +374,9 @@ struct Args {
     only: Option<String>,
     units: Option<String>,
     scale: Option<String>,
+    model: Option<String>,
+    endpoint: Option<String>,
+    exclude: Option<String>,
     accept_conversion: bool,
     apply: bool,
     note: Option<String>,
@@ -371,6 +384,15 @@ struct Args {
     title: Option<String>,
     rationale: Option<String>,
     release: bool,
+}
+
+fn assist_options(a: &Args) -> assist::Options<'_> {
+    assist::Options {
+        json: a.json,
+        model: a.model.as_deref(),
+        endpoint: a.endpoint.as_deref(),
+        exclude: a.exclude.as_deref(),
+    }
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -381,6 +403,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         only: None,
         units: None,
         scale: None,
+        model: None,
+        endpoint: None,
+        exclude: None,
         accept_conversion: false,
         apply: false,
         note: None,
@@ -405,6 +430,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--release" => out.release = true,
             "--only" => out.only = Some(it.next().ok_or("--only needs a list, e.g. --only pdf,reports")?.clone()),
             "--scale" => out.scale = Some(it.next().ok_or("--scale needs a factor")?.clone()),
+            "--model" => out.model = Some(it.next().ok_or("--model needs a model name")?.clone()),
+            "--endpoint" => {
+                out.endpoint =
+                    Some(it.next().ok_or("--endpoint needs an address, e.g. http://127.0.0.1:11434")?.clone())
+            }
+            "--exclude" => {
+                out.exclude =
+                    Some(it.next().ok_or("--exclude needs a list: customer,plant,notes,people or none")?.clone())
+            }
             "--units" => out.units = Some(it.next().ok_or("--units needs a unit: mm, cm, m, inch or feet")?.clone()),
             flag if flag.starts_with("--") => return Err(format!("unknown option `{flag}`")),
             _ => out.positional.push(a.clone()),
@@ -522,6 +556,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             (a.only.is_some(), "--only"),
             (a.units.is_some(), "--units"),
             (a.scale.is_some(), "--scale"),
+            (a.model.is_some(), "--model"),
+            (a.endpoint.is_some(), "--endpoint"),
+            (a.exclude.is_some(), "--exclude"),
             (a.apply, "--apply"),
             (a.note.is_some(), "--note"),
         ] {
@@ -795,6 +832,18 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             flags(&["--json"])?;
             docs_status(Path::new(dir), a.json)
         }
+        ["assist", "status"] => {
+            flags(&["--json", "--endpoint"])?;
+            assist::status(&assist_options(&a))
+        }
+        ["assist", which @ ("enable" | "disable"), dir] => {
+            flags(&["--model", "--endpoint", "--exclude"])?;
+            assist::set(dir, *which == "enable", &assist_options(&a))
+        }
+        ["assist", "ask", dir, question @ ..] if !question.is_empty() => {
+            flags(&["--json", "--model", "--endpoint"])?;
+            assist::ask(dir, &question.join(" "), &assist_options(&a))
+        }
         ["operations"] => {
             flags(&["--json"])?;
             operations(a.json)
@@ -978,6 +1027,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 "run",
                 "structure",
                 "operations",
+                "assist",
                 "prepare",
                 "proposals",
                 "preview",

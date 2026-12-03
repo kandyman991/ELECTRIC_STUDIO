@@ -1248,6 +1248,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "ecad-acceptance"
 version = "0.0.1"
 dependencies = [
+ "ecad-assist",
  "ecad-editor",
  "ecad-exchange",
  "ecad-mcp",
@@ -1268,6 +1269,7 @@ dependencies = [
 name = "ecad-app"
 version = "0.0.1"
 dependencies = [
+ "ecad-assist",
  "ecad-editor",
  "ecad-model",
  "ecad-view",
@@ -1275,6 +1277,21 @@ dependencies = [
  "rfd",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "ecad-assist"
+version = "0.0.1"
+dependencies = [
+ "ecad-assist",
+ "ecad-editor",
+ "ecad-model",
+ "ecad-project",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1295,6 +1312,7 @@ dependencies = [
 name = "ecad-cli"
 version = "0.0.1"
 dependencies = [
+ "ecad-assist",
  "ecad-editor",
  "ecad-exchange",
  "ecad-isolation",

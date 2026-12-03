@@ -1,0 +1,28 @@
+[package]
+name = "ecad-assist"
+description = "Electric Studio's local assistant (AI1): a read-only consumer of the engineering registry with a minimal provider interface and a loopback-only Ollama provider."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The deterministic scripted provider, for tests of this crate and of its users (acceptance).
+mock = []
+
+[dependencies]
+ecad-model = { workspace = true }
+ecad-editor = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+# Its own scripted provider, for the integration tests.
+ecad-assist = { path = ".", features = ["mock"] }
+tempfile = { workspace = true }
+ecad-project = { workspace = true }
+
+[lints]
+workspace = true
