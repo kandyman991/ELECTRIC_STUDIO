@@ -47,6 +47,8 @@ struct App {
     /// Side-panel edit buffers, reset when the selection changes.
     fields: Fields,
     page_fields: PageFields,
+    /// Focus the selected object's first inspector field after a context-menu request.
+    focus_selection_properties: bool,
     /// The shown page's underlay placement being edited: (key, x, y, scale).
     underlay_fields: (Option<String>, f64, f64, f64),
     /// Units for the next underlay import: `None` takes the file's own.
@@ -182,13 +184,24 @@ struct StructureFields {
     renames: std::collections::BTreeMap<String, String>,
 }
 
-/// Edit buffers for the current page's number and content.
+/// Page edits are drafts until explicitly applied. Keep them while switching sheets,
+/// but never carry them into a different project.
 #[derive(Default)]
 struct PageFields {
-    key: Option<String>,
+    project: PathBuf,
+    drafts: std::collections::BTreeMap<ecad_model::PageId, PageDraft>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PageText {
     name: String,
     description: String,
     subtitle: String,
+}
+
+struct PageDraft {
+    original: PageText,
+    edited: PageText,
 }
 
 /// Edit buffer of one cable row.
@@ -604,6 +617,7 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui, frame: &Frame) {
         ui.heading("Selection");
+        let focus_properties = std::mem::take(&mut self.focus_selection_properties);
         let key = frame.selection.as_ref().map(|sel| match sel {
             SelectionInfo::Device { device_id, tag, description, symbol, terminal, plc, .. } => {
                 format!("device {device_id:?} {tag} {description} {symbol} {terminal:?} {plc:?}")
@@ -706,7 +720,11 @@ impl App {
                     }
                 }
                 ui.label("Device tag");
-                if ui.text_edit_singleline(&mut self.fields.tag).lost_focus() && self.fields.tag.trim() != tag {
+                let edit = ui.text_edit_singleline(&mut self.fields.tag);
+                if focus_properties {
+                    edit.request_focus();
+                }
+                if edit.lost_focus() && self.fields.tag.trim() != tag {
                     events.push(UiEvent::Rename { tag: self.fields.tag.clone() });
                 }
                 ui.label("Description");
@@ -951,6 +969,9 @@ impl App {
             }) => {
                 ui.label("Wire number");
                 let edit = ui.text_edit_singleline(&mut self.fields.number);
+                if focus_properties {
+                    edit.request_focus();
+                }
                 if edit.lost_focus() && self.fields.number.trim() != number.as_deref().unwrap_or("") {
                     events.push(UiEvent::NumberWire { number: self.fields.number.clone() });
                 }
@@ -1449,32 +1470,58 @@ impl App {
         self.underlay(ui, frame, &mut events);
         ui.separator();
         if let Some(current) = frame.pages.iter().find(|p| p.id == frame.page) {
-            let key = Some(format!("{:?} {} {} {}", current.id, current.name, current.description, current.subtitle));
-            if key != self.page_fields.key {
-                self.page_fields = PageFields {
-                    key,
-                    name: current.name.clone(),
-                    description: current.description.clone(),
-                    subtitle: current.subtitle.clone(),
-                };
+            let fields = &mut self.page_fields;
+            if fields.project != self.session.dir() {
+                fields.project = self.session.dir().to_owned();
+                fields.drafts.clear();
             }
+            fields.drafts.retain(|id, _| frame.pages.iter().any(|page| page.id == *id));
+            let original = PageText {
+                name: current.name.clone(),
+                description: current.description.clone(),
+                subtitle: current.subtitle.clone(),
+            };
+            let draft = fields
+                .drafts
+                .entry(current.id)
+                .or_insert_with(|| PageDraft { original: original.clone(), edited: original.clone() });
+            // Undo, redo, or another editor command can change the source of a draft.
+            if draft.original != original {
+                *draft = PageDraft { original: original.clone(), edited: original };
+            }
+
             ui.label("Page number");
-            if ui.text_edit_singleline(&mut self.page_fields.name).lost_focus()
-                && self.page_fields.name.trim() != current.name
-            {
-                events.push(UiEvent::RenamePage { name: self.page_fields.name.clone() });
-            }
+            let number = ui.text_edit_singleline(&mut draft.edited.name);
             ui.label("Page content");
-            if ui.text_edit_singleline(&mut self.page_fields.description).lost_focus()
-                && self.page_fields.description.trim() != current.description
-            {
-                events.push(UiEvent::DescribePage { text: self.page_fields.description.clone() });
-            }
+            let description = ui.text_edit_singleline(&mut draft.edited.description);
             ui.label("Second line").on_hover_text("Printed under the page content, e.g. in a second language");
-            if ui.text_edit_singleline(&mut self.page_fields.subtitle).lost_focus()
-                && self.page_fields.subtitle.trim() != current.subtitle
-            {
-                events.push(UiEvent::SubtitlePage { text: self.page_fields.subtitle.clone() });
+            let subtitle = ui.text_edit_singleline(&mut draft.edited.subtitle);
+            let changed = draft.edited.name.trim() != draft.original.name
+                || draft.edited.description.trim() != draft.original.description
+                || draft.edited.subtitle.trim() != draft.original.subtitle;
+            let enter = [number, description, subtitle].iter().any(egui::Response::lost_focus)
+                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let (mut apply, mut reset) = (false, false);
+            ui.horizontal(|ui| {
+                apply = ui
+                    .add_enabled(changed, egui::Button::new("Apply page details"))
+                    .on_hover_text("Update the page and title block; use Save to write the project to disk")
+                    .clicked();
+                reset = ui.add_enabled(changed, egui::Button::new("Reset")).clicked();
+            });
+            if reset {
+                draft.edited = draft.original.clone();
+            } else if changed && (apply || enter) {
+                events.push(UiEvent::ApplyPageDetails {
+                    page: current.id,
+                    name: draft.edited.name.clone(),
+                    description: draft.edited.description.clone(),
+                    subtitle: draft.edited.subtitle.clone(),
+                });
+                ui.ctx().request_repaint();
+            }
+            if !changed || reset {
+                fields.drafts.remove(&current.id);
             }
             ui.small("PageUp / PageDown switch pages.");
         }
@@ -2905,7 +2952,71 @@ impl App {
         for ev in events {
             self.send(ev);
         }
+        if !self.session.editor().on_layout_page() && matches!(self.session.editor().tool(), ecad_editor::Tool::Select)
+        {
+            if response.secondary_clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.send(UiEvent::SelectSchematicContext {
+                    x: f64::from(pos.x - rect.min.x),
+                    y: f64::from(pos.y - rect.min.y),
+                });
+            }
+            response.context_menu(|ui| self.schematic_context_menu(ui));
+        }
         rect
+    }
+
+    fn schematic_context_menu(&mut self, ui: &mut egui::Ui) {
+        let frame = self.panels_frame();
+        let mut action = None;
+        match frame.selection {
+            Some(SelectionInfo::Device { tag, .. }) => {
+                ui.strong(tag);
+                if ui.button("Edit properties").clicked() {
+                    self.focus_selection_properties = true;
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+                if ui.button("Rotate").clicked() {
+                    action = Some(UiEvent::Key { key: KeyName::Rotate });
+                }
+                if ui.button("Mirror").clicked() {
+                    action = Some(UiEvent::Key { key: KeyName::Mirror });
+                }
+                if ui.button("Delete symbol").clicked() {
+                    action = Some(UiEvent::Key { key: KeyName::Delete });
+                }
+            }
+            Some(SelectionInfo::Wire { number, bent, .. }) => {
+                ui.strong(number.map_or_else(|| "Wire".into(), |n| format!("Wire {n}")));
+                if ui.button("Edit properties").clicked() {
+                    self.focus_selection_properties = true;
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+                if ui.add_enabled(bent, egui::Button::new("Reset wire bend")).clicked() {
+                    action = Some(UiEvent::StraightenWire);
+                }
+                if ui.button("Delete wire").clicked() {
+                    action = Some(UiEvent::Key { key: KeyName::Delete });
+                }
+            }
+            Some(SelectionInfo::Box { .. }) => {
+                if ui.button("Delete location box").clicked() {
+                    action = Some(UiEvent::Key { key: KeyName::Delete });
+                }
+            }
+            None | Some(SelectionInfo::PanelItem { .. }) => {
+                if ui.button("Fit page").clicked() {
+                    action = Some(UiEvent::Fit);
+                }
+            }
+        }
+        if let Some(action) = action {
+            self.send(action);
+            ui.close();
+        }
     }
 }
 
@@ -3088,7 +3199,13 @@ impl eframe::App for App {
         // The first frame computed only feeds the toolbars; the canvas uses a fresh one after
         // this frame's pointer events.
         let before = self.panels_frame();
-        egui::Panel::top("tools").show(ui, |ui| self.toolbar(ui, &before));
+        egui::Panel::top("tools").show(ui, |ui| {
+            self.toolbar(ui, &before);
+            if before.workspace.is_none() {
+                ui.separator();
+                self.cad_toolbar(ui, &before);
+            }
+        });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(if before.status.is_empty() { "Ready".to_owned() } else { before.status.clone() });
@@ -3251,6 +3368,7 @@ fn main() -> eframe::Result {
                 size: Vec2::ZERO,
                 fields: Fields::default(),
                 page_fields: PageFields::default(),
+                focus_selection_properties: false,
                 underlay_fields: (None, 0.0, 0.0, 1.0),
                 underlay_units: None,
                 show_parts: false,

@@ -44,6 +44,11 @@ pub enum UiEvent {
         x: f64,
         y: f64,
     },
+    /// Right-click target selection, without the side effects of a primary click.
+    SelectSchematicContext {
+        x: f64,
+        y: f64,
+    },
     PointerDown {
         x: f64,
         y: f64,
@@ -267,6 +272,13 @@ pub enum UiEvent {
     /// The current page title's second line (e.g. in a second language).
     SubtitlePage {
         text: String,
+    },
+    /// Apply the page number and both title lines in one undoable edit.
+    ApplyPageDetails {
+        page: PageId,
+        name: String,
+        description: String,
+        subtitle: String,
     },
     /// The project name and title-block fields, as the project settings show them.
     ProjectInfo {
@@ -1197,6 +1209,10 @@ impl Session {
                     self.editor.pointer_move(p);
                 }
             }
+            UiEvent::SelectSchematicContext { x, y } => {
+                let p = self.page_point(x, y);
+                self.editor.select_schematic_context(p);
+            }
             UiEvent::PointerDown { x, y, button: Button::Middle } => self.panning = Some((x, y)),
             UiEvent::PointerUp { button: Button::Middle, .. } => self.panning = None,
             UiEvent::PointerDown { x, y, button: Button::Primary } => {
@@ -1409,6 +1425,17 @@ impl Session {
             UiEvent::SubtitlePage { text } => {
                 let r = self.editor.subtitle_page(&text);
                 self.report(r);
+            }
+            UiEvent::ApplyPageDetails { page, name, description, subtitle } => {
+                if self.editor.page() != page {
+                    self.message = Some("The displayed page changed. Apply the details on the original page.".into());
+                } else {
+                    let result = self.editor.apply_page_details(page, &name, &description, &subtitle);
+                    self.message = Some(match result {
+                        Ok(()) => "Page details applied. Save to keep the changes.".into(),
+                        Err(error) => error.to_string(),
+                    });
+                }
             }
             UiEvent::ProjectInfo { name, info } => {
                 let r = self.editor.set_project_info(&name, info);
@@ -2923,6 +2950,75 @@ mod tests {
         assert!(f.status.ends_with("-K2:A1 is not connected"), "{}", f.status);
         s.handle(UiEvent::Key { key: KeyName::Undo });
         assert_eq!(s.frame(None, [0, 0, 0]).checks.len(), before);
+    }
+
+    #[test]
+    fn schematic_context_selects_the_clicked_object_without_editing() {
+        let (_dir, mut s) = session();
+        let fingerprint = s.editor().project().content_hash().unwrap();
+        let page = s.editor().page();
+        let device = s.editor().project().functions_on(page).next().unwrap();
+        let device_id = device.id;
+        let (x, y) = s.view.to_screen(device.position);
+        s.handle(UiEvent::SelectSchematicContext { x, y });
+        assert_eq!(s.editor().selection(), Some(Selected::Function(device_id)));
+
+        let connection = s.editor().project().connections_on(page).next().unwrap();
+        let id = connection.id;
+        let route = s.editor().project().route(connection).unwrap();
+        let [a, b] = route
+            .windows(2)
+            .max_by(|a, b| {
+                let length = |p: &[Point]| (p[0].x - p[1].x).hypot(p[0].y - p[1].y);
+                length(a).total_cmp(&length(b))
+            })
+            .unwrap()
+        else {
+            panic!("expected a wire segment")
+        };
+        let (x, y) = s.view.to_screen(Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0));
+        s.handle(UiEvent::SelectSchematicContext { x, y });
+        assert_eq!(s.editor().selection(), Some(Selected::Connection(id)));
+        s.handle(UiEvent::SelectSchematicContext { x: -1000.0, y: -1000.0 });
+        assert_eq!(s.editor().selection(), None);
+        assert_eq!(s.editor().project().content_hash().unwrap(), fingerprint);
+        assert!(!s.frame(None, [0, 0, 0]).dirty);
+    }
+
+    #[test]
+    fn applying_page_details_is_atomic_undoable_and_saved() {
+        let (dir, mut s) = session();
+        let initial = s.frame(None, [0, 0, 0]);
+        s.handle(UiEvent::AddPage);
+        let before = s.frame(None, [0, 0, 0]);
+        let page = before.page;
+        let edit = |page, name: &str| UiEvent::ApplyPageDetails {
+            page,
+            name: name.into(),
+            description: "Motor supply".into(),
+            subtitle: "Alimentazione motore".into(),
+        };
+
+        s.handle(edit(initial.page, "3"));
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+        s.handle(edit(page, "1"));
+        assert_eq!(s.frame(None, [0, 0, 0]).status, "page `1` already exists");
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+
+        s.handle(edit(page, "2a"));
+        let after = s.frame(None, [0, 0, 0]);
+        let updated = after.pages.iter().find(|p| p.id == page).unwrap();
+        assert_eq!(updated.name, "2a");
+        assert_eq!(updated.description, "Motor supply");
+        assert_eq!(updated.subtitle, "Alimentazione motore");
+        assert_eq!(after.status, "Page details applied. Save to keep the changes.");
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+        s.handle(UiEvent::Key { key: KeyName::Redo });
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, after.pages);
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.frame(None, [0, 0, 0]).pages, after.pages);
     }
 
     #[test]

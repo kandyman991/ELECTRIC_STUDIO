@@ -539,6 +539,31 @@ impl Editor {
         )
     }
 
+    /// Apply edited page details together so a failed rename never applies either title line.
+    pub fn apply_page_details(
+        &mut self,
+        id: PageId,
+        name: &str,
+        description: &str,
+        subtitle: &str,
+    ) -> Result<(), ModelError> {
+        let page = self.project.page(id)?;
+        let mut commands = Vec::new();
+        if name.trim() != page.name {
+            commands.push(Command::RenamePage { id, name: name.to_owned() });
+        }
+        if description.trim() != page.description {
+            commands.push(Command::DescribePage { id, description: description.to_owned() });
+        }
+        if subtitle.trim() != page.subtitle {
+            commands.push(Command::SetPageSubtitle { id, subtitle: subtitle.to_owned() });
+        }
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.execute("Edit page details", Command::Batch(commands))
+    }
+
     /// Set the project name and title-block fields.
     pub fn set_project_info(&mut self, name: &str, info: ecad_model::ProjectInfo) -> Result<(), ModelError> {
         if name.trim() == self.project.name && info == self.project.info {
@@ -905,6 +930,21 @@ impl Editor {
             return;
         }
         self.hover = self.hit(p);
+    }
+
+    /// Select what a schematic context click targets without starting a drag or placing anything.
+    pub fn select_schematic_context(&mut self, point: Point) {
+        if self.on_layout_page() || !matches!(self.tool, Tool::Select) {
+            return;
+        }
+        let hit = self.hit(point);
+        self.selection = match &hit {
+            Some(Hit::Function(id) | Hit::Point(ConnectionRef { function: id, .. })) => Some(Selected::Function(*id)),
+            Some(Hit::Connection(id)) => Some(Selected::Connection(*id)),
+            Some(Hit::Box(id)) => Some(Selected::Box(*id)),
+            Some(Hit::PanelItem(_)) | None => None,
+        };
+        self.hover = hit;
     }
 
     pub fn pointer_down(&mut self, p: Point) {

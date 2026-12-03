@@ -35,6 +35,8 @@ if needed.
 | Undo, redo, save | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z), Ctrl+S |
 | New, open project | Ctrl+N, Ctrl+O (or the File menu); asks before discarding changes |
 | Pages | Left panel: click to show, Add, Delete, ▲ ▼ to reorder; PageUp / PageDown |
+| Apply page details | Edit the page number or title lines in the left panel, then click Apply page details (or press Enter). One Undo reverses the edit; Save writes it to disk. |
+| Schematic quick commands | In Select mode, right-click a symbol or wire for its own commands and Edit properties. |
 | Contacts of a coil | Select the coil, "Add normally open/closed contact" in the right panel, then click on any page; click a listed contact to jump to it |
 | Move a contact to a coil | Select the contact, type the coil's tag in "Belongs to device" |
 | Potentials | Select a wire: its potential is highlighted on the page and named in the right panel |

@@ -208,7 +208,101 @@ pub(super) fn paint_overlays(painter: &egui::Painter, rect: Rect, view: &Viewpor
     }
 }
 
+#[derive(Clone, Copy)]
+enum QuickIcon {
+    Line,
+    Polyline,
+    Rectangle,
+    Circle,
+    Arc,
+    Text,
+    Hatch,
+    Dimension,
+}
+
+impl QuickIcon {
+    fn paint(self, painter: &egui::Painter, center: Pos2, color: Color32) {
+        let p = |x, y| center + egui::vec2(x, y);
+        let pen = Stroke::new(1.35, color);
+        let path = |points: &[(f32, f32)]| {
+            painter.add(egui::Shape::line(points.iter().map(|&(x, y)| p(x, y)).collect(), pen));
+        };
+        match self {
+            Self::Line => path(&[(-6.0, 6.0), (6.0, -6.0)]),
+            Self::Polyline => path(&[(-7.0, 5.0), (-3.0, -5.0), (3.0, 1.0), (7.0, -4.0)]),
+            Self::Rectangle | Self::Hatch => {
+                painter.rect_stroke(
+                    Rect::from_center_size(center, egui::vec2(13.0, 10.0)),
+                    0.0,
+                    pen,
+                    egui::StrokeKind::Middle,
+                );
+                if matches!(self, Self::Hatch) {
+                    path(&[(-6.0, 1.0), (0.0, -5.0)]);
+                    path(&[(-4.0, 5.0), (6.0, -5.0)]);
+                    path(&[(2.0, 5.0), (6.0, 1.0)]);
+                }
+            }
+            Self::Circle => {
+                painter.circle_stroke(center, 6.2, pen);
+            }
+            Self::Arc => {
+                let arc: Vec<_> = (0..=12)
+                    .map(|i| {
+                        let t = -2.75_f32 + i as f32 * 0.24;
+                        p(t.cos() * 6.5, 1.5 + t.sin() * 6.5)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(arc, pen));
+            }
+            Self::Text => {
+                painter.text(center, egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(16.0), color);
+            }
+            Self::Dimension => {
+                path(&[(-7.0, -4.0), (-7.0, 5.0)]);
+                path(&[(7.0, -4.0), (7.0, 5.0)]);
+                path(&[(-7.0, 1.0), (7.0, 1.0)]);
+                path(&[(-4.0, -2.0), (-7.0, 1.0), (-4.0, 4.0)]);
+                path(&[(4.0, -2.0), (7.0, 1.0), (4.0, 4.0)]);
+            }
+        }
+    }
+}
+
 impl App {
+    pub(super) fn cad_toolbar(&mut self, ui: &mut egui::Ui, frame: &Frame) {
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("CAD");
+            for (id, icon) in [
+                ("cad:line", QuickIcon::Line),
+                ("cad:polyline", QuickIcon::Polyline),
+                ("cad:rectangle", QuickIcon::Rectangle),
+                ("cad:circle", QuickIcon::Circle),
+                ("cad:arc", QuickIcon::Arc),
+                ("cad:text", QuickIcon::Text),
+                ("cad:hatch", QuickIcon::Hatch),
+                ("cad:dimension:aligned", QuickIcon::Dimension),
+            ] {
+                let (name, tip) = TOOLS
+                    .iter()
+                    .find_map(|&(tool, name, tip)| (tool == id).then_some((name, tip)))
+                    .unwrap_or(("Aligned dimension", "D: pick two points, then place the dimension"));
+                let active = frame.cad.tool == id;
+                let response = ui.add(egui::Button::new("").selected(active).min_size(egui::vec2(25.0, 23.0)));
+                let visuals = ui.style().interact_selectable(&response, active);
+                icon.paint(ui.painter(), response.rect.center(), visuals.fg_stroke.color);
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, name));
+                if response.on_hover_text(format!("{name}: {tip}")).clicked() {
+                    pick = Some(id);
+                }
+            }
+        });
+        if let Some(id) = pick {
+            self.send(UiEvent::Tool { tool: id.into() });
+        }
+    }
+
     pub(super) fn cad_window(&mut self, ctx: &egui::Context, frame: &Frame) {
         let mut events = Vec::new();
         let mut open = self.show_cad;
