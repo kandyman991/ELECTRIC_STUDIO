@@ -130,7 +130,14 @@ impl Session {
         };
         let paths = project
             .planned_paths_on(page)
-            .filter_map(|path| Some(PlannedPathRow { id: path.id, from: name(path.from)?, to: name(path.to)? }))
+            .filter_map(|path| {
+                Some(PlannedPathRow {
+                    id: path.id,
+                    from: name(path.from)?,
+                    to: name(path.to)?,
+                    spec: path.spec.clone(),
+                })
+            })
             .collect();
         let already_placed: std::collections::BTreeSet<_> = project
             .panel_items_on(page)
@@ -182,7 +189,7 @@ impl Session {
         let project = self.editor.project();
         let page = self.editor.page();
         let Some(panel) = project.panels.get(&page).filter(|p| p.kind == LayoutKind::Machine) else { return };
-        let Some(frame) = project.panel_frame(page) else { return };
+        let Some(frame) = self.editor.panel_frame() else { return };
         let hit = match self.editor.panel_hit(point) {
             Some(Hit::PanelItem(id)) if project.planned_path_anchor(page, id).is_some() => Some(id),
             _ => None,
@@ -194,10 +201,30 @@ impl Session {
                     Some("Click the destination block, or click blank space to add a corner. Esc cancels.".into());
             }
             (Some(from), Some(to)) if from != to => {
-                let path = PlannedCablePath { id: PlannedPathId::new(), page, from, to, waypoints };
-                match self.editor.run("Add planned cable path", vec![Command::AddPlannedPath(path)]) {
+                let mut commands = Vec::new();
+                if self.editor.machine_workspace() && waypoints.iter().any(|&p| !panel.contains_plan_point(p)) {
+                    let end = waypoints.iter().fold(Point::ZERO, |m, p| Point::new(m.x.max(p.x), m.y.max(p.y)));
+                    let Some(expanded) = super::machine::expand_panel(panel, end) else {
+                        self.message = Some("The cable corner exceeds the supported workspace area.".into());
+                        return;
+                    };
+                    commands.push(Command::SetPanel { page, panel: Some(expanded) });
+                }
+                let id = PlannedPathId::new();
+                commands.push(Command::AddPlannedPath(PlannedCablePath {
+                    id,
+                    page,
+                    from,
+                    to,
+                    waypoints,
+                    spec: Default::default(),
+                }));
+                match self.editor.run("Add planned cable path", commands) {
                     Ok(()) => {
                         self.editor.set_tool(Tool::Select);
+                        if self.editor.machine_workspace() {
+                            self.inspect_planned_path(id);
+                        }
                         self.message = Some("Planned cable path added. No wiring changed.".into());
                     }
                     Err(e) => self.message = Some(e.to_string()),
@@ -207,8 +234,12 @@ impl Session {
                 let point = frame.to_plate(point);
                 let snap = |v: f64| (v / PANEL_GRID).round() * PANEL_GRID;
                 let corner = Point::new(snap(point.x), snap(point.y));
-                if panel.contains_plan_point(point)
-                    && panel.contains_plan_point(corner)
+                let workspace_area = self.editor.machine_workspace()
+                    && point.x >= 0.0
+                    && point.y >= 0.0
+                    && point.x <= super::machine::WORKSPACE_LIMIT
+                    && point.y <= super::machine::WORKSPACE_LIMIT;
+                if (workspace_area || (panel.contains_plan_point(point) && panel.contains_plan_point(corner)))
                     && waypoints.len() < MAX_PLAN_WAYPOINTS
                     && waypoints.last() != Some(&corner)
                 {

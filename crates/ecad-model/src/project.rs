@@ -764,6 +764,10 @@ pub enum Command {
     },
     /// A terminal, drawn or not yet (format 2 files list them before the drawings).
     AddTerminal(TerminalEntry),
+    RenameTerminalGroup {
+        terminal: TerminalId,
+        designation: String,
+    },
     #[serde(skip)]
     RestoreTerminal(TerminalEntry),
     /// Remove a terminal no drawing shows.
@@ -779,6 +783,14 @@ pub enum Command {
     RemovePanelItem(PanelItemId),
     AddPlannedPath(crate::panel::PlannedCablePath),
     RemovePlannedPath(PlannedPathId),
+    SetPlannedCableSpec {
+        id: PlannedPathId,
+        spec: crate::PlannedCableSpec,
+    },
+    SetLayoutSymbol {
+        item: PanelItemId,
+        symbol: Option<SymbolId>,
+    },
     /// Set or clear a cable's route and entered lengths (M15). Never changes a wire, a core or
     /// the cable itself.
     SetCableRoute {
@@ -1194,6 +1206,9 @@ pub struct Project {
     /// Machine planning only: no cable, core, terminal, or electrical length.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub planned_paths: BTreeMap<PlannedPathId, crate::panel::PlannedCablePath>,
+    /// Purely graphical overrides for machine workspace blocks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout_symbols: BTreeMap<PanelItemId, SymbolId>,
     /// Cable routes on machine layouts and entered cable lengths (M15), by cable;
     /// `cable-routes.json`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2699,6 +2714,36 @@ impl Project {
                 }
                 Ok(Command::Rebind { id, node: old })
             }
+            Command::RenameTerminalGroup { terminal, designation } => {
+                let t = self.terminals.get(&terminal).ok_or(ModelError::NoTerminal(terminal.0))?;
+                let designation = designation.trim().to_owned();
+                if designation.is_empty() || designation.len() > 64 || designation.chars().any(char::is_control) {
+                    return Err(ModelError::BadIdentifier(designation));
+                }
+                let (device, group, old) = (t.device, t.group, t.designation.clone());
+                if self
+                    .terminals
+                    .values()
+                    .any(|v| v.device == device && v.group == group && (v.channel.is_some() || v.designation != old))
+                {
+                    return Err(ModelError::Layout(
+                        "Edit PLC or multi-designation terminals in their dedicated editor.".into(),
+                    ));
+                }
+                if designation != old {
+                    self.check_slot(device, &designation, false)?;
+                    self.check_available(&crate::Identifier::Terminal { device, designation: designation.clone() })?;
+                    if self.terminals.values().any(|v| {
+                        v.device == device && v.group != group && v.designation.eq_ignore_ascii_case(&designation)
+                    }) {
+                        return Err(ModelError::DuplicateNumber(self.device(device)?.tag.clone(), designation));
+                    }
+                    for v in self.terminals.values_mut().filter(|v| v.device == device && v.group == group) {
+                        v.designation.clone_from(&designation);
+                    }
+                }
+                Ok(Command::RenameTerminalGroup { terminal, designation: old })
+            }
             Command::AddTerminal(t) => {
                 self.check_requirement_channel_reservation(&t)?;
                 self.apply_step(Command::RestoreTerminal(t))
@@ -2777,10 +2822,11 @@ impl Project {
                 self.check_panel_item(&item, Some(item.id))?;
                 let previous = &self.panel_items[&item.id];
                 if (previous.page != item.page || previous.kind != item.kind)
-                    && self.planned_paths.values().any(|p| p.from == item.id || p.to == item.id)
+                    && (self.planned_paths.values().any(|p| p.from == item.id || p.to == item.id)
+                        || self.layout_symbols.contains_key(&item.id))
                 {
                     return Err(ModelError::Layout(
-                        "Remove attached planned paths before changing the block identity.".into(),
+                        "Remove attached planned paths and symbol overrides before changing the block identity.".into(),
                     ));
                 }
                 let slot = self.panel_items.get_mut(&item.id).ok_or(ModelError::NoPanelItem(item.id))?;
@@ -2790,10 +2836,14 @@ impl Project {
                 let item = self.panel_items.remove(&id).ok_or(ModelError::NoPanelItem(id))?;
                 let attached: Vec<_> =
                     self.planned_paths.values().filter(|path| path.from == id || path.to == id).map(|p| p.id).collect();
-                if attached.is_empty() {
+                let symbol = self.layout_symbols.remove(&id);
+                if attached.is_empty() && symbol.is_none() {
                     return Ok(Command::AddPanelItem(item));
                 }
                 let mut undo = vec![Command::AddPanelItem(item)];
+                if symbol.is_some() {
+                    undo.push(Command::SetLayoutSymbol { item: id, symbol });
+                }
                 undo.extend(
                     attached.into_iter().filter_map(|id| self.planned_paths.remove(&id)).map(Command::AddPlannedPath),
                 );
@@ -2811,6 +2861,25 @@ impl Project {
                     .remove(&id)
                     .ok_or_else(|| ModelError::Layout("No such planned cable path.".into()))?;
                 Ok(Command::AddPlannedPath(path))
+            }
+            Command::SetPlannedCableSpec { id, mut spec } => {
+                spec.cable_type = spec.cable_type.trim().into();
+                spec.validate()?;
+                let path = self
+                    .planned_paths
+                    .get_mut(&id)
+                    .ok_or_else(|| ModelError::Layout("No such planned cable path.".into()))?;
+                Ok(Command::SetPlannedCableSpec { id, spec: std::mem::replace(&mut path.spec, spec) })
+            }
+            Command::SetLayoutSymbol { item, symbol } => {
+                if let Some(id) = &symbol {
+                    self.check_layout_symbol(item, id)?;
+                }
+                let old = match symbol {
+                    Some(id) => self.layout_symbols.insert(item, id),
+                    None => self.layout_symbols.remove(&item),
+                };
+                Ok(Command::SetLayoutSymbol { item, symbol: old })
             }
             Command::SetCableRoute { cable, route } => self.set_cable_route(cable, route),
             Command::AddBox(b) => {
@@ -2901,6 +2970,9 @@ impl Project {
                 self.update_symbol(symbol, remap)
             }
             Command::RemoveSymbol(id) => {
+                if self.layout_symbols.values().any(|s| s == &id) {
+                    return Err(ModelError::SymbolInUse(id.0, "machine workspace".into()));
+                }
                 if let Some(f) = self.functions.values().find(|f| f.symbol == id) {
                     let tag = self.device(f.device).map(|d| d.tag.clone()).unwrap_or_default();
                     return Err(ModelError::SymbolInUse(id.0, tag));
@@ -3433,6 +3505,13 @@ impl Project {
             if !fits {
                 return Err(ModelError::Layout(format!("the layout holds items a {} can't", panel.kind.name())));
             }
+        }
+        if panel.kind != LayoutKind::Machine
+            && self.panel_items_on(page).iter().any(|i| self.layout_symbols.contains_key(&i.id))
+        {
+            return Err(ModelError::Layout(
+                "Remove workspace symbol overrides before changing the layout type.".into(),
+            ));
         }
         for path in self.planned_paths_on(page) {
             if panel.kind != LayoutKind::Machine || !path.waypoints.iter().all(|&p| panel.contains_plan_point(p)) {

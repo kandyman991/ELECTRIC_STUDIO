@@ -15,6 +15,7 @@ pub mod cad;
 pub mod clash;
 mod document;
 pub mod import;
+mod machine;
 mod panel;
 mod place;
 pub mod underlay;
@@ -758,27 +759,9 @@ pub struct Primitive {
 /// A page as plain polylines and triangles that any canvas (egui, a web canvas) can draw
 /// without knowing about CADCraft. `background` decides how white/black (colour 7) resolve.
 pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> Result<Vec<Primitive>> {
-    use cadcraft_render::{Kind, Options};
     let d = page_drawing(project, page)?;
-    let list = cadcraft_render::build(&d, &Space::Model, &Options { tolerance: 0.05, ..Options::default() });
-    let bg = cadcraft_doc::color::Rgb(background[0], background[1], background[2]);
-    let pt = |p: &cadcraft_doc::geom::Vec2| Point::new(p.x, p.y);
-    // An underlay first, so the page draws over it.
     let mut out = underlay::primitives(project, page, background);
-    out.reserve(list.prims.len());
-    for prim in &list.prims {
-        let c = prim.display_rgb(bg);
-        let (start, len) = (prim.start as usize, prim.len as usize);
-        let shape = match prim.kind {
-            Kind::Polyline => list.verts.get(start..start + len).map(|v| Shape::Polyline(v.iter().map(pt).collect())),
-            Kind::Tris => list.tris.get(start..start + len).map(|v| Shape::Triangles(v.iter().map(pt).collect())),
-            // Schematic pages draw no points, rays, masks or images.
-            _ => None,
-        };
-        if let Some(shape) = shape {
-            out.push(Primitive { rgb: [c.0, c.1, c.2], shape });
-        }
-    }
+    draw_primitives(&d, background, &mut out);
     // Each image's frame shows where it is; a canvas draws the pixels inside it from
     // [`canvas_images`] (C1), and the PNG, SVG, DXF and DWG outputs carry them.
     let fg = if u32::from(background[0]) + u32::from(background[1]) + u32::from(background[2]) > 384 {
@@ -799,6 +782,78 @@ pub fn page_primitives(project: &Project, page: PageId, background: [u8; 3]) -> 
         }
     }
     Ok(out)
+}
+
+fn draw_primitives(d: &Drawing, background: [u8; 3], out: &mut Vec<Primitive>) {
+    use cadcraft_render::{Kind, Options};
+    let list = cadcraft_render::build(d, &Space::Model, &Options { tolerance: 0.05, ..Options::default() });
+    let bg = cadcraft_doc::color::Rgb(background[0], background[1], background[2]);
+    let pt = |p: &cadcraft_doc::geom::Vec2| Point::new(p.x, p.y);
+    out.reserve(list.prims.len());
+    for prim in &list.prims {
+        let c = prim.display_rgb(bg);
+        let (start, len) = (prim.start as usize, prim.len as usize);
+        let shape = match prim.kind {
+            Kind::Polyline => list.verts.get(start..start + len).map(|v| Shape::Polyline(v.iter().map(pt).collect())),
+            Kind::Tris => list.tris.get(start..start + len).map(|v| Shape::Triangles(v.iter().map(pt).collect())),
+            // Schematic pages draw no points, rays, masks or images.
+            _ => None,
+        };
+        if let Some(shape) = shape {
+            out.push(Primitive { rgb: [c.0, c.1, c.2], shape });
+        }
+    }
+}
+
+/// The machine's working canvas in model millimetres, without a sheet frame or title block.
+pub fn machine_primitives(
+    project: &Project,
+    page: PageId,
+    background: [u8; 3],
+    groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    wiring: bool,
+) -> Result<Vec<Primitive>> {
+    let mut d = Drawing::new_metric();
+    machine::draw(&mut d, project, page, groups, wiring)?;
+    let mut out = Vec::new();
+    draw_primitives(&d, background, &mut out);
+    Ok(out)
+}
+
+/// A printable PDF of the selected workspace view. The paper retains the view's aspect ratio
+/// so the plot does not leak adjacent zones into its letterbox margins.
+pub fn machine_area_pdf(
+    project: &Project,
+    page: PageId,
+    min: Point,
+    max: Point,
+    groups: &std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup>,
+    wiring: bool,
+) -> Result<Vec<u8>> {
+    use cadcraft_doc::geom::{Bounds2, Vec2};
+    use cadcraft_io::pdf::PdfOptions;
+    if project.panels.get(&page).map(|p| p.kind) != Some(ecad_model::LayoutKind::Machine) {
+        return Err(ViewError::Drawing("Open a machine workspace before exporting an area.".into()));
+    }
+    let (w, h) = (max.x - min.x, max.y - min.y);
+    if ![min.x, min.y, max.x, max.y, w, h].into_iter().all(f64::is_finite) || w <= 0.0 || h <= 0.0 {
+        return Err(ViewError::Drawing("The workspace area must be finite and non-empty.".into()));
+    }
+    let scale = (420.0 / w).min(297.0 / h);
+    let mut d = Drawing::new_metric();
+    machine::draw(&mut d, project, page, groups, wiring)?;
+    let options = PdfOptions {
+        paper_mm: Some((w * scale, h * scale)),
+        landscape: Some(false),
+        fit: Some(true),
+        margins: Some([0.0; 4]),
+        window: Some(Bounds2::new(Vec2::new(min.x, min.y), Vec2::new(max.x, max.y))),
+        title: format!("{} · machine planning", project.name),
+        compress: true,
+        ..PdfOptions::default()
+    };
+    cadcraft_io::pdf::pdf_items(&d, &[(Space::Model, options.clone())], &options)
+        .map_err(|e| ViewError::Drawing(e.to_string()))
 }
 
 /// A raster image as a canvas shows it (C1): its object and its corners on the page, lower

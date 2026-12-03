@@ -20,7 +20,94 @@ fn snap(p: Point) -> Point {
 
 impl Editor {
     pub(crate) fn panel_frame(&self) -> Option<PanelFrame> {
-        self.project.panel_frame(self.page)
+        if self.machine_workspace() {
+            Some(PanelFrame { origin: Point::ZERO, scale: 1.0 })
+        } else {
+            self.project.panel_frame(self.page)
+        }
+    }
+
+    pub fn machine_workspace(&self) -> bool {
+        self.machine_workspace
+            && self.project.panels.get(&self.page).is_some_and(|p| p.kind == ecad_model::LayoutKind::Machine)
+    }
+
+    pub fn machine_wiring(&self) -> bool {
+        self.machine_workspace() && self.machine_wiring
+    }
+
+    pub(crate) fn set_machine_wiring(&mut self, enabled: bool) {
+        if self.machine_workspace() && self.machine_wiring != enabled {
+            self.machine_wiring = enabled;
+            self.scene += 1;
+        }
+    }
+
+    pub(crate) fn set_machine_workspace(&mut self, enabled: bool) {
+        if enabled && self.project.panels.get(&self.page).map(|p| p.kind) != Some(ecad_model::LayoutKind::Machine) {
+            return;
+        }
+        if self.machine_workspace != enabled {
+            self.machine_workspace = enabled;
+            self.selection = None;
+            self.hover = None;
+            self.panel_drag = None;
+            self.panel_start = None;
+            self.set_tool(Tool::Select);
+            self.scene += 1;
+        }
+    }
+
+    pub(crate) fn machine_groups(
+        &self,
+    ) -> std::collections::BTreeMap<ecad_model::SectionId, ecad_model::panel::MachineGroup> {
+        self.project.machine_groups(self.page, &self.collapsed_machine_sections)
+    }
+
+    pub(crate) fn toggle_machine_section(&mut self, section: ecad_model::SectionId) {
+        if !self.machine_workspace() || !self.project.structure.sections.contains_key(&section) {
+            return;
+        }
+        if !self.collapsed_machine_sections.remove(&section) {
+            self.collapsed_machine_sections.insert(section);
+        }
+        self.selection = None;
+        self.hover = None;
+        self.panel_drag = None;
+        self.set_tool(Tool::Select);
+        self.scene += 1;
+    }
+
+    pub(crate) fn machine_hidden(&self, item: PanelItemId) -> bool {
+        self.machine_workspace()
+            && self.project.machine_section(item).is_some_and(|id| self.collapsed_machine_sections.contains(&id))
+    }
+
+    pub(crate) fn machine_extents(&self) -> Option<(Point, Point)> {
+        let panel = self.project.panels.get(&self.page)?;
+        let mut min = None::<Point>;
+        let mut max = None::<Point>;
+        let mut include = |p: Point| {
+            if p.x.is_finite() && p.y.is_finite() {
+                min = Some(min.map_or(p, |m| Point::new(m.x.min(p.x), m.y.min(p.y))));
+                max = Some(max.map_or(p, |m| Point::new(m.x.max(p.x), m.y.max(p.y))));
+            }
+        };
+        for item in self.project.panel_items_on(self.page) {
+            if let Some((lo, hi)) = self.project.planned_path_anchor(self.page, item.id) {
+                include(lo);
+                include(hi);
+            }
+        }
+        for path in self.project.planned_paths_on(self.page) {
+            for &p in &path.waypoints {
+                include(p);
+            }
+        }
+        match min.zip(max) {
+            Some((lo, hi)) => Some((Point::new(lo.x - 35.0, lo.y - 35.0), Point::new(hi.x + 35.0, hi.y + 35.0))),
+            None => Some((Point::ZERO, Point::new(panel.width, panel.height))),
+        }
     }
 
     /// Whether the page shown is a layout page.
@@ -41,7 +128,7 @@ impl Editor {
     pub(crate) fn panel_hit(&self, p: Point) -> Option<Hit> {
         let tol = self.hit_tolerance;
         let items = self.project.panel_items_on(self.page);
-        items.iter().rev().find_map(|i| {
+        items.iter().rev().filter(|i| !self.machine_hidden(i.id)).find_map(|i| {
             let (lo, hi) = self.panel_item_box(i.id)?;
             (p.x >= lo.x - tol && p.x <= hi.x + tol && p.y >= lo.y - tol && p.y <= hi.y + tol)
                 .then_some(Hit::PanelItem(i.id))

@@ -217,8 +217,9 @@ impl Session {
             .get(&page)
             .filter(|p| p.kind == LayoutKind::Machine)
             .ok_or("Open a machine layout first.")?;
-        let frame = project.panel_frame(page).ok_or("The layout has no drawing area.")?;
+        let frame = self.editor.panel_frame().ok_or("The layout has no drawing area.")?;
         let centre = frame.to_plate(point);
+        let grow = self.editor.machine_workspace();
 
         let mut commands = Vec::new();
         match source {
@@ -237,7 +238,15 @@ impl Session {
                     description: name.into(),
                     ..Location::new(location, &name_part, None, kind)
                 }));
-                let item = machine_block(panel, page, PanelItemKind::Location { location }, centre, UNKNOWN_SIZE)?;
+                let item = machine_block(
+                    panel,
+                    page,
+                    PanelItemKind::Location { location },
+                    centre,
+                    UNKNOWN_SIZE,
+                    grow,
+                    &mut commands,
+                )?;
                 commands.push(Command::AddPanelItem(item));
                 return Ok((commands, format!("Place {name} +{name_part}")));
             }
@@ -247,11 +256,17 @@ impl Session {
                     return Err("Choose a cabinet or junction-box location.".into());
                 }
                 let size = project.location_size(location).unwrap_or(UNKNOWN_SIZE);
-                let item = machine_block(panel, page, PanelItemKind::Location { location }, centre, size)?;
-                return Ok((
-                    vec![Command::AddPanelItem(item)],
-                    format!("Place {}", project.location_designation(location)),
-                ));
+                let item = machine_block(
+                    panel,
+                    page,
+                    PanelItemKind::Location { location },
+                    centre,
+                    size,
+                    grow,
+                    &mut commands,
+                )?;
+                commands.push(Command::AddPanelItem(item));
+                return Ok((commands, format!("Place {}", project.location_designation(location))));
             }
             _ => {}
         }
@@ -315,13 +330,8 @@ impl Session {
                 }
             }
         };
-        commands.push(Command::AddPanelItem(machine_block(
-            panel,
-            page,
-            PanelItemKind::Device { device },
-            centre,
-            (w, h),
-        )?));
+        let item = machine_block(panel, page, PanelItemKind::Device { device }, centre, (w, h), grow, &mut commands)?;
+        commands.push(Command::AddPanelItem(item));
         Ok((commands, format!("Place {tag} · {label}")))
     }
 }
@@ -332,12 +342,22 @@ fn machine_block(
     kind: PanelItemKind,
     centre: Point,
     (w, h): (f64, f64),
+    grow: bool,
+    commands: &mut Vec<Command>,
 ) -> Result<PanelItem, String> {
     let grid = |v: f64| (v / PANEL_GRID).round() * PANEL_GRID;
     let at = Point::new(grid(centre.x - w / 2.0), grid(centre.y - h / 2.0));
     let (min, max) = panel.usable();
-    if !(at.x >= min.x && at.y >= min.y && at.x + w <= max.x && at.y + h <= max.y) {
-        return Err("Place the whole equipment block inside the layout outline.".into());
+    let end = Point::new(at.x + w, at.y + h);
+    if !(at.x >= min.x && at.y >= min.y && end.x.is_finite() && end.y.is_finite()) {
+        return Err("Place the block above and to the right of the machine origin.".into());
+    }
+    if end.x > max.x || end.y > max.y {
+        if let Some(expanded) = grow.then(|| super::machine::expand_panel(panel, end)).flatten() {
+            commands.push(Command::SetPanel { page, panel: Some(expanded) });
+        } else {
+            return Err("Open the machine workspace to place blocks beyond the sheet outline.".into());
+        }
     }
     Ok(PanelItem {
         id: PanelItemId::new(),

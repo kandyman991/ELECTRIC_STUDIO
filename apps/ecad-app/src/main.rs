@@ -18,8 +18,11 @@ use std::path::PathBuf;
 mod assistant;
 mod cad;
 mod geometry;
+mod machine;
+mod machine_wiring;
 mod modules;
 mod requirements;
+mod terminal_diagram;
 
 const BG: [u8; 3] = [30, 33, 39];
 const ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
@@ -86,6 +89,9 @@ struct App {
     show_requirements: bool,
     show_equipment: bool,
     equipment_fields: requirements::EquipmentFields,
+    machine_fields: machine::Fields,
+    wiring_fields: machine_wiring::Fields,
+    terminal_diagram: terminal_diagram::DiagramState,
     requirement_fields: requirements::Fields,
     /// The functional module window (M16) and its fields.
     show_modules: bool,
@@ -514,6 +520,14 @@ impl App {
                 }
             }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
+            let in_machine = frame.layout.as_ref().is_some_and(|layout| layout.machine_canvas.is_some());
+            if ui.selectable_label(in_machine, "Machine").on_hover_text("Open the machine planning workspace").clicked() {
+                if in_machine {
+                    self.send(UiEvent::MachineWorkspace { enabled: false });
+                } else {
+                    self.send(UiEvent::OpenMachineWorkspace);
+                }
+            }
             if ui.selectable_label(self.show_equipment, "Equipment").clicked() {
                 self.show_equipment = !self.show_equipment;
             }
@@ -618,6 +632,9 @@ impl App {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, frame: &Frame) {
+        if self.machine_inspector(ui, frame) {
+            return;
+        }
         ui.heading("Selection");
         let focus_properties = std::mem::take(&mut self.focus_selection_properties);
         let key = frame.selection.as_ref().map(|sel| match sel {
@@ -1203,6 +1220,7 @@ impl App {
     fn unplaced(&mut self, ui: &mut egui::Ui, frame: &Frame, layout: &ecad_editor::LayoutInfo) {
         let mut events = Vec::new();
         ui.heading(match layout.kind.as_str() {
+            "machine" if layout.machine_canvas.is_some() => "Machine workspace",
             "machine" => "Machine layout",
             "door" => "Cabinet door",
             _ => "Mounting plate",
@@ -1210,27 +1228,29 @@ impl App {
         if layout.kind == "machine" {
             self.machine_equipment_tools(ui, frame, layout, &mut events);
         }
-        let key = format!("{} {}", layout.width, layout.height);
-        if self.plate.0 != key {
-            self.plate = (key, fmt_mm(layout.width), fmt_mm(layout.height));
-        }
-        ui.horizontal(|ui| {
-            let w = ui.add(egui::TextEdit::singleline(&mut self.plate.1).desired_width(50.0));
-            ui.label("x");
-            let h = ui.add(egui::TextEdit::singleline(&mut self.plate.2).desired_width(50.0));
-            ui.label(format!("mm, 1:{}", fmt_mm(layout.scale)));
-            if (w.lost_focus() || h.lost_focus())
-                && let (Some(width), Some(height)) = (parse_mm(&self.plate.1), parse_mm(&self.plate.2))
-            {
-                events.push(UiEvent::PanelSize { width, height });
+        if layout.machine_canvas.is_none() {
+            let key = format!("{} {}", layout.width, layout.height);
+            if self.plate.0 != key {
+                self.plate = (key, fmt_mm(layout.width), fmt_mm(layout.height));
             }
-        });
-        ui.label(format!(
-            "{} layout{}{}",
-            layout.kind,
-            if layout.location.is_empty() { String::new() } else { format!(", {}", layout.location) },
-            if layout.margin > 0.0 { format!(", margin {} mm", fmt_mm(layout.margin)) } else { String::new() }
-        ));
+            ui.horizontal(|ui| {
+                let w = ui.add(egui::TextEdit::singleline(&mut self.plate.1).desired_width(50.0));
+                ui.label("x");
+                let h = ui.add(egui::TextEdit::singleline(&mut self.plate.2).desired_width(50.0));
+                ui.label(format!("mm, 1:{}", fmt_mm(layout.scale)));
+                if (w.lost_focus() || h.lost_focus())
+                    && let (Some(width), Some(height)) = (parse_mm(&self.plate.1), parse_mm(&self.plate.2))
+                {
+                    events.push(UiEvent::PanelSize { width, height });
+                }
+            });
+            ui.label(format!(
+                "{} layout{}{}",
+                layout.kind,
+                if layout.location.is_empty() { String::new() } else { format!(", {}", layout.location) },
+                if layout.margin > 0.0 { format!(", margin {} mm", fmt_mm(layout.margin)) } else { String::new() }
+            ));
+        }
         if !layout.findings.is_empty() {
             ui.separator();
             ui.heading("Layout checks");
@@ -3261,9 +3281,16 @@ impl eframe::App for App {
             egui::Panel::bottom("checks").resizable(true).default_size(150.0).show(ui, |ui| self.checks(ui, &before));
         }
         egui::Panel::left("pages").default_size(190.0).show(ui, |ui| {
-            self.pages(ui, &before);
-            ui.separator();
-            self.library(ui, &before);
+            if before.layout.as_ref().is_some_and(|layout| layout.machine_canvas.is_some()) {
+                egui::ScrollArea::vertical().id_salt("machine-tools").show(ui, |ui| {
+                    self.workspace_header(ui, &before);
+                    self.library(ui, &before);
+                });
+            } else {
+                self.pages(ui, &before);
+                ui.separator();
+                self.library(ui, &before);
+            }
         });
         // The assistant follows the open project every frame, shown or not (AI1).
         let dir = self.session.dir().to_owned();
@@ -3300,6 +3327,7 @@ impl eframe::App for App {
             if self.show_cables {
                 self.cables_window(&ctx, &frame);
             }
+            self.terminal_diagram_window(&ctx, &frame);
             if self.black_box.open {
                 self.black_box_window(&ctx);
             }
@@ -3430,6 +3458,9 @@ fn main() -> eframe::Result {
                 show_requirements: false,
                 show_equipment: false,
                 equipment_fields: Default::default(),
+                machine_fields: Default::default(),
+                wiring_fields: Default::default(),
+                terminal_diagram: Default::default(),
                 requirement_fields: Default::default(),
                 show_modules: false,
                 module_fields: Default::default(),

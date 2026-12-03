@@ -110,3 +110,44 @@ change the netlist or cable reports. They require project format 11. Projects wi
 paths are not upgraded solely by opening them or adding enclosure blocks. When a project
 first saves paths, the existing transactional format-upgrade mechanism keeps the old files
 in `.ecad/backup-before-format-11`.
+
+## Machine workspace
+
+**Machine** opens the planning workspace directly from the toolbar (creating a layout if
+there isn't one). **Open machine workspace** switches a particular layout out of its paper view
+into the zoomable planning canvas using the same stable item identities and routes. The permitted area grows as
+new blocks are placed beyond the original upper or right edge, so the sheet size does not
+limit the plan. **Back to sheets** returns to the drawing view. Use the minimap to pan, **Fit**
+to find the whole plan, or expand a functional zone in the navigator and click a device to
+focus it. A functional section can collapse on the canvas to one overview block. Internal paths
+are hidden in the overview and cross-zone paths lead to that summary until expanded. This
+projection changes no device, path or connection record.
+
+The workspace shows existing schematic symbols when available and uses neutral planning glyphs
+for motors, sensors, actuators, cabinets and junction boxes otherwise. Select a block to choose a different library symbol. This changes only
+the workspace drawing and never adds or modifies schematic terminals. Click a dashed path, or
+its entry under **Planned paths**, to set its cable type, core count, conductor area and shield
+status. Any value can be left unknown. These details belong to the individual planned segment,
+not the electrical cable schedule. Save, undo and redo keep the same path and block identities.
+
+Projects use format 12 only when saving symbol overrides or planned cable details, with the
+usual recoverable pre-upgrade backup. Pan and zoom to a section, then choose
+**Export visible area PDF** to print just that workspace view. The generated plan PDF is
+separate from schematic and physical layout sheet exports.
+
+## Real wiring and the enclosure terminal diagram
+
+In **Machine → Terminals & wiring**, select a cabinet or junction box to add a terminal
+strip. An explicitly added feed-through joins only its two sides; separate terminal
+groups are not bridged automatically. Use **Wire from here** and **Wire to here** to
+connect actual terminals, then choose a real cable and core if needed. These are canonical
+wires shared with schematic representations and reports. Dashed planning paths alone
+create no electrical connectivity.
+
+Select **Terminal diagram** for a graphical view of the enclosure. Each physical terminal
+group is drawn once with its sides and wire destinations. Blue stubs mean a wire is
+actually connected; an open circle means no wire on that side. Amber links show only
+explicit internal bridges. Inter-terminal jumpers are listed beneath their strip. Click a
+side to inspect all of its connections, prepare a wire, or stage a label change. Changing
+a label preserves the terminal IDs and wire endpoints. The diagram is electrical, not
+a physical-scale rendering of the enclosure, and adds no project format.
