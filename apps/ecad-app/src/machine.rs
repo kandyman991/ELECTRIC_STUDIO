@@ -163,7 +163,8 @@ impl App {
             }
         });
         let wiring = frame.layout.as_ref().is_some_and(|layout| layout.machine_wiring.is_some());
-        if ui.selectable_label(wiring, "Terminals & wiring").clicked() {
+        let mode = if wiring { "Switch to planning overview" } else { "Show detailed wiring" };
+        if ui.button(mode).clicked() {
             self.send(UiEvent::MachineWiring { enabled: !wiring });
         }
         if ui.button("Export visible area PDF…").clicked()

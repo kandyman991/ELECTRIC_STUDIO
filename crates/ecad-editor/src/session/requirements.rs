@@ -166,6 +166,10 @@ pub enum EquipmentSource {
     NewField {
         field: FieldDevice,
     },
+    /// A library motor symbol with explicit, independent physical pins.
+    LibraryMotor {
+        symbol: ecad_model::SymbolId,
+    },
     Existing {
         id: RequirementId,
     },
@@ -344,6 +348,24 @@ impl Session {
             EquipmentSource::Linked { device } => Some(device),
             _ => None,
         };
+        let library_motor = match &source {
+            EquipmentSource::LibraryMotor { symbol } => {
+                if !matches!(symbol.0.as_str(), "iec.motor_3" | "iec.motor_1") {
+                    return Err("Choose a supported motor symbol from the library.".into());
+                }
+                let def = project.symbol(symbol).map_err(|e| e.to_string())?;
+                if def.connection_points.is_empty()
+                    || def.connection_points.len() > 16
+                    || def.bridged
+                    || !def.bridges.is_empty()
+                    || def.connection_points.iter().any(|pt| pt.name.trim().is_empty())
+                {
+                    return Err("This symbol does not define independent motor pins.".into());
+                }
+                Some(def)
+            }
+            _ => None,
+        };
         let row = match source {
             EquipmentSource::New { kind } => {
                 let section = equipment_section(project, &mut commands);
@@ -354,6 +376,17 @@ impl Session {
             EquipmentSource::NewField { field } => {
                 let section = equipment_section(project, &mut commands);
                 let row = field_equipment_row(field, "", 1, section);
+                commands.push(Command::PutRequirement(row.clone()));
+                row
+            }
+            EquipmentSource::LibraryMotor { .. } => {
+                let def = library_motor.expect("validated library motor");
+                let section = equipment_section(project, &mut commands);
+                let row = if def.id.0 == "iec.motor_3" {
+                    field_equipment_row(FieldDevice::InductionMotor, &def.description, 1, section)
+                } else {
+                    equipment_row(RequirementKind::Motor, &def.description, 1, section)
+                };
                 commands.push(Command::PutRequirement(row.clone()));
                 row
             }
@@ -407,7 +440,23 @@ impl Session {
             }
         };
         let item = machine_block(panel, page, PanelItemKind::Device { device }, centre, (w, h), grow, &mut commands)?;
+        let block = item.id;
         commands.push(Command::AddPanelItem(item));
+        if let Some(def) = library_motor {
+            commands.push(Command::SetLayoutSymbol { item: block, symbol: Some(def.id.clone()) });
+            for point in &def.connection_points {
+                let raw = uuid::Uuid::new_v4();
+                commands.push(Command::AddTerminal(ecad_model::TerminalEntry {
+                    id: ecad_model::TerminalId(raw),
+                    device,
+                    group: ecad_model::connectivity::GroupId(raw),
+                    point: String::new(),
+                    designation: point.name.clone(),
+                    channel: None,
+                    unreconciled: false,
+                }));
+            }
+        }
         Ok((commands, format!("Place {tag} · {label}")))
     }
 }

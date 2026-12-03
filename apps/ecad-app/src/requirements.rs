@@ -225,7 +225,19 @@ impl App {
         if layout.machine_canvas.is_none() && ui.button("Open machine workspace").clicked() {
             events.push(UiEvent::MachineWorkspace { enabled: true });
         }
-        ui.small("Place equipment, then use Terminals & wiring to connect it.");
+        ui.small("Place equipment, then right-click to connect pins.");
+        ui.menu_button("+ Library motor…", |ui| {
+            for symbol in frame.palette.iter().filter(|s| matches!(s.id.as_str(), "iec.motor_3" | "iec.motor_1")) {
+                if ui.button(&symbol.description).clicked() {
+                    events.push(UiEvent::PlanEquipment {
+                        source: EquipmentSource::LibraryMotor { symbol: ecad_model::SymbolId::new(&symbol.id) },
+                    });
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Place a motor symbol and its library pins. No manufacturer part or ratings are assumed.");
         egui::containers::menu::MenuButton::new("+ Field device…")
             .config(
                 egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),

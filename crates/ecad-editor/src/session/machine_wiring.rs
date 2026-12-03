@@ -607,6 +607,87 @@ mod tests {
     }
 
     #[test]
+    fn library_motor_can_be_rated_and_wired_without_creating_a_schematic_function() {
+        use ecad_model::motor_ratings::{MotorConnection, MotorNameplate, MotorRating};
+        let tmp = tempfile::tempdir().unwrap();
+        ecad_project::save(&super::super::blank_project(tmp.path()), tmp.path()).unwrap();
+        let mut s = Session::open(tmp.path()).unwrap();
+        s.handle(UiEvent::Resize { width: 1200.0, height: 800.0 });
+        s.handle(UiEvent::OpenMachineWorkspace);
+        assert!(s.editor().machine_wiring());
+        let page = s.editor().page();
+        let left = Point::new(72.0, 100.0);
+        let right = Point::new(185.0, 100.0);
+        let symbol = ecad_model::SymbolId::new("iec.motor_3");
+        s.handle(UiEvent::PlanEquipment { source: EquipmentSource::LibraryMotor { symbol: symbol.clone() } });
+        click(&mut s, left);
+        s.place_equipment(EquipmentSource::NewLocation { kind: LocationKind::Cabinet }, right);
+        let p = s.editor().project();
+        let motor = p.panel_items_on(page).iter().find(|i| p.layout_symbols.get(&i.id) == Some(&symbol)).unwrap().id;
+        let cabinet = p.panel_items_on(page).iter().find(|i| i.id != motor).unwrap().id;
+        let device = s.machine_motor_device(motor).unwrap();
+        let expected = ["PE", "U", "V", "W"];
+        let mut actual: Vec<_> =
+            p.terminals.values().filter(|t| t.device == device).map(|t| t.designation.as_str()).collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+        assert_eq!(p.functions_of(device).count(), 0);
+        assert!(p.bridges.is_empty());
+        assert_eq!(s.requirement_rows()[0].placed, 1);
+        let plate = MotorNameplate {
+            power_kw: Some(2.2),
+            ratings: vec![MotorRating {
+                voltage_v: 400.0,
+                current_a: 4.7,
+                connection: MotorConnection::Star,
+                power_factor: Some(0.82),
+                frequency_hz: Some(50.0),
+                speed_rpm: None,
+            }],
+            operating: Some(0),
+        };
+        s.handle(UiEvent::EditMotorNameplate { device, revision: s.editor().revision(), nameplate: plate.clone() });
+        click(&mut s, right);
+        s.handle(UiEvent::MachineAddStrip { block: cabinet, tag: String::new(), first_terminal: "1".into() });
+        let strip = s.machine_wiring_panel().unwrap().devices[0].id;
+        for n in 2..=4 {
+            s.handle(UiEvent::MachineAddTerminal { device: strip, designation: n.to_string() });
+        }
+        let source = s.machine_context_pins(motor).unwrap().pins;
+        let dest = s.machine_context_pins(cabinet).unwrap().pins;
+        let points: Vec<_> = source.iter().zip(dest.iter().step_by(2)).map(|(a, b)| (a.id, b.id)).collect();
+        for (i, &(a, b)) in points.iter().enumerate() {
+            click(&mut s, left);
+            s.handle(UiEvent::MachineContextWireFrom { block: motor, pin: a });
+            click(&mut s, right);
+            s.handle(UiEvent::MachineConnectWire {
+                to: b,
+                number: format!("DEMO-{}", i + 1),
+                cable: None,
+                core: String::new(),
+                cross_section: None,
+            });
+        }
+        let p = s.editor().project();
+        assert_eq!(p.undrawn.len(), 4);
+        for (a, b) in points {
+            assert!(p.undrawn.values().any(|w| w.from == Endpoint::Terminal(a) && w.to == Endpoint::Terminal(b)));
+        }
+        let diagram = s.editor().base([30, 30, 30]).unwrap();
+        let blue = diagram.iter().filter(|g| g.rgb == [67, 171, 209]).count();
+        let pins = diagram.iter().filter(|g| g.rgb == [55, 176, 138]).count();
+        assert!(blue >= 4 && pins >= 12);
+        let expected = p.undrawn.clone();
+        let net = p.netlist();
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(tmp.path()).unwrap();
+        let p = reopened.editor().project();
+        assert_eq!(p.devices[&device].motor_nameplate, Some(plate));
+        assert_eq!(p.undrawn, expected);
+        assert_eq!(p.netlist(), net);
+    }
+
+    #[test]
     fn context_wiring_selects_canonical_pins_and_preserves_a_failed_draft() {
         let temp = tempfile::tempdir().unwrap();
         ecad_project::save(&super::super::blank_project(temp.path()), temp.path()).unwrap();

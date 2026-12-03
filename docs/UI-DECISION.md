@@ -213,3 +213,14 @@ The menus use the same pin identities, cable-core checks, and undoable
 wire records as **Terminals & wiring**. **Cancel connection** clears the
 armed source. Components with no pins need pins or a terminal strip first.
 This shortcut does not add a new file format or turn a planned path into a wire.
+
+The Machine workspace now opens in **Detailed wiring**. **+ Library motor…**
+places an IEC motor symbol and the independent pins defined in that symbol.
+It does not select a manufacturer's part or assume an actual motor's ratings.
+Enter ratings from the motor's context menu and use **Connect from here…** /
+**Connect to here…** to connect each pin. The canvas draws individual real
+conductors to the actual labelled pin positions. Terminal bridge lines refer
+only to explicit bridges; crossings of blue lines do not form junctions.
+The planning overview is still available and collapsed zones still use their
+overview links. Displayed paths are automatic; they don't change the stored
+electrical connectivity and aren't fabrication cable-length measurements.

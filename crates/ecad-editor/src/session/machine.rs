@@ -80,6 +80,10 @@ impl Session {
         if was != self.editor.machine_workspace() {
             self.inspected_path = None;
             self.panning = None;
+            self.machine_wire_from = None;
+            if enabled {
+                self.editor.set_machine_wiring(true);
+            }
             self.fit();
             self.message = Some(if enabled {
                 "Machine workspace: scroll to zoom, middle-drag to pan.".into()
@@ -418,6 +422,9 @@ impl Session {
 
     pub(super) fn inspect_planned_path(&mut self, id: PlannedPathId) {
         if self.editor.project().planned_paths.get(&id).is_some_and(|p| p.page == self.editor.page()) {
+            if self.editor.machine_wiring() {
+                self.toggle_machine_wiring(false);
+            }
             self.editor.select(None);
             self.editor.set_tool(Tool::Select);
             self.inspected_path = Some(id);
@@ -700,6 +707,7 @@ mod tests {
         let path = s.editor().project().planned_paths.values().next().unwrap();
         let id = path.id;
         let pts = s.editor().project().planned_path_points(path).unwrap();
+        s.handle(UiEvent::MachineWiring { enabled: false });
         click(&mut s, midpoint((pts[0], pts[1])));
         assert_eq!(s.frame(None, [0; 3]).layout.unwrap().inspected_path, Some(id));
         let blank = s.editor().project().content_hash().unwrap();
