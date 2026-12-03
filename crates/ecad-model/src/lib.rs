@@ -47,7 +47,7 @@ pub use history::History;
 pub use lengths::{WireLength, WireLengthSettings};
 pub use naming::{Naming, WireNumbering};
 pub use numbering::{Identifier, Numbering, PageSuffix, Policies, Record, Strategy};
-pub use panel::{CableRoute, LayoutKind, Panel, PanelItem, PanelItemKind, PlannedCablePath};
+pub use panel::{CableRoute, LayoutKind, Panel, PanelItem, PanelItemKind, PlannedCablePath, PlannedCableSpec};
 pub use parts::{Part, PartRef};
 pub use potential::Potential;
 pub use project::*;

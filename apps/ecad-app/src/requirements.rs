@@ -219,6 +219,9 @@ impl App {
         layout: &LayoutInfo,
         events: &mut Vec<UiEvent>,
     ) {
+        if layout.machine_canvas.is_none() && ui.button("Open machine workspace").clicked() {
+            events.push(UiEvent::MachineWorkspace { enabled: true });
+        }
         ui.small("Place equipment blocks to plan the machine, not its wiring.");
         ui.horizontal_wrapped(|ui| {
             for kind in [RequirementKind::Motor, RequirementKind::Sensor, RequirementKind::Actuator] {
@@ -282,10 +285,12 @@ impl App {
         if !layout.planned_paths.is_empty() {
             ui.collapsing(format!("Planned paths ({})", layout.planned_paths.len()), |ui| {
                 ui.small("Dashed paths are planning only, not wired cables.");
-                ui.small("Saving planned paths requires project format 11.");
+                ui.small("Saving paths with cable details uses project format 12.");
                 for path in &layout.planned_paths {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} → {}", path.from, path.to));
+                        if ui.link(format!("{} → {}", path.from, path.to)).clicked() {
+                            events.push(UiEvent::SelectPlannedCablePath { id: path.id });
+                        }
                         if ui.small_button("Remove").clicked() {
                             events.push(UiEvent::RemovePlannedCablePath { id: path.id });
                         }

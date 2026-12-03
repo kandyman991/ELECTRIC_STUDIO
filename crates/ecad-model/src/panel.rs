@@ -344,6 +344,46 @@ impl Project {
 /// Maximum number of interior corners on one planning path.
 pub const MAX_PLAN_WAYPOINTS: usize = 64;
 
+/// User-entered planning details, never a cable or termination assignment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedCableSpec {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cable_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_mm2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shielded: Option<bool>,
+}
+
+impl PlannedCableSpec {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        if self.cable_type.len() > 160 || self.cable_type.chars().any(char::is_control) {
+            return Err(crate::ModelError::Layout("Enter a single-line cable type of at most 160 bytes.".into()));
+        }
+        if self.cores == Some(0) || self.area_mm2.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+            return Err(crate::ModelError::Layout(
+                "Enter positive core count and conductor area, or leave them blank.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A collapsed functional section in the desktop workspace (not saved in the project).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MachineGroup {
+    pub min: Point,
+    pub max: Point,
+    pub count: usize,
+}
+
 /// An intended cable path between two placed blocks. Not a real cable or wire. Endpoint
 /// coordinates are derived from the blocks, so a move does not disconnect the path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -355,6 +395,8 @@ pub struct PlannedCablePath {
     pub to: PanelItemId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waypoints: Vec<Point>,
+    #[serde(default, skip_serializing_if = "PlannedCableSpec::is_empty")]
+    pub spec: PlannedCableSpec,
 }
 
 impl Panel {
@@ -391,6 +433,22 @@ impl Project {
         Ok(())
     }
 
+    pub fn check_layout_symbol(&self, id: PanelItemId, symbol: &crate::SymbolId) -> crate::Result<()> {
+        let item = self.panel_items.get(&id).ok_or(crate::ModelError::NoPanelItem(id))?;
+        if self.panels.get(&item.page).map(|p| p.kind) != Some(LayoutKind::Machine)
+            || self.planned_path_anchor(item.page, id).is_none()
+        {
+            return Err(crate::ModelError::Layout(
+                "A workspace symbol applies only to equipment or locations on a machine layout.".into(),
+            ));
+        }
+        let symbol = self.symbol(symbol)?;
+        if !symbol.graphics.iter().any(|g| !matches!(g, crate::Graphic::Field { .. })) {
+            return Err(crate::ModelError::Layout("Choose a symbol that has visible geometry.".into()));
+        }
+        Ok(())
+    }
+
     /// Check canonical output as well as command admission.
     pub fn validate_planned_paths(&self) -> crate::Result<()> {
         let mut endpoints = std::collections::BTreeSet::new();
@@ -404,6 +462,7 @@ impl Project {
     }
 
     fn check_plan_shape(&self, path: &PlannedCablePath) -> crate::Result<()> {
+        path.spec.validate()?;
         let invalid = |message: &str| crate::ModelError::Layout(message.into());
         let Some(panel) = self.panels.get(&path.page).filter(|p| p.kind == LayoutKind::Machine) else {
             return Err(invalid("Planned cable paths belong on a machine layout."));
@@ -426,10 +485,61 @@ impl Project {
         Ok(())
     }
 
+    pub fn machine_section(&self, item: PanelItemId) -> Option<crate::SectionId> {
+        let PanelItemKind::Device { device } = self.panel_items.get(&item)?.kind else { return None };
+        self.devices.get(&device)?.section
+    }
+
+    /// Compact overview blocks centred in the actual extent of each collapsed section.
+    pub fn machine_groups(
+        &self,
+        page: PageId,
+        collapsed: &std::collections::BTreeSet<crate::SectionId>,
+    ) -> std::collections::BTreeMap<crate::SectionId, MachineGroup> {
+        let mut groups = std::collections::BTreeMap::<_, MachineGroup>::new();
+        if collapsed.is_empty() {
+            return groups;
+        }
+        for item in self.panel_items_on(page) {
+            let Some(section) = self.machine_section(item.id).filter(|id| collapsed.contains(id)) else { continue };
+            let Some((lo, hi)) = self.planned_path_anchor(page, item.id) else { continue };
+            let g = groups.entry(section).or_insert(MachineGroup { min: lo, max: hi, count: 0 });
+            g.min = Point::new(g.min.x.min(lo.x), g.min.y.min(lo.y));
+            g.max = Point::new(g.max.x.max(hi.x), g.max.y.max(hi.y));
+            g.count += 1;
+        }
+        for g in groups.values_mut() {
+            let at = Point::new(g.min.x / 2.0 + g.max.x / 2.0, g.min.y / 2.0 + g.max.y / 2.0);
+            g.min = Point::new(at.x - 31.0, at.y - 12.0);
+            g.max = Point::new(at.x + 31.0, at.y + 12.0);
+        }
+        groups
+    }
+
     /// The drawn path in layout millimetres. Ends stop at the edge facing the next corner.
     pub fn planned_path_points(&self, path: &PlannedCablePath) -> Option<Vec<Point>> {
-        let from = self.planned_path_anchor(path.page, path.from)?;
-        let to = self.planned_path_anchor(path.page, path.to)?;
+        self.workspace_path_points(path, &std::collections::BTreeMap::new())
+    }
+
+    /// View-only projected endpoints when zones are collapsed. Internal paths disappear;
+    /// external paths end at the zone's overview block without changing their real anchors.
+    pub fn workspace_path_points(
+        &self,
+        path: &PlannedCablePath,
+        groups: &std::collections::BTreeMap<crate::SectionId, MachineGroup>,
+    ) -> Option<Vec<Point>> {
+        let group = |item| self.machine_section(item).filter(|id| groups.contains_key(id));
+        let ga = group(path.from);
+        let gb = group(path.to);
+        if ga.is_some() && ga == gb {
+            return None;
+        }
+        let bounds = |item, g: Option<crate::SectionId>| {
+            g.and_then(|id| groups.get(&id).map(|g| (g.min, g.max)))
+                .or_else(|| self.planned_path_anchor(path.page, item))
+        };
+        let from = bounds(path.from, ga)?;
+        let to = bounds(path.to, gb)?;
         let centre = |(min, max): (Point, Point)| Point::new(min.x / 2.0 + max.x / 2.0, min.y / 2.0 + max.y / 2.0);
         let edge = |bounds, towards: Point| {
             let at = centre(bounds);

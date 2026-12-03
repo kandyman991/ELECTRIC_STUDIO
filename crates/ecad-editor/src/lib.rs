@@ -206,6 +206,8 @@ pub struct Editor {
     project: Project,
     history: History,
     page: PageId,
+    machine_workspace: bool,
+    collapsed_machine_sections: std::collections::BTreeSet<ecad_model::SectionId>,
     tool: Tool,
     placement_section: Option<ecad_model::SectionId>,
     selection: Option<Selected>,
@@ -286,6 +288,8 @@ impl Editor {
             project,
             history: History::new(),
             page,
+            machine_workspace: false,
+            collapsed_machine_sections: Default::default(),
             tool: Tool::Select,
             placement_section: None,
             selection: None,
@@ -391,12 +395,16 @@ impl Editor {
 
     /// The page drawn as plain primitives, for the given background colour.
     pub fn base(&self, background: [u8; 3]) -> Result<Vec<Primitive>, ecad_view::ViewError> {
-        ecad_view::page_primitives(&self.project, self.page, background)
+        if self.machine_workspace() {
+            ecad_view::machine_primitives(&self.project, self.page, background, &self.machine_groups())
+        } else {
+            ecad_view::page_primitives(&self.project, self.page, background)
+        }
     }
 
     /// What zoom to fit shows: the whole sheet.
     pub fn extents(&self) -> Option<(Point, Point)> {
-        Some(self.project.sheet.bounds())
+        if self.machine_workspace() { self.machine_extents() } else { Some(self.project.sheet.bounds()) }
     }
 
     // ---- parts ----
@@ -431,6 +439,8 @@ impl Editor {
         self.project.page(page)?;
         if page != self.page {
             self.page = page;
+            self.machine_workspace = false;
+            self.collapsed_machine_sections.clear();
             self.selection = None;
             self.hover = None;
             self.drag = None;

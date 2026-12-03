@@ -166,6 +166,33 @@ pub enum UiEvent {
     },
     /// Start a planning-only path on the current machine layout.
     PlanCablePath,
+    OpenMachineWorkspace,
+    MachineWorkspace {
+        enabled: bool,
+    },
+    ToggleMachineZone {
+        section: ecad_model::SectionId,
+    },
+    ExportMachineArea {
+        path: PathBuf,
+    },
+    CenterMachineWorkspace {
+        at: Point,
+    },
+    FocusMachineBlock {
+        item: ecad_model::PanelItemId,
+    },
+    SelectPlannedCablePath {
+        id: ecad_model::PlannedPathId,
+    },
+    EditPlannedCableSpec {
+        id: ecad_model::PlannedPathId,
+        spec: ecad_model::PlannedCableSpec,
+    },
+    SetMachineBlockSymbol {
+        item: ecad_model::PanelItemId,
+        symbol: Option<SymbolId>,
+    },
     RemovePlannedCablePath {
         id: ecad_model::PlannedPathId,
     },
@@ -832,6 +859,7 @@ pub struct PlannedPathRow {
     pub id: ecad_model::PlannedPathId,
     pub from: String,
     pub to: String,
+    pub spec: ecad_model::PlannedCableSpec,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -858,6 +886,8 @@ pub struct LayoutInfo {
     /// On a machine layout: each cable's state and length (`-W1 calculated 6.20 m`).
     pub cables: Vec<String>,
     pub planned_paths: Vec<PlannedPathRow>,
+    pub machine_canvas: Option<machine::MachineCanvas>,
+    pub inspected_path: Option<ecad_model::PlannedPathId>,
     pub unplaced_locations: Vec<MachineLocationRow>,
 }
 
@@ -1021,6 +1051,7 @@ pub struct Session {
     dir: PathBuf,
     panning: Option<(f64, f64)>,
     fitted: bool,
+    inspected_path: Option<ecad_model::PlannedPathId>,
     message: Option<String>,
     pending: Option<Pending>,
     closing: bool,
@@ -1064,6 +1095,7 @@ mod documentation;
 mod layouts;
 mod library;
 mod lifecycle;
+mod machine;
 mod modules;
 mod products;
 mod requirements;
@@ -1139,6 +1171,7 @@ impl Session {
             dir: dir.to_owned(),
             panning: None,
             fitted: false,
+            inspected_path: None,
             message: None,
             pending: None,
             closing: false,
@@ -1199,7 +1232,7 @@ impl Session {
 
     fn fit(&mut self) {
         match self.editor.extents() {
-            Some((lo, hi)) => self.view.fit(lo, hi, FIT_MARGIN_PX),
+            Some((lo, hi)) => self.view.fit_with_minimum(lo, hi, FIT_MARGIN_PX, self.view_minimum()),
             None => self.view.center = Point::ZERO,
         }
     }
@@ -1261,14 +1294,21 @@ impl Session {
                 match self.editor.tool().clone() {
                     Tool::PlanEquipment(source) => self.place_equipment(source, p),
                     Tool::PlanPath { from, waypoints } => self.plan_path_click(from, waypoints, p),
-                    _ => self.editor.pointer_down(p),
+                    _ => {
+                        if !(self.pick_machine_group(p) || self.pick_planned_path(p)) {
+                            self.inspected_path = None;
+                            self.editor.pointer_down(p);
+                        }
+                    }
                 }
             }
             UiEvent::PointerUp { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
                 self.editor.pointer_up(p);
             }
-            UiEvent::Wheel { x, y, delta } => self.view.zoom_at(x, y, 1.15_f64.powf(delta.clamp(-10.0, 10.0))),
+            UiEvent::Wheel { x, y, delta } => {
+                self.view.zoom_with_minimum(x, y, 1.15_f64.powf(delta.clamp(-10.0, 10.0)), self.view_minimum());
+            }
             UiEvent::Key { key } => self.editor.key(match key {
                 KeyName::Escape => Key::Escape,
                 KeyName::Delete => Key::Delete,
@@ -1444,6 +1484,15 @@ impl Session {
             }
             UiEvent::PlanEquipment { source } => self.plan_equipment(source),
             UiEvent::PlanCablePath => self.start_planned_path(),
+            UiEvent::OpenMachineWorkspace => self.open_machine_workspace(),
+            UiEvent::MachineWorkspace { enabled } => self.toggle_machine_workspace(enabled),
+            UiEvent::CenterMachineWorkspace { at } => self.center_machine_workspace(at),
+            UiEvent::ExportMachineArea { path } => self.export_machine_area(&path),
+            UiEvent::ToggleMachineZone { section } => self.toggle_machine_zone(section),
+            UiEvent::FocusMachineBlock { item } => self.focus_machine_block(item),
+            UiEvent::SelectPlannedCablePath { id } => self.inspect_planned_path(id),
+            UiEvent::EditPlannedCableSpec { id, spec } => self.edit_planned_cable_spec(id, spec),
+            UiEvent::SetMachineBlockSymbol { item, symbol } => self.set_machine_block_symbol(item, symbol),
             UiEvent::RemovePlannedCablePath { id } => self.remove_planned_path(id),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
@@ -1463,7 +1512,12 @@ impl Session {
             UiEvent::ShowOnLayout { device } => self.show_on_layout(device),
             UiEvent::ShowInSchematic { device } => self.show_in_schematic(device),
             UiEvent::ShowPage { id } => {
+                let was_workspace = self.editor.machine_workspace();
                 let r = self.editor.set_page(id);
+                if was_workspace && !self.editor.machine_workspace() {
+                    self.fit();
+                }
+                self.inspected_path = None;
                 self.report(r);
             }
             UiEvent::AddPage => {
@@ -1786,6 +1840,7 @@ impl Session {
         self.seen = Some(seen);
         self.dir = dir;
         self.panning = None;
+        self.inspected_path = None;
         self.lifecycle = Default::default();
         self.documentation = Default::default();
         self.after_open();
@@ -1999,8 +2054,10 @@ impl Session {
         }
         let (planned_paths, unplaced_locations) = self.machine_plan_rows(page);
         Some(LayoutInfo {
+            inspected_path: self.inspected_path.filter(|id| planned_paths.iter().any(|r| r.id == *id)),
             planned_paths,
             unplaced_locations,
+            machine_canvas: self.machine_canvas(),
             width: panel.width,
             height: panel.height,
             scale: project.panel_frame(page).map_or(1.0, |f| f.scale),
@@ -2303,8 +2360,13 @@ impl Session {
                 Err(e) => (Some(Vec::new()), Some(e.to_string())),
             }
         };
-        let images =
-            base.as_ref().map(|_| ecad_view::canvas_images(editor.project(), editor.page()).unwrap_or_default());
+        let images = base.as_ref().map(|_| {
+            if editor.machine_workspace() {
+                Vec::new()
+            } else {
+                ecad_view::canvas_images(editor.project(), editor.page()).unwrap_or_default()
+            }
+        });
         let project = editor.project();
         let status = base_error.or_else(|| self.message.clone()).unwrap_or_else(|| editor.status().to_owned());
         let prompt = self.pending.as_ref().map(|p| match p {
@@ -2317,7 +2379,7 @@ impl Session {
             revision,
             base,
             images,
-            overlays: editor.overlays(),
+            overlays: self.machine_overlays(editor.overlays()),
             view: self.view,
             status,
             tool: match editor.tool() {

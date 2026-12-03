@@ -110,3 +110,27 @@ change the netlist or cable reports. They require project format 11. Projects wi
 paths are not upgraded solely by opening them or adding enclosure blocks. When a project
 first saves paths, the existing transactional format-upgrade mechanism keeps the old files
 in `.ecad/backup-before-format-11`.
+
+## Machine workspace
+
+**Machine** opens the planning workspace directly from the toolbar (creating a layout if
+there isn't one). **Open machine workspace** switches a particular layout out of its paper view
+into the zoomable planning canvas using the same stable item identities and routes. The permitted area grows as
+new blocks are placed beyond the original upper or right edge, so the sheet size does not
+limit the plan. **Back to sheets** returns to the drawing view. Use the minimap to pan, **Fit**
+to find the whole plan, or expand a functional zone in the navigator and click a device to
+focus it. A functional section can collapse on the canvas to one overview block. Internal paths
+are hidden in the overview and cross-zone paths lead to that summary until expanded. This
+projection changes no device, path or connection record.
+
+The workspace shows existing schematic symbols when available and uses neutral planning glyphs
+for motors, sensors, actuators, cabinets and junction boxes otherwise. Select a block to choose a different library symbol. This changes only
+the workspace drawing and never adds or modifies schematic terminals. Click a dashed path, or
+its entry under **Planned paths**, to set its cable type, core count, conductor area and shield
+status. Any value can be left unknown. These details belong to the individual planned segment,
+not the electrical cable schedule. Save, undo and redo keep the same path and block identities.
+
+Projects use format 12 only when saving symbol overrides or planned cable details, with the
+usual recoverable pre-upgrade backup. Pan and zoom to a section, then choose
+**Export visible area PDF** to print just that workspace view. The generated plan PDF is
+separate from schematic and physical layout sheet exports.

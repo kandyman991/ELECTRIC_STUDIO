@@ -42,19 +42,27 @@ impl Viewport {
 
     /// Zoom by `factor` keeping the page point under (`x`, `y`) in place.
     pub fn zoom_at(&mut self, x: f64, y: f64, factor: f64) {
+        self.zoom_with_minimum(x, y, factor, MIN_SCALE);
+    }
+
+    pub(crate) fn zoom_with_minimum(&mut self, x: f64, y: f64, factor: f64, minimum: f64) {
         let before = self.to_page(x, y);
-        self.scale = (self.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
+        self.scale = (self.scale * factor).clamp(minimum, MAX_SCALE);
         let after = self.to_page(x, y);
         self.center = Point::new(self.center.x + before.x - after.x, self.center.y + before.y - after.y);
     }
 
     /// Show the box (`min`, `max`) with `margin` pixels around it.
     pub fn fit(&mut self, min: Point, max: Point, margin: f64) {
+        self.fit_with_minimum(min, max, margin, MIN_SCALE);
+    }
+
+    pub(crate) fn fit_with_minimum(&mut self, min: Point, max: Point, margin: f64, minimum: f64) {
         let w = (max.x - min.x).max(1.0);
         let h = (max.y - min.y).max(1.0);
         let sx = (self.width - 2.0 * margin).max(10.0) / w;
         let sy = (self.height - 2.0 * margin).max(10.0) / h;
-        self.scale = sx.min(sy).clamp(MIN_SCALE, MAX_SCALE);
+        self.scale = sx.min(sy).clamp(minimum, MAX_SCALE);
         self.center = Point::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);
     }
 }
