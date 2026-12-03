@@ -61,6 +61,11 @@ pub enum Tool {
     PlaceOnPanel(ecad_model::DeviceId),
     /// On a machine layout: click once to place equipment from the schedule or create a row.
     PlanEquipment(session::EquipmentSource),
+    /// On a machine layout, choose two blocks with optional intermediate corners.
+    PlanPath {
+        from: Option<ecad_model::PanelItemId>,
+        waypoints: Vec<Point>,
+    },
     /// On a layout page: drag along the plate to draw a DIN rail.
     Rail,
     /// On a layout page: drag along the plate to draw a cable duct.
@@ -434,7 +439,7 @@ impl Editor {
             self.panel_start = None;
             self.cad_reset();
             self.cad.selection.clear();
-            if matches!(self.tool, Tool::PlanEquipment(_))
+            if matches!(self.tool, Tool::PlanEquipment(_) | Tool::PlanPath { .. })
                 || matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
                     != self.project.panels.contains_key(&page)
             {
@@ -1000,7 +1005,12 @@ impl Editor {
             Tool::PlaceFor { symbol, device } => self.place_for(&symbol, device, snap(p, self.grid)),
             Tool::Wire => self.wire_click(hit),
             // Only on layout pages, handled above; CAD tools by `cad_pointer_down`.
-            Tool::PlaceOnPanel(_) | Tool::PlanEquipment(_) | Tool::Rail | Tool::Duct | Tool::Cad(_) => {}
+            Tool::PlaceOnPanel(_)
+            | Tool::PlanEquipment(_)
+            | Tool::PlanPath { .. }
+            | Tool::Rail
+            | Tool::Duct
+            | Tool::Cad(_) => {}
         }
     }
 

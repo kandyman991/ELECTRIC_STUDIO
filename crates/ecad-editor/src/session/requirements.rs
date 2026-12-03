@@ -2,8 +2,8 @@ use super::Session;
 use crate::Tool;
 use ecad_model::panel::{LayoutKind, PANEL_GRID, PanelItem, PanelItemKind, UNKNOWN_SIZE};
 use ecad_model::requirements::{ParameterRef, Requirement, RequirementId, RequirementKind};
-use ecad_model::structure::Section;
-use ecad_model::{Command, Device, DeviceId, PanelItemId, Point, Project, SectionId};
+use ecad_model::structure::{Location, LocationKind, Section};
+use ecad_model::{Command, Device, DeviceId, LocationId, PanelItemId, Point, Project, SectionId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -125,6 +125,13 @@ pub enum EquipmentSource {
     Existing {
         id: RequirementId,
     },
+    /// A new canonical installation location, shown as a block.
+    NewLocation {
+        kind: LocationKind,
+    },
+    ExistingLocation {
+        location: LocationId,
+    },
     /// Disambiguate multiple linked devices explicitly, never by list order.
     Linked {
         device: DeviceId,
@@ -214,6 +221,40 @@ impl Session {
         let centre = frame.to_plate(point);
 
         let mut commands = Vec::new();
+        match source {
+            EquipmentSource::NewLocation { kind } => {
+                let (prefix, name) = match kind {
+                    LocationKind::Cabinet => ("CAB", "Cabinet"),
+                    LocationKind::JunctionBox => ("JB", "Junction box"),
+                    _ => return Err("Choose Cabinet or Junction box.".into()),
+                };
+                let name_part = (1..)
+                    .map(|n| format!("{prefix}{n}"))
+                    .find(|key| project.location_by_designation(key).is_none())
+                    .ok_or("Could not allocate a location designation.")?;
+                let location = LocationId::new();
+                commands.push(Command::AddLocation(Location {
+                    description: name.into(),
+                    ..Location::new(location, &name_part, None, kind)
+                }));
+                let item = machine_block(panel, page, PanelItemKind::Location { location }, centre, UNKNOWN_SIZE)?;
+                commands.push(Command::AddPanelItem(item));
+                return Ok((commands, format!("Place {name} +{name_part}")));
+            }
+            EquipmentSource::ExistingLocation { location } => {
+                let entry = project.structure.locations.get(&location).ok_or("That location no longer exists.")?;
+                if !matches!(entry.kind, LocationKind::Cabinet | LocationKind::JunctionBox) {
+                    return Err("Choose a cabinet or junction-box location.".into());
+                }
+                let size = project.location_size(location).unwrap_or(UNKNOWN_SIZE);
+                let item = machine_block(panel, page, PanelItemKind::Location { location }, centre, size)?;
+                return Ok((
+                    vec![Command::AddPanelItem(item)],
+                    format!("Place {}", project.location_designation(location)),
+                ));
+            }
+            _ => {}
+        }
         let exact = match source {
             EquipmentSource::Linked { device } => Some(device),
             _ => None,
@@ -235,6 +276,9 @@ impl Session {
                 .and_then(|id| project.requirements.items.get(id))
                 .cloned()
                 .ok_or("That device is no longer linked to an equipment row.")?,
+            EquipmentSource::NewLocation { .. } | EquipmentSource::ExistingLocation { .. } => {
+                return Err("Use a location placement.".into());
+            }
         };
         let linked = project.requirements.device_links.iter().filter(|&(_, &r)| r == row.id);
         let mut unplaced = linked.clone().filter(|&(d, _)| project.panel_item_of(*d).is_none());
@@ -271,25 +315,41 @@ impl Session {
                 }
             }
         };
-        let grid = |v: f64| (v / PANEL_GRID).round() * PANEL_GRID;
-        let at = Point::new(grid(centre.x - w / 2.0), grid(centre.y - h / 2.0));
-        let (min, max) = panel.usable();
-        if !(at.x >= min.x && at.y >= min.y && at.x + w <= max.x && at.y + h <= max.y) {
-            return Err("Place the whole equipment block inside the layout outline.".into());
-        }
-        commands.push(Command::AddPanelItem(PanelItem {
-            id: PanelItemId::new(),
+        commands.push(Command::AddPanelItem(machine_block(
+            panel,
             page,
-            kind: PanelItemKind::Device { device },
-            at,
-            length: 0.0,
-            vertical: false,
-            turned: false,
-            part: String::new(),
-            product: None,
-        }));
+            PanelItemKind::Device { device },
+            centre,
+            (w, h),
+        )?));
         Ok((commands, format!("Place {tag} · {label}")))
     }
+}
+
+fn machine_block(
+    panel: &ecad_model::Panel,
+    page: ecad_model::PageId,
+    kind: PanelItemKind,
+    centre: Point,
+    (w, h): (f64, f64),
+) -> Result<PanelItem, String> {
+    let grid = |v: f64| (v / PANEL_GRID).round() * PANEL_GRID;
+    let at = Point::new(grid(centre.x - w / 2.0), grid(centre.y - h / 2.0));
+    let (min, max) = panel.usable();
+    if !(at.x >= min.x && at.y >= min.y && at.x + w <= max.x && at.y + h <= max.y) {
+        return Err("Place the whole equipment block inside the layout outline.".into());
+    }
+    Ok(PanelItem {
+        id: PanelItemId::new(),
+        page,
+        kind,
+        at,
+        length: 0.0,
+        vertical: false,
+        turned: false,
+        part: String::new(),
+        product: None,
+    })
 }
 
 fn equipment_section(project: &Project, commands: &mut Vec<Command>) -> SectionId {
@@ -425,5 +485,111 @@ mod tests {
         s.handle(UiEvent::EditEquipmentRow { id, description: "Entry sensor".into(), quantity: 1 });
         assert_eq!(s.requirement_rows()[0].description, "Entry sensor");
         assert_eq!(s.editor.project().requirements.device_links.get(&device), Some(&id));
+    }
+    #[test]
+    fn overview_connects_blocks_without_changing_cables_and_restores_paths_after_delete() {
+        use ecad_model::{LayoutKind, Panel, PlannedCablePath, PlannedPathId};
+        let (dir, mut s) = session();
+        let original_netlist = s.editor.project().netlist();
+        let original_cables = s.editor.project().cables.clone();
+        let original_routes = s.editor.project().cable_routes.clone();
+        let old_format = ecad_project::format_of(dir.path()).unwrap();
+        s.handle(UiEvent::AddMachineOverview);
+        let page = s.editor.page();
+        let cabinet = Point::new(280.0, 115.0);
+        let motor = Point::new(80.0, 155.0);
+        let sensor = Point::new(80.0, 60.0);
+        let junction = Point::new(180.0, 60.0);
+        for (kind, point) in [(LocationKind::Cabinet, cabinet), (LocationKind::JunctionBox, junction)] {
+            s.handle(UiEvent::PlanEquipment { source: EquipmentSource::NewLocation { kind } });
+            click(&mut s, point);
+        }
+        assert!(s.editor.project().requirements.items.is_empty(), "locations are not device rows");
+        assert_eq!(s.editor.project().panel_items_on(page).len(), 2);
+        for (kind, point) in [(RequirementKind::Motor, motor), (RequirementKind::Sensor, sensor)] {
+            s.handle(UiEvent::PlanEquipment { source: EquipmentSource::New { kind } });
+            click(&mut s, point);
+        }
+        for (from, corners, to) in
+            [(motor, vec![], cabinet), (sensor, vec![], junction), (junction, vec![Point::new(280.0, 60.0)], cabinet)]
+        {
+            s.handle(UiEvent::PlanCablePath);
+            click(&mut s, from);
+            for corner in corners {
+                click(&mut s, corner);
+            }
+            click(&mut s, to);
+        }
+        let project = s.editor.project();
+        assert_eq!(project.planned_paths.len(), 3);
+        assert_eq!(project.planned_paths_on(page).filter(|p| p.waypoints.len() == 1).count(), 1);
+        assert_eq!(project.netlist(), original_netlist);
+        assert_eq!(project.cables, original_cables);
+        assert_eq!(project.cable_routes, original_routes);
+        let path = project.planned_paths.values().find(|p| p.waypoints.len() == 1).unwrap().clone();
+        let initial_path = project.planned_path_points(&path).unwrap();
+        let initial_item = project.panel_items[&path.from].clone();
+        let hash = project.content_hash().unwrap();
+        // Reversed copies, self-links, out-of-bounds corners and resizing away corners fail closed.
+        for invalid in [
+            PlannedCablePath { id: PlannedPathId::new(), from: path.to, to: path.from, ..path.clone() },
+            PlannedCablePath { id: PlannedPathId::new(), to: path.from, ..path.clone() },
+            PlannedCablePath { id: PlannedPathId::new(), waypoints: vec![Point::new(-1.0, 60.0)], ..path.clone() },
+        ] {
+            assert!(s.editor.run("Invalid path", vec![Command::AddPlannedPath(invalid)]).is_err());
+        }
+        assert!(
+            s.editor
+                .run(
+                    "Invalid size",
+                    vec![Command::SetPanel {
+                        page,
+                        panel: Some(Panel { kind: LayoutKind::Machine, ..Panel::new(200.0, 170.0) }),
+                    }]
+                )
+                .is_err()
+        );
+        assert_eq!(s.editor.project().content_hash().unwrap(), hash);
+
+        s.editor
+            .run(
+                "Move junction",
+                vec![Command::UpdatePanelItem(PanelItem {
+                    at: Point::new(initial_item.at.x, initial_item.at.y + 30.0),
+                    ..initial_item.clone()
+                })],
+            )
+            .unwrap();
+        let moved = s.editor.project().planned_path_points(&path).unwrap();
+        assert_ne!(moved[0], initial_path[0]);
+        assert_eq!(moved[1..], initial_path[1..]);
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        let preserved = s.editor.project().content_hash().unwrap();
+
+        // Deleting an enclosure placement leaves its structure location, removes the two
+        // attached paths, and undo restores the exact content.
+        s.editor.select(Some(crate::Selected::PanelItem(path.from)));
+        s.handle(UiEvent::Key { key: KeyName::Delete });
+        assert_eq!(s.editor.project().planned_paths.len(), 1);
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor.project().content_hash().unwrap(), preserved);
+
+        s.handle(UiEvent::RemovePlannedCablePath { id: path.id });
+        assert_eq!(s.editor.project().planned_paths.len(), 2);
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor.project().content_hash().unwrap(), preserved);
+        s.handle(UiEvent::Save);
+        assert_eq!(ecad_project::format_of(dir.path()).unwrap(), ecad_project::FORMAT_PLANNED_PATHS);
+        assert!(old_format < ecad_project::FORMAT_PLANNED_PATHS);
+        assert!(dir.path().join(".ecad/backup-before-format-11/project.json").is_file());
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.editor.project().content_hash().unwrap(), preserved);
+        assert_eq!(reopened.editor.project().netlist(), original_netlist);
+
+        // A whole page deletion uses the same cascade and remains undoable.
+        s.handle(UiEvent::DeletePage);
+        assert!(s.editor.project().planned_paths.is_empty());
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.editor.project().content_hash().unwrap(), preserved);
     }
 }

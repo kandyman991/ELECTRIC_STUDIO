@@ -164,6 +164,11 @@ pub enum UiEvent {
     PlanEquipment {
         source: EquipmentSource,
     },
+    /// Start a planning-only path on the current machine layout.
+    PlanCablePath,
+    RemovePlannedCablePath {
+        id: ecad_model::PlannedPathId,
+    },
     /// A native CAD edit (C0) named as the registry names it (`put_cad_layer`,
     /// `add_annotation`, `transform_annotations` …): one undo step.
     CadOp {
@@ -823,6 +828,20 @@ pub struct LayoutFindingInfo {
 
 /// The current layout page: plate size, scale and the devices still to place.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlannedPathRow {
+    pub id: ecad_model::PlannedPathId,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MachineLocationRow {
+    pub id: ecad_model::LocationId,
+    pub designation: String,
+    pub kind: ecad_model::structure::LocationKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LayoutInfo {
     pub width: f64,
     pub height: f64,
@@ -838,6 +857,8 @@ pub struct LayoutInfo {
     pub findings: Vec<LayoutFindingInfo>,
     /// On a machine layout: each cable's state and length (`-W1 calculated 6.20 m`).
     pub cables: Vec<String>,
+    pub planned_paths: Vec<PlannedPathRow>,
+    pub unplaced_locations: Vec<MachineLocationRow>,
 }
 
 /// Everything the UI needs to paint one frame.
@@ -1237,10 +1258,10 @@ impl Session {
             UiEvent::PointerUp { button: Button::Middle, .. } => self.panning = None,
             UiEvent::PointerDown { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
-                if let Tool::PlanEquipment(source) = self.editor.tool().clone() {
-                    self.place_equipment(source, p);
-                } else {
-                    self.editor.pointer_down(p);
+                match self.editor.tool().clone() {
+                    Tool::PlanEquipment(source) => self.place_equipment(source, p),
+                    Tool::PlanPath { from, waypoints } => self.plan_path_click(from, waypoints, p),
+                    _ => self.editor.pointer_down(p),
                 }
             }
             UiEvent::PointerUp { x, y, button: Button::Primary } => {
@@ -1422,6 +1443,8 @@ impl Session {
                 self.edit_equipment_row(id, &description, quantity);
             }
             UiEvent::PlanEquipment { source } => self.plan_equipment(source),
+            UiEvent::PlanCablePath => self.start_planned_path(),
+            UiEvent::RemovePlannedCablePath { id } => self.remove_planned_path(id),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
             UiEvent::CadSettings { settings } => {
@@ -1974,7 +1997,10 @@ impl Session {
                     .filter(|id| !present.contains(id) && project.panel_item_of(*id).is_none()),
             );
         }
+        let (planned_paths, unplaced_locations) = self.machine_plan_rows(page);
         Some(LayoutInfo {
+            planned_paths,
+            unplaced_locations,
             width: panel.width,
             height: panel.height,
             scale: project.panel_frame(page).map_or(1.0, |f| f.scale),
@@ -2058,7 +2084,18 @@ impl Session {
                             Some((w, h)) => (format!("{} x {} mm", fmt(w), fmt(h)), w, h),
                             None => ("unknown: give the location an enclosure product with a size".into(), 0.0, 0.0),
                         };
-                        ("location", project.location_designation(*location), String::new(), w, h, size)
+                        let loc = project.structure.locations.get(location)?;
+                        let name = match loc.kind {
+                            ecad_model::structure::LocationKind::Cabinet => "Cabinet",
+                            ecad_model::structure::LocationKind::JunctionBox => "Junction box",
+                            _ => "Location",
+                        };
+                        let description = if loc.description.is_empty() || loc.description == name {
+                            name.to_owned()
+                        } else {
+                            format!("{name}: {}", loc.description)
+                        };
+                        ("location", project.location_designation(*location), description, w, h, size)
                     }
                 };
                 Some(SelectionInfo::PanelItem {
@@ -2290,6 +2327,8 @@ impl Session {
                 Tool::Place(s) => s.0.clone(),
                 Tool::PlaceFor { symbol, .. } => format!("contact:{}", symbol.0),
                 Tool::PlanEquipment(_) => "plan-equipment".into(),
+                Tool::PlanPath { from: None, .. } => "plan-path-start".into(),
+                Tool::PlanPath { from: Some(_), .. } => "plan-path-end".into(),
                 Tool::PlaceOnPanel(d) => format!("place-on-panel:{}", d.0),
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),

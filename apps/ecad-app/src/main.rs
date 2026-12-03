@@ -1101,7 +1101,23 @@ impl App {
                         events.push(UiEvent::ShowInSchematic { device: *device });
                     }
                     ui.add_space(8.0);
-                    ui.label("Drag to move: it snaps onto a rail. R turns it, Delete takes it off the plate.");
+                    if frame.layout.as_ref().is_some_and(|layout| layout.kind == "machine") {
+                        ui.label("Drag to move. Planned paths follow it. Delete removes the placement and its paths.");
+                    } else {
+                        ui.label("Drag to move: it snaps onto a rail. R turns it, Delete takes it off the plate.");
+                    }
+                } else if kind == "location" || kind == "component" {
+                    ui.strong(tag);
+                    if !description.is_empty() {
+                        ui.label(description);
+                    }
+                    ui.label(format!("Footprint: {size}, turned {rotation}°"));
+                    ui.add_space(8.0);
+                    if kind == "location" {
+                        ui.label("Drag to move. Delete removes the block and its planned paths, not the location.");
+                    } else {
+                        ui.label("Drag to move, R turns it, Delete removes the placement.");
+                    }
                 } else {
                     ui.strong(if kind == "rail" { "DIN rail (TS 35)" } else { "Cable duct" });
                     let f = &mut self.fields;
@@ -1192,7 +1208,7 @@ impl App {
             _ => "Mounting plate",
         });
         if layout.kind == "machine" {
-            self.machine_equipment_tools(ui, frame, &mut events);
+            self.machine_equipment_tools(ui, frame, layout, &mut events);
         }
         let key = format!("{} {}", layout.width, layout.height);
         if self.plate.0 != key {

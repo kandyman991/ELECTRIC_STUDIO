@@ -156,6 +156,8 @@ id_type!(
     PanelItemId
 );
 
+id_type!(PlannedPathId);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub id: PageId,
@@ -775,6 +777,8 @@ pub enum Command {
     AddPanelItem(crate::panel::PanelItem),
     UpdatePanelItem(crate::panel::PanelItem),
     RemovePanelItem(PanelItemId),
+    AddPlannedPath(crate::panel::PlannedCablePath),
+    RemovePlannedPath(PlannedPathId),
     /// Set or clear a cable's route and entered lengths (M15). Never changes a wire, a core or
     /// the cable itself.
     SetCableRoute {
@@ -1187,6 +1191,9 @@ pub struct Project {
     /// Rails, ducts and device footprints on the plates.
     #[serde(default)]
     pub panel_items: BTreeMap<PanelItemId, crate::panel::PanelItem>,
+    /// Machine planning only: no cable, core, terminal, or electrical length.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub planned_paths: BTreeMap<PlannedPathId, crate::panel::PlannedCablePath>,
     /// Cable routes on machine layouts and entered cable lengths (M15), by cable;
     /// `cable-routes.json`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2739,7 +2746,10 @@ impl Project {
                 if panel.is_none() && self.panel_items.values().any(|i| i.page == page) {
                     return Err(ModelError::PanelNotEmpty(name));
                 }
-                if panel.is_none() && self.cable_routes.values().any(|r| r.page == Some(page)) {
+                if panel.is_none()
+                    && (self.cable_routes.values().any(|r| r.page == Some(page))
+                        || self.planned_paths_on(page).next().is_some())
+                {
                     return Err(ModelError::PanelNotEmpty(name));
                 }
                 if let Some(p) = &panel {
@@ -2765,12 +2775,42 @@ impl Project {
                     return Err(ModelError::NoPanelItem(item.id));
                 }
                 self.check_panel_item(&item, Some(item.id))?;
+                let previous = &self.panel_items[&item.id];
+                if (previous.page != item.page || previous.kind != item.kind)
+                    && self.planned_paths.values().any(|p| p.from == item.id || p.to == item.id)
+                {
+                    return Err(ModelError::Layout(
+                        "Remove attached planned paths before changing the block identity.".into(),
+                    ));
+                }
                 let slot = self.panel_items.get_mut(&item.id).ok_or(ModelError::NoPanelItem(item.id))?;
                 Ok(Command::UpdatePanelItem(std::mem::replace(slot, item)))
             }
             Command::RemovePanelItem(id) => {
                 let item = self.panel_items.remove(&id).ok_or(ModelError::NoPanelItem(id))?;
-                Ok(Command::AddPanelItem(item))
+                let attached: Vec<_> =
+                    self.planned_paths.values().filter(|path| path.from == id || path.to == id).map(|p| p.id).collect();
+                if attached.is_empty() {
+                    return Ok(Command::AddPanelItem(item));
+                }
+                let mut undo = vec![Command::AddPanelItem(item)];
+                undo.extend(
+                    attached.into_iter().filter_map(|id| self.planned_paths.remove(&id)).map(Command::AddPlannedPath),
+                );
+                Ok(Command::Batch(undo))
+            }
+            Command::AddPlannedPath(path) => {
+                self.check_planned_path(&path)?;
+                let id = path.id;
+                self.planned_paths.insert(id, path);
+                Ok(Command::RemovePlannedPath(id))
+            }
+            Command::RemovePlannedPath(id) => {
+                let path = self
+                    .planned_paths
+                    .remove(&id)
+                    .ok_or_else(|| ModelError::Layout("No such planned cable path.".into()))?;
+                Ok(Command::AddPlannedPath(path))
             }
             Command::SetCableRoute { cable, route } => self.set_cable_route(cable, route),
             Command::AddBox(b) => {
@@ -3392,6 +3432,13 @@ impl Project {
             };
             if !fits {
                 return Err(ModelError::Layout(format!("the layout holds items a {} can't", panel.kind.name())));
+            }
+        }
+        for path in self.planned_paths_on(page) {
+            if panel.kind != LayoutKind::Machine || !path.waypoints.iter().all(|&p| panel.contains_plan_point(p)) {
+                return Err(ModelError::Layout(
+                    "This change would leave a planned cable path outside a machine layout.".into(),
+                ));
             }
         }
         for route in self.cable_routes.values().filter(|r| r.page == Some(page)) {

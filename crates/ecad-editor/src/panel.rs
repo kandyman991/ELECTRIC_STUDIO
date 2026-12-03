@@ -298,6 +298,15 @@ impl Editor {
             c.windows(2).map(|s| (s[0], s[1])).collect::<Vec<_>>()
         };
         match &self.tool {
+            Tool::PlanPath { from: Some(from), waypoints } => {
+                if let Some((lo, hi)) = self.panel_item_box(*from) {
+                    let mut points = Vec::with_capacity(waypoints.len() + 2);
+                    points.push(Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0));
+                    points.extend(waypoints.iter().map(|&p| frame.to_paper(p)));
+                    points.push(self.cursor);
+                    out.push(Overlay::RubberBand { points });
+                }
+            }
             Tool::PlaceOnPanel(device) => {
                 let (w, h) = self.project.device_size(*device).0;
                 let at = frame.to_plate(self.cursor);

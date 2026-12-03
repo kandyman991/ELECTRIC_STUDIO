@@ -762,6 +762,11 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
             pages.insert(page);
         }
     }
+    for (id, path) in before.planned_paths.iter().chain(&after.planned_paths) {
+        if before.planned_paths.get(id) != after.planned_paths.get(id) {
+            pages.insert(path.page);
+        }
+    }
     for (id, location) in before.boxes.iter().chain(&after.boxes) {
         let label = |p: &Project| p.boxes.get(id).map(|b| p.box_label(b));
         if before.boxes.get(id) != after.boxes.get(id) || label(before) != label(after) {
@@ -800,6 +805,7 @@ pub fn compare(before: &Project, after: &Project, progress: &dyn Progress) -> Re
         ("naming", before.naming != after.naming),
         ("panel layout", before.panels != after.panels || before.panel_items != after.panel_items),
         ("underlays", before.underlays != after.underlays),
+        ("planned machine cable paths", before.planned_paths != after.planned_paths),
         ("cable routes and entered lengths", before.cable_routes != after.cable_routes),
     ] {
         if differs {

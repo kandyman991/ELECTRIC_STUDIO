@@ -71,7 +71,8 @@ use std::path::{Path, PathBuf};
 /// The newest supported format. Format 6 adds circuit template instances, format 7 the
 /// documentation set (M14), format 8 cabinet, door and machine layouts (M15), format 9
 /// functional module instances (M16), format 10 native CAD geometry (C0).
-pub const FORMAT: u32 = 10;
+pub const FORMAT: u32 = 11;
+pub const FORMAT_PLANNED_PATHS: u32 = 11;
 pub const FORMAT_CAD: u32 = 10;
 pub const FORMAT_MODULES: u32 = 9;
 pub const FORMAT_LAYOUTS: u32 = 8;
@@ -127,7 +128,9 @@ pub fn uses_m15(project: &Project) -> bool {
 /// The format a save writes: the lowest format that supports the content, never below
 /// the folder's existing format.
 pub fn written_format(project: &Project, dir: &Path) -> u32 {
-    let minimum = if uses_cad(project) {
+    let minimum = if !project.planned_paths.is_empty() {
+        FORMAT_PLANNED_PATHS
+    } else if uses_cad(project) {
         FORMAT_CAD
     } else if !project.module_instances.is_empty() {
         FORMAT_MODULES
@@ -416,6 +419,9 @@ struct PageFile {
     panel: Option<ecad_model::Panel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     panel_items: Vec<ecad_model::PanelItem>,
+    /// Topology for planning only, independent of the electrical cable schedule (format 11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    planned_paths: Vec<ecad_model::PlannedCablePath>,
     /// Native CAD annotations (format 10, C0), in rendering order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<ecad_model::cad::Annotation>,
@@ -503,6 +509,12 @@ fn symbol_file_name(id: &str) -> Result<String> {
 
 /// Every file of a project, as (path inside the folder, contents).
 pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<u8>)>> {
+    if format < FORMAT_PLANNED_PATHS && !project.planned_paths.is_empty() {
+        return Err(ProjectError::Canonical {
+            path: PathBuf::from("pages"),
+            reason: "planned cable paths require format 11".into(),
+        });
+    }
     let mut files = Vec::new();
     if !project.device_schematics.is_empty() {
         let path = Path::new("device-schematics.json");
@@ -664,6 +676,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
     files.push(("wires.json".to_owned(), render_json(Path::new("wires.json"), &wires)?));
     files.push(("numbering.json".to_owned(), render_json(Path::new("numbering.json"), &project.numbering)?));
 
+    project.validate_planned_paths().map_err(model(Path::new("pages")))?;
     for page in project.pages.keys() {
         let file = PageFile {
             functions: project.functions_on(*page).cloned().collect(),
@@ -675,6 +688,7 @@ pub(crate) fn render(project: &Project, format: u32) -> Result<Vec<(String, Vec<
             boxes: project.boxes_on(*page).cloned().collect(),
             panel: project.panels.get(page).copied(),
             panel_items: project.panel_items_on(*page).into_iter().cloned().collect(),
+            planned_paths: project.planned_paths_on(*page).cloned().collect(),
             annotations: project.annotations_on(*page).into_iter().cloned().collect(),
         };
         let name = format!("pages/{}.json", page.0);
@@ -833,6 +847,7 @@ fn backup_before_format_upgrade(dir: &Path, files: &[(String, Vec<u8>)]) -> Resu
 
 fn format_backup(target: u32) -> &'static str {
     match target {
+        FORMAT_PLANNED_PATHS => ".ecad/backup-before-format-11",
         FORMAT_CAD => ".ecad/backup-before-format-10",
         FORMAT_MODULES => ".ecad/backup-before-format-9",
         FORMAT_LAYOUTS => ".ecad/backup-before-format-8",
@@ -920,6 +935,7 @@ pub fn format_3_note(project: &Project, dir: &Path) -> Option<String> {
 /// What a format upgrade changes and where it keeps the original files.
 pub fn format_upgrade_note(found: u32, target: u32) -> Option<String> {
     let reason = match target {
+        FORMAT_PLANNED_PATHS => "planned machine cable paths",
         FORMAT_CAD => "native CAD geometry",
         FORMAT_MODULES => "functional modules",
         FORMAT_LAYOUTS => "door and machine layouts, cable routes and product cut-outs",
@@ -1280,7 +1296,22 @@ fn read_project(dir: &Path) -> Result<(Project, Vec<ConversionFinding>)> {
             project.apply(Command::SetPanel { page: id, panel: Some(panel) }).map_err(model(&path))?;
         }
         for item in &file.panel_items {
+            if item.page != id {
+                return Err(ProjectError::Canonical {
+                    path: path.clone(),
+                    reason: "layout block belongs to another page".into(),
+                });
+            }
             project.apply(Command::AddPanelItem(item.clone())).map_err(model(&path))?;
+        }
+        for planned in file.planned_paths {
+            if head.format < FORMAT_PLANNED_PATHS || planned.page != id {
+                return Err(ProjectError::Canonical {
+                    path: path.clone(),
+                    reason: "planned cable path is in the wrong page or format".into(),
+                });
+            }
+            project.apply(Command::AddPlannedPath(planned)).map_err(model(&path))?;
         }
         // A drawing behind the page; projects saved before M6c have none.
         let underlay = dir.join("underlays").join(format!("{}.json", id.0));

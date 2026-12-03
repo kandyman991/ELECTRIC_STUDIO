@@ -1,7 +1,8 @@
 use super::{App, ERROR, Frame, UiEvent, egui, structure_choice};
-use ecad_editor::EquipmentSource;
+use ecad_editor::{EquipmentSource, LayoutInfo};
 use ecad_model::SectionId;
 use ecad_model::requirements::{RequirementId, RequirementKind};
+use ecad_model::structure::LocationKind;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -211,7 +212,13 @@ fn kind_label(kind: RequirementKind) -> &'static str {
 }
 
 impl App {
-    pub(super) fn machine_equipment_tools(&mut self, ui: &mut egui::Ui, frame: &Frame, events: &mut Vec<UiEvent>) {
+    pub(super) fn machine_equipment_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &Frame,
+        layout: &LayoutInfo,
+        events: &mut Vec<UiEvent>,
+    ) {
         ui.small("Place equipment blocks to plan the machine, not its wiring.");
         ui.horizontal_wrapped(|ui| {
             for kind in [RequirementKind::Motor, RequirementKind::Sensor, RequirementKind::Actuator] {
@@ -224,8 +231,67 @@ impl App {
                 }
             }
         });
-        if frame.tool == "plan-equipment" {
-            ui.label("Click inside the layout to place. Esc cancels.");
+        ui.horizontal_wrapped(|ui| {
+            for (kind, label) in [(LocationKind::Cabinet, "+ Cabinet"), (LocationKind::JunctionBox, "+ Junction box")] {
+                if ui
+                    .button(label)
+                    .on_hover_text("Create a new location block. Pick an existing location below to reuse it.")
+                    .clicked()
+                {
+                    events.push(UiEvent::PlanEquipment { source: EquipmentSource::NewLocation { kind } });
+                }
+            }
+        });
+        if !layout.unplaced_locations.is_empty() {
+            ui.menu_button("Place existing location…", |ui| {
+                for location in &layout.unplaced_locations {
+                    let name = match location.kind {
+                        LocationKind::Cabinet => "Cabinet",
+                        LocationKind::JunctionBox => "Junction box",
+                        _ => "Location",
+                    };
+                    if ui.button(format!("{name} {}", location.designation)).clicked() {
+                        events.push(UiEvent::PlanEquipment {
+                            source: EquipmentSource::ExistingLocation { location: location.id },
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        let routing = frame.tool.starts_with("plan-path-");
+        if ui
+            .selectable_label(routing, "Plan cable path")
+            .on_hover_text("Click two blocks. Click blank space for corners. No wiring or cable lengths are created.")
+            .clicked()
+        {
+            events.push(UiEvent::PlanCablePath);
+        }
+        match frame.tool.as_str() {
+            "plan-equipment" => {
+                ui.small("Click inside the layout to place. Esc cancels.");
+            }
+            "plan-path-start" => {
+                ui.small("Click the first block.");
+            }
+            "plan-path-end" => {
+                ui.small("Click a corner or the destination. Esc cancels.");
+            }
+            _ => {}
+        }
+        if !layout.planned_paths.is_empty() {
+            ui.collapsing(format!("Planned paths ({})", layout.planned_paths.len()), |ui| {
+                ui.small("Dashed paths are planning only, not wired cables.");
+                ui.small("Saving planned paths requires project format 11.");
+                for path in &layout.planned_paths {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} → {}", path.from, path.to));
+                        if ui.small_button("Remove").clicked() {
+                            events.push(UiEvent::RemovePlannedCablePath { id: path.id });
+                        }
+                    });
+                }
+            });
         }
         if ui.button("Equipment list…").clicked() {
             self.show_equipment = true;

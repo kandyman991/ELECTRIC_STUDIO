@@ -25,6 +25,30 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
     let tags = on(LAYER_TAGS);
     add_rect(d, &layer, origin, Point::new(origin.x + w, origin.y + h))?;
 
+    let has_plans = project.planned_paths_on(page).next().is_some();
+    let paths = project.planned_paths_on(page);
+    for path in paths {
+        let Some(points) = project.planned_path_points(path) else { continue };
+        let paper: Vec<_> = points.into_iter().map(map).collect();
+        let length = |pair: &[Point]| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+        for pair in paper.windows(2) {
+            let span = length(pair);
+            if span.is_finite() {
+                let period = 4.9_f64.max(span / 128.0);
+                for (p, q) in dash_pattern(pair[0], pair[1], period * 0.65, period) {
+                    add_line(d, &layer, p, q)?;
+                }
+            }
+        }
+        if let Some(pair) =
+            paper.windows(2).filter(|pair| length(pair).is_finite()).max_by(|a, b| length(a).total_cmp(&length(b)))
+            && length(pair) >= 15.0
+        {
+            let at = Point::new(pair[0].x / 2.0 + pair[1].x / 2.0, pair[0].y / 2.0 + pair[1].y / 2.0 + 1.0);
+            add_text(d, &tags, justified(at, 2.4, "Planned", HAlign::Center, VAlign::Bottom))?;
+        }
+    }
+
     // Device footprints on paper: rails are hidden behind them.
     let devices: Vec<(ecad_model::DeviceId, Point, Point)> = project
         .panel_items_on(page)
@@ -95,7 +119,7 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                     }
                     // Front-view artwork alone must not hide an existing, specified cut-out.
                     if door
-                        && !geometry.as_ref().is_some_and(|g| !g.cutouts.is_empty())
+                        && geometry.as_ref().is_none_or(|g| g.cutouts.is_empty())
                         && let Some(c) = project.device_cutout(*device)
                     {
                         let centre = map(centre);
@@ -114,7 +138,7 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                                 )?;
                             }
                         }
-                        if !geometry.as_ref().is_some_and(|g| !g.door_holes.is_empty()) {
+                        if geometry.as_ref().is_none_or(|g| g.door_holes.is_empty()) {
                             for hole in &c.holes {
                                 let (hx, hy) = rotate((hole.x, hole.y), item.rotation());
                                 add_circle(
@@ -131,6 +155,19 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                 if !narrow(lo, hi) {
                     let tag = project.device_label(*device);
                     label_in(d, &tags, mid, pw, ph, &tag, 2.0)?;
+                }
+                if has_plans
+                    && let Some(row) =
+                        project.requirements.device_links.get(device).and_then(|id| project.requirements.items.get(id))
+                {
+                    let kind = format!("{:?}", row.kind);
+                    let label = if row.description.is_empty() { &kind } else { &row.description };
+                    let label: String = label.chars().take(40).collect();
+                    add_text(
+                        d,
+                        &tags,
+                        justified(Point::new(mid.x, hi.y + 1.0), 3.1, &label, HAlign::Center, VAlign::Bottom),
+                    )?;
                 }
             }
             PanelItemKind::Product { product } => {
@@ -156,6 +193,20 @@ pub(crate) fn draw(d: &mut Drawing, project: &Project, page: PageId, panel: Pane
                     dashed_rect(d, &layer, lo, hi)?;
                 }
                 label_in(d, &tags, mid, pw, ph, &project.location_designation(*location), 2.5)?;
+                if has_plans && let Some(entry) = project.structure.locations.get(location) {
+                    let kind = match entry.kind {
+                        ecad_model::structure::LocationKind::Cabinet => "Cabinet",
+                        ecad_model::structure::LocationKind::JunctionBox => "Junction box",
+                        _ => "",
+                    };
+                    if !kind.is_empty() {
+                        add_text(
+                            d,
+                            &tags,
+                            justified(Point::new(mid.x, hi.y + 1.0), 3.1, kind, HAlign::Center, VAlign::Bottom),
+                        )?;
+                    }
+                }
             }
         }
     }

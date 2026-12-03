@@ -89,5 +89,24 @@ step. To work list-first instead, choose **Place** on an existing row and click 
 A linked unplaced device is reused; where there are several, choose the exact device under
 **Not placed yet**. When the planned quantity is reached, placement cannot add duplicates.
 Removing a placement keeps the row and its device link. The app does not infer a product,
-terminals, ratings or circuit connections. Cabinet and junction-box blocks, planned cable
-paths and a dedicated motor-ratings editor are outside this first slice.
+terminals, ratings or circuit connections. A dedicated motor-ratings editor is outside this slice.
+
+## Cabinet, junction-box and cable-path planning
+
+On a machine layout, **+ Cabinet** and **+ Junction box** add typed installation locations
+and place their blocks in one undo step. **Place existing location** uses a location already
+in Structure instead of making another. These enclosure blocks identify places, not
+electrical devices or parts; adding one does not add a BOM item or an equipment row.
+
+**Plan cable path**: click a start block, any optional corners in blank space, then a different
+destination block. Esc cancels an unfinished path. A motor can go straight to the cabinet;
+a sensor can go to a junction box with a separate path from the box to the cabinet. A path
+follows its blocks when they move; its manually placed corners stay fixed. Remove an
+individual path through **Planned paths**. Removing a block removes its attached planned
+paths in the same undo step without deleting its location or linked equipment.
+
+Dashed planned paths have no cable tag, core assignment, wire or electrical length, and never
+change the netlist or cable reports. They require project format 11. Projects without planned
+paths are not upgraded solely by opening them or adding enclosure blocks. When a project
+first saves paths, the existing transactional format-upgrade mechanism keeps the old files
+in `.ecad/backup-before-format-11`.
