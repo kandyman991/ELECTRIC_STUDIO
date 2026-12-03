@@ -15,8 +15,8 @@ use ecad_model::{
 pub use ecad_model::{Naming, Part, PartRef, ProductId, ProjectInfo, Revision, WireLengthSettings, WireNumbering};
 pub use ecad_view::{Primitive, Shape};
 pub use session::{
-    Button, CableInfo, Choice, DevicePart, Frame, KeyName, LayoutInfo, PageInfo, PaletteItem, RenumberScope,
-    RenumberingInfo, SelectionInfo, Session, SheetGrid, UiEvent, UnplacedDevice,
+    Button, CableInfo, Choice, DevicePart, EquipmentSource, Frame, KeyName, LayoutInfo, PageInfo, PaletteItem,
+    RenumberScope, RenumberingInfo, SelectionInfo, Session, SheetGrid, UiEvent, UnplacedDevice,
 };
 pub use view::Viewport;
 
@@ -59,6 +59,8 @@ pub enum Tool {
     Box,
     /// On a layout page: click to put this device's footprint on the plate.
     PlaceOnPanel(ecad_model::DeviceId),
+    /// On a machine layout: click once to place equipment from the schedule or create a row.
+    PlanEquipment(session::EquipmentSource),
     /// On a layout page: drag along the plate to draw a DIN rail.
     Rail,
     /// On a layout page: drag along the plate to draw a cable duct.
@@ -432,8 +434,9 @@ impl Editor {
             self.panel_start = None;
             self.cad_reset();
             self.cad.selection.clear();
-            if matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
-                != self.project.panels.contains_key(&page)
+            if matches!(self.tool, Tool::PlanEquipment(_))
+                || matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
+                    != self.project.panels.contains_key(&page)
             {
                 self.tool = Tool::Select;
             }
@@ -997,7 +1000,7 @@ impl Editor {
             Tool::PlaceFor { symbol, device } => self.place_for(&symbol, device, snap(p, self.grid)),
             Tool::Wire => self.wire_click(hit),
             // Only on layout pages, handled above; CAD tools by `cad_pointer_down`.
-            Tool::PlaceOnPanel(_) | Tool::Rail | Tool::Duct | Tool::Cad(_) => {}
+            Tool::PlaceOnPanel(_) | Tool::PlanEquipment(_) | Tool::Rail | Tool::Duct | Tool::Cad(_) => {}
         }
     }
 

@@ -75,3 +75,19 @@ being in-process over richer panels.
 Both shells looked and behaved the same on the sample page. Asked which would be more fluid,
 the answer was egui (no per-change transfer; WebKitGTK on Linux is also slower than WebView2),
 and egui was chosen.
+
+## Equipment planning, first desktop slice
+
+**Equipment** shows the existing M11 requirements as a grid, including linked devices and
+how many are on a layout. Enter the type, description and quantity, and optionally choose
+a section. Unassigned rows use `=EQUIPMENT`; the app creates that section when needed.
+The advanced requirements editor is still available from the grid.
+
+Use **Add machine layout** in Pages, then choose **+ Motor**, **+ Sensor** or **+ Actuator**
+and click inside the outline. The device, its equipment row and its placement are one undo
+step. To work list-first instead, choose **Place** on an existing row and click the layout.
+A linked unplaced device is reused; where there are several, choose the exact device under
+**Not placed yet**. When the planned quantity is reached, placement cannot add duplicates.
+Removing a placement keeps the row and its device link. The app does not infer a product,
+terminals, ratings or circuit connections. Cabinet and junction-box blocks, planned cable
+paths and a dedicated motor-ratings editor are outside this first slice.

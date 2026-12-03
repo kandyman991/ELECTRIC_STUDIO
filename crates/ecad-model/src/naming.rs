@@ -163,7 +163,8 @@ impl Project {
         self.tag_from_prefix(&prefix, page, section, None, !role.joins_drawings())
     }
 
-    pub(crate) fn new_device_tag(
+    /// Allocate a tag without requiring a schematic symbol, for equipment planned in the layout.
+    pub fn new_device_tag(
         &self,
         prefix: &str,
         page: PageId,

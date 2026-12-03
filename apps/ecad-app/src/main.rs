@@ -84,6 +84,8 @@ struct App {
     show_structure: bool,
     structure_fields: StructureFields,
     show_requirements: bool,
+    show_equipment: bool,
+    equipment_fields: requirements::EquipmentFields,
     requirement_fields: requirements::Fields,
     /// The functional module window (M16) and its fields.
     show_modules: bool,
@@ -512,8 +514,8 @@ impl App {
                 }
             }
             let pending = frame.proposals.iter().filter(|p| p.status == ecad_editor::change::Status::Pending).count();
-            if ui.selectable_label(self.show_requirements, "Requirements").clicked() {
-                self.show_requirements = !self.show_requirements;
+            if ui.selectable_label(self.show_equipment, "Equipment").clicked() {
+                self.show_equipment = !self.show_equipment;
             }
             if ui
                 .selectable_label(self.show_cad, "CAD")
@@ -575,8 +577,8 @@ impl App {
                 }
             };
             tool(ui, "Select", "select", "Click to select, drag to move (Esc)");
-            if frame.layout.is_some() {
-                // A layout page: rails and ducts instead of wires.
+            if frame.layout.as_ref().is_some_and(|layout| layout.kind == "plate") {
+                // A mounting plate has rails and ducts instead of wires.
                 tool(ui, "Rail", "rail", "Drag along the plate to draw a DIN rail");
                 tool(
                     ui,
@@ -585,7 +587,7 @@ impl App {
                     "Drag along the plate to draw a cable duct (60 x 80; change it in the side panel)",
                 );
                 ui.separator();
-            } else {
+            } else if frame.layout.is_none() {
                 tool(ui, "Wire", "wire", "Click two connection points (W)");
                 tool(ui, "Box", "box", "Drag a dashed location box: +A101, EXT, a connector housing");
                 ui.separator();
@@ -1184,7 +1186,14 @@ impl App {
     /// On a layout page: the plate's size and the devices not on a plate yet, to place.
     fn unplaced(&mut self, ui: &mut egui::Ui, frame: &Frame, layout: &ecad_editor::LayoutInfo) {
         let mut events = Vec::new();
-        ui.heading("Mounting plate");
+        ui.heading(match layout.kind.as_str() {
+            "machine" => "Machine layout",
+            "door" => "Cabinet door",
+            _ => "Mounting plate",
+        });
+        if layout.kind == "machine" {
+            self.machine_equipment_tools(ui, frame, &mut events);
+        }
         let key = format!("{} {}", layout.width, layout.height);
         if self.plate.0 != key {
             self.plate = (key, fmt_mm(layout.width), fmt_mm(layout.height));
@@ -1239,7 +1248,11 @@ impl App {
         ui.separator();
         ui.heading("Not placed yet");
         ui.add(egui::TextEdit::singleline(&mut self.symbol_filter).hint_text("Search…").desired_width(150.0));
-        ui.small("Click one, then click on the plate: it snaps onto the nearest rail.");
+        if layout.kind == "plate" {
+            ui.small("Click one, then click on the plate: it snaps onto the nearest rail.");
+        } else {
+            ui.small("Pick an existing device, then click on the layout.");
+        }
         let filter = self.symbol_filter.trim().to_lowercase();
         egui::ScrollArea::vertical().id_salt("unplaced").show(ui, |ui| {
             for d in &layout.unplaced {
@@ -1249,7 +1262,8 @@ impl App {
                 {
                     continue;
                 }
-                let id = format!("place-on-panel:{}", d.id);
+                let tool = if d.linked_equipment { "place-linked" } else { "place-on-panel" };
+                let id = format!("{tool}:{}", d.id);
                 let size = if d.size.is_empty() { "size?".to_owned() } else { d.size.clone() };
                 let belongs = if d.belongs.is_empty() { String::new() } else { format!("  → {}", d.belongs) };
                 let label = format!("{}  {}  ({size}){belongs}", d.tag, d.description);
@@ -1467,6 +1481,9 @@ impl App {
                 events.push(UiEvent::MovePage { delta: 1 });
             }
         });
+        if ui.button("Add machine layout").on_hover_text("Plan equipment without creating wiring").clicked() {
+            events.push(UiEvent::AddMachineOverview);
+        }
         self.underlay(ui, frame, &mut events);
         ui.separator();
         if let Some(current) = frame.pages.iter().find(|p| p.id == frame.page) {
@@ -3288,6 +3305,9 @@ impl eframe::App for App {
             if self.show_structure {
                 self.structure_window(&ctx, &frame);
             }
+            if self.show_equipment {
+                self.equipment_window(&ctx, &frame);
+            }
             if self.show_requirements {
                 self.requirements_window(&ctx, &frame);
             }
@@ -3392,6 +3412,8 @@ fn main() -> eframe::Result {
                 show_structure: false,
                 structure_fields: StructureFields::default(),
                 show_requirements: false,
+                show_equipment: false,
+                equipment_fields: Default::default(),
                 requirement_fields: Default::default(),
                 show_modules: false,
                 module_fields: Default::default(),

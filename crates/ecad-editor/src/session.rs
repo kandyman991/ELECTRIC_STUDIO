@@ -145,6 +145,25 @@ pub enum UiEvent {
         #[serde(default)]
         args: serde_json::Value,
     },
+    /// Create and open a machine layout for equipment planning.
+    AddMachineOverview,
+    /// Add a row before anything is drawn.
+    AddEquipmentRow {
+        kind: ecad_model::requirements::RequirementKind,
+        description: String,
+        quantity: u32,
+        section: Option<ecad_model::SectionId>,
+    },
+    /// Edit only the basic cells, preserving parameters, provenance and links.
+    EditEquipmentRow {
+        id: ecad_model::requirements::RequirementId,
+        description: String,
+        quantity: u32,
+    },
+    /// Arm one placement on the current machine layout.
+    PlanEquipment {
+        source: EquipmentSource,
+    },
     /// A native CAD edit (C0) named as the registry names it (`put_cad_layer`,
     /// `add_annotation`, `transform_annotations` …): one undo step.
     CadOp {
@@ -785,6 +804,7 @@ pub struct Reference {
 pub struct UnplacedDevice {
     /// For [`UiEvent::Tool`] `place-on-panel:<id>`.
     pub id: String,
+    pub linked_equipment: bool,
     pub tag: String,
     pub description: String,
     /// `45 x 77`, or empty when its parts have no size.
@@ -1031,7 +1051,7 @@ mod structure;
 pub use documentation::{DocumentPageRow, DocumentationInfo, StatusView as DocumentationStatus};
 pub use lifecycle::{LifecycleInfo, LifecycleReview};
 pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
-pub use requirements::RequirementRow;
+pub use requirements::{EquipmentSource, RequirementRow};
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
@@ -1217,7 +1237,11 @@ impl Session {
             UiEvent::PointerUp { button: Button::Middle, .. } => self.panning = None,
             UiEvent::PointerDown { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
-                self.editor.pointer_down(p);
+                if let Tool::PlanEquipment(source) = self.editor.tool().clone() {
+                    self.place_equipment(source, p);
+                } else {
+                    self.editor.pointer_down(p);
+                }
             }
             UiEvent::PointerUp { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
@@ -1233,6 +1257,11 @@ impl Session {
                 KeyName::Redo => Key::Redo,
                 KeyName::Enter => Key::Enter,
             }),
+            UiEvent::Tool { tool } if tool.starts_with("place-linked:") => {
+                if let Ok(id) = tool["place-linked:".len()..].parse() {
+                    self.plan_equipment(EquipmentSource::Linked { device: DeviceId(id) });
+                }
+            }
             UiEvent::Tool { tool } => self.editor.set_tool(match tool.as_str() {
                 "select" => Tool::Select,
                 "wire" => Tool::Wire,
@@ -1385,6 +1414,14 @@ impl Session {
                 }
             }
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
+            UiEvent::AddMachineOverview => self.add_machine_overview(),
+            UiEvent::AddEquipmentRow { kind, description, quantity, section } => {
+                self.add_equipment_row(kind, &description, quantity, section);
+            }
+            UiEvent::EditEquipmentRow { id, description, quantity } => {
+                self.edit_equipment_row(id, &description, quantity);
+            }
+            UiEvent::PlanEquipment { source } => self.plan_equipment(source),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
             UiEvent::CadSettings { settings } => {
@@ -1925,12 +1962,23 @@ impl Session {
         let page = self.editor.page();
         let panel = project.panels.get(&page)?;
         let fmt = |v: f64| format!("{}", (v * 10.0).round() / 10.0).replace('.', ",");
+        let mut unplaced = project.unplaced_devices();
+        if panel.kind == ecad_model::LayoutKind::Machine {
+            let present: std::collections::BTreeSet<_> = unplaced.iter().copied().collect();
+            unplaced.extend(
+                project
+                    .requirements
+                    .device_links
+                    .keys()
+                    .copied()
+                    .filter(|id| !present.contains(id) && project.panel_item_of(*id).is_none()),
+            );
+        }
         Some(LayoutInfo {
             width: panel.width,
             height: panel.height,
             scale: project.panel_frame(page).map_or(1.0, |f| f.scale),
-            unplaced: project
-                .unplaced_devices()
+            unplaced: unplaced
                 .into_iter()
                 .filter_map(|id| {
                     let d = project.device(id).ok()?;
@@ -1942,6 +1990,8 @@ impl Session {
                         .unwrap_or_default();
                     Some(UnplacedDevice {
                         id: id.0.to_string(),
+                        linked_equipment: panel.kind == ecad_model::LayoutKind::Machine
+                            && project.requirements.device_links.contains_key(&id),
                         tag: project.device_selector(id),
                         description: d.description.clone(),
                         size: if known { format!("{} x {}", fmt(w), fmt(h)) } else { String::new() },
@@ -2239,6 +2289,7 @@ impl Session {
                 Tool::Box => "box".into(),
                 Tool::Place(s) => s.0.clone(),
                 Tool::PlaceFor { symbol, .. } => format!("contact:{}", symbol.0),
+                Tool::PlanEquipment(_) => "plan-equipment".into(),
                 Tool::PlaceOnPanel(d) => format!("place-on-panel:{}", d.0),
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),
