@@ -1,4 +1,8 @@
 use super::{App, ERROR, Frame, UiEvent, egui, structure_choice};
+use ecad_editor::{EquipmentSource, LayoutInfo};
+use ecad_model::SectionId;
+use ecad_model::requirements::{RequirementId, RequirementKind};
+use ecad_model::structure::LocationKind;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -147,6 +151,282 @@ impl App {
                 }
                 ui.label(&frame.status);
             });
+        for event in events {
+            self.send(event);
+        }
+    }
+}
+
+pub(super) struct EquipmentFields {
+    project: std::path::PathBuf,
+    kind: RequirementKind,
+    description: String,
+    quantity: u32,
+    section: Option<SectionId>,
+    edit: Option<(RequirementId, String, u32)>,
+}
+
+impl Default for EquipmentFields {
+    fn default() -> Self {
+        Self {
+            project: Default::default(),
+            kind: RequirementKind::Motor,
+            description: String::new(),
+            quantity: 1,
+            section: None,
+            edit: None,
+        }
+    }
+}
+
+const EQUIPMENT_KINDS: &[RequirementKind] = &[
+    RequirementKind::Motor,
+    RequirementKind::Sensor,
+    RequirementKind::Actuator,
+    RequirementKind::Valve,
+    RequirementKind::Drive,
+    RequirementKind::OperatorDevice,
+    RequirementKind::PowerSupply,
+    RequirementKind::Plc,
+    RequirementKind::RemoteIo,
+    RequirementKind::ProtectionDevice,
+    RequirementKind::SafetyEquipment,
+    RequirementKind::Generic,
+];
+
+fn kind_label(kind: RequirementKind) -> &'static str {
+    match kind {
+        RequirementKind::Motor => "Motor",
+        RequirementKind::Sensor => "Sensor",
+        RequirementKind::Actuator => "Actuator",
+        RequirementKind::Valve => "Valve",
+        RequirementKind::Drive => "Drive / inverter",
+        RequirementKind::OperatorDevice => "Operator device",
+        RequirementKind::PowerSupply => "Power supply",
+        RequirementKind::Plc => "PLC",
+        RequirementKind::RemoteIo => "Remote I/O",
+        RequirementKind::ProtectionDevice => "Protection device",
+        RequirementKind::SafetyEquipment => "Safety equipment",
+        RequirementKind::Generic => "Other",
+    }
+}
+
+impl App {
+    pub(super) fn machine_equipment_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        frame: &Frame,
+        layout: &LayoutInfo,
+        events: &mut Vec<UiEvent>,
+    ) {
+        ui.small("Place equipment blocks to plan the machine, not its wiring.");
+        ui.horizontal_wrapped(|ui| {
+            for kind in [RequirementKind::Motor, RequirementKind::Sensor, RequirementKind::Actuator] {
+                if ui
+                    .button(format!("+ {}", kind_label(kind)))
+                    .on_hover_text("Click the layout next. This also adds one row to Equipment.")
+                    .clicked()
+                {
+                    events.push(UiEvent::PlanEquipment { source: EquipmentSource::New { kind } });
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (kind, label) in [(LocationKind::Cabinet, "+ Cabinet"), (LocationKind::JunctionBox, "+ Junction box")] {
+                if ui
+                    .button(label)
+                    .on_hover_text("Create a new location block. Pick an existing location below to reuse it.")
+                    .clicked()
+                {
+                    events.push(UiEvent::PlanEquipment { source: EquipmentSource::NewLocation { kind } });
+                }
+            }
+        });
+        if !layout.unplaced_locations.is_empty() {
+            ui.menu_button("Place existing location…", |ui| {
+                for location in &layout.unplaced_locations {
+                    let name = match location.kind {
+                        LocationKind::Cabinet => "Cabinet",
+                        LocationKind::JunctionBox => "Junction box",
+                        _ => "Location",
+                    };
+                    if ui.button(format!("{name} {}", location.designation)).clicked() {
+                        events.push(UiEvent::PlanEquipment {
+                            source: EquipmentSource::ExistingLocation { location: location.id },
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+        let routing = frame.tool.starts_with("plan-path-");
+        if ui
+            .selectable_label(routing, "Plan cable path")
+            .on_hover_text("Click two blocks. Click blank space for corners. No wiring or cable lengths are created.")
+            .clicked()
+        {
+            events.push(UiEvent::PlanCablePath);
+        }
+        match frame.tool.as_str() {
+            "plan-equipment" => {
+                ui.small("Click inside the layout to place. Esc cancels.");
+            }
+            "plan-path-start" => {
+                ui.small("Click the first block.");
+            }
+            "plan-path-end" => {
+                ui.small("Click a corner or the destination. Esc cancels.");
+            }
+            _ => {}
+        }
+        if !layout.planned_paths.is_empty() {
+            ui.collapsing(format!("Planned paths ({})", layout.planned_paths.len()), |ui| {
+                ui.small("Dashed paths are planning only, not wired cables.");
+                ui.small("Saving planned paths requires project format 11.");
+                for path in &layout.planned_paths {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} → {}", path.from, path.to));
+                        if ui.small_button("Remove").clicked() {
+                            events.push(UiEvent::RemovePlannedCablePath { id: path.id });
+                        }
+                    });
+                }
+            });
+        }
+        if ui.button("Equipment list…").clicked() {
+            self.show_equipment = true;
+        }
+        ui.separator();
+    }
+
+    pub(super) fn equipment_window(&mut self, ctx: &egui::Context, frame: &Frame) {
+        let fields = &mut self.equipment_fields;
+        if fields.project != self.session.dir() {
+            *fields = EquipmentFields { project: self.session.dir().to_owned(), ..Default::default() };
+        }
+        if fields.edit.as_ref().is_some_and(|(id, ..)| !frame.requirements.iter().any(|r| r.key == *id)) {
+            fields.edit = None;
+        }
+        let sections: Vec<_> = frame
+            .structure
+            .sections
+            .iter()
+            .filter_map(|row| row.id.parse().ok().map(|id| (SectionId(id), row.designation.as_str())))
+            .collect();
+        if fields.section.is_some_and(|selected| !sections.iter().any(|&(id, _)| id == selected)) {
+            fields.section = None;
+        }
+        let machine = frame.layout.as_ref().is_some_and(|layout| layout.kind == "machine");
+        let mut events = Vec::new();
+        let mut place = false;
+        egui::Window::new("Equipment list").open(&mut self.show_equipment).default_width(730.0).show(ctx, |ui| {
+            ui.label("Add equipment here or place new blocks on a machine layout. Both use the same list.");
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("new-equipment-kind").selected_text(kind_label(fields.kind)).show_ui(
+                    ui,
+                    |ui| {
+                        for &kind in EQUIPMENT_KINDS {
+                            ui.selectable_value(&mut fields.kind, kind, kind_label(kind));
+                        }
+                    },
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut fields.description).hint_text("Description").desired_width(190.0),
+                );
+                ui.add(egui::DragValue::new(&mut fields.quantity).range(1..=u32::MAX).prefix("Qty "));
+                let section_label = sections
+                    .iter()
+                    .find(|&&(id, _)| Some(id) == fields.section)
+                    .map_or("Unassigned", |&(_, label)| label);
+                egui::ComboBox::from_id_salt("new-equipment-section").selected_text(section_label).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut fields.section, None, "Unassigned (=EQUIPMENT)");
+                    for &(id, label) in &sections {
+                        ui.selectable_value(&mut fields.section, Some(id), label);
+                    }
+                });
+                if ui.button("Add row").clicked() {
+                    events.push(UiEvent::AddEquipmentRow {
+                        kind: fields.kind,
+                        description: fields.description.clone(),
+                        quantity: fields.quantity,
+                        section: fields.section,
+                    });
+                }
+            });
+            ui.separator();
+            if frame.requirements.is_empty() {
+                ui.label("No equipment listed yet.");
+            } else {
+                egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
+                    egui::Grid::new("equipment-grid").striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
+                        for heading in ["Type", "Description", "Qty", "Section", "On layout", "Devices", ""] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for row in &frame.requirements {
+                            ui.label(kind_label(row.kind));
+                            ui.label(if row.description.is_empty() { "·" } else { &row.description });
+                            ui.label(row.quantity.to_string());
+                            ui.label(&row.section);
+                            ui.label(format!("{}/{}", row.placed, row.quantity));
+                            ui.label(row.devices.join(", "));
+                            ui.push_id(row.key.0.as_u128(), |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Edit").clicked() {
+                                        fields.edit = Some((row.key, row.description.clone(), row.quantity));
+                                    }
+                                    if ui
+                                        .add_enabled(machine && row.can_place, egui::Button::new("Place"))
+                                        .on_disabled_hover_text(if machine {
+                                            "Already placed, or choose an exact device under Not placed yet."
+                                        } else {
+                                            "Open a machine layout to place this row."
+                                        })
+                                        .clicked()
+                                    {
+                                        events.push(UiEvent::PlanEquipment {
+                                            source: EquipmentSource::Existing { id: row.key },
+                                        });
+                                        place = true;
+                                    }
+                                });
+                            });
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+            let mut done = false;
+            if let Some((id, description, quantity)) = &mut fields.edit {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Edit row:");
+                    ui.text_edit_singleline(description);
+                    ui.add(egui::DragValue::new(quantity).range(1..=u32::MAX).prefix("Qty "));
+                    if ui.button("Apply").clicked() {
+                        events.push(UiEvent::EditEquipmentRow {
+                            id: *id,
+                            description: description.clone(),
+                            quantity: *quantity,
+                        });
+                    }
+                    if ui.button("Done").clicked() {
+                        done = true;
+                    }
+                });
+            }
+            ui.separator();
+            if done {
+                fields.edit = None;
+            }
+            if ui.button("Advanced requirements…").clicked() {
+                self.show_requirements = true;
+            }
+            ui.small(&frame.status);
+        });
+        if place {
+            self.show_equipment = false;
+        }
         for event in events {
             self.send(event);
         }

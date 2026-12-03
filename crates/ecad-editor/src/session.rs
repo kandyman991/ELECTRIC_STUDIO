@@ -44,6 +44,11 @@ pub enum UiEvent {
         x: f64,
         y: f64,
     },
+    /// Right-click target selection, without the side effects of a primary click.
+    SelectSchematicContext {
+        x: f64,
+        y: f64,
+    },
     PointerDown {
         x: f64,
         y: f64,
@@ -139,6 +144,30 @@ pub enum UiEvent {
         op: String,
         #[serde(default)]
         args: serde_json::Value,
+    },
+    /// Create and open a machine layout for equipment planning.
+    AddMachineOverview,
+    /// Add a row before anything is drawn.
+    AddEquipmentRow {
+        kind: ecad_model::requirements::RequirementKind,
+        description: String,
+        quantity: u32,
+        section: Option<ecad_model::SectionId>,
+    },
+    /// Edit only the basic cells, preserving parameters, provenance and links.
+    EditEquipmentRow {
+        id: ecad_model::requirements::RequirementId,
+        description: String,
+        quantity: u32,
+    },
+    /// Arm one placement on the current machine layout.
+    PlanEquipment {
+        source: EquipmentSource,
+    },
+    /// Start a planning-only path on the current machine layout.
+    PlanCablePath,
+    RemovePlannedCablePath {
+        id: ecad_model::PlannedPathId,
     },
     /// A native CAD edit (C0) named as the registry names it (`put_cad_layer`,
     /// `add_annotation`, `transform_annotations` …): one undo step.
@@ -267,6 +296,13 @@ pub enum UiEvent {
     /// The current page title's second line (e.g. in a second language).
     SubtitlePage {
         text: String,
+    },
+    /// Apply the page number and both title lines in one undoable edit.
+    ApplyPageDetails {
+        page: PageId,
+        name: String,
+        description: String,
+        subtitle: String,
     },
     /// The project name and title-block fields, as the project settings show them.
     ProjectInfo {
@@ -773,6 +809,7 @@ pub struct Reference {
 pub struct UnplacedDevice {
     /// For [`UiEvent::Tool`] `place-on-panel:<id>`.
     pub id: String,
+    pub linked_equipment: bool,
     pub tag: String,
     pub description: String,
     /// `45 x 77`, or empty when its parts have no size.
@@ -791,6 +828,20 @@ pub struct LayoutFindingInfo {
 
 /// The current layout page: plate size, scale and the devices still to place.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlannedPathRow {
+    pub id: ecad_model::PlannedPathId,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MachineLocationRow {
+    pub id: ecad_model::LocationId,
+    pub designation: String,
+    pub kind: ecad_model::structure::LocationKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LayoutInfo {
     pub width: f64,
     pub height: f64,
@@ -806,6 +857,8 @@ pub struct LayoutInfo {
     pub findings: Vec<LayoutFindingInfo>,
     /// On a machine layout: each cable's state and length (`-W1 calculated 6.20 m`).
     pub cables: Vec<String>,
+    pub planned_paths: Vec<PlannedPathRow>,
+    pub unplaced_locations: Vec<MachineLocationRow>,
 }
 
 /// Everything the UI needs to paint one frame.
@@ -1019,7 +1072,7 @@ mod structure;
 pub use documentation::{DocumentPageRow, DocumentationInfo, StatusView as DocumentationStatus};
 pub use lifecycle::{LifecycleInfo, LifecycleReview};
 pub use products::{LibraryHit, LibraryInfo, ProductChangeInfo, ProductRow};
-pub use requirements::RequirementRow;
+pub use requirements::{EquipmentSource, RequirementRow};
 pub use review::{ProposalRow, ReconcileInfo, ReviewInfo, TaskInfo};
 pub use structure::{StructureChangeInfo, StructureInfo, StructureRow, is_structure_operation};
 
@@ -1197,11 +1250,19 @@ impl Session {
                     self.editor.pointer_move(p);
                 }
             }
+            UiEvent::SelectSchematicContext { x, y } => {
+                let p = self.page_point(x, y);
+                self.editor.select_schematic_context(p);
+            }
             UiEvent::PointerDown { x, y, button: Button::Middle } => self.panning = Some((x, y)),
             UiEvent::PointerUp { button: Button::Middle, .. } => self.panning = None,
             UiEvent::PointerDown { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
-                self.editor.pointer_down(p);
+                match self.editor.tool().clone() {
+                    Tool::PlanEquipment(source) => self.place_equipment(source, p),
+                    Tool::PlanPath { from, waypoints } => self.plan_path_click(from, waypoints, p),
+                    _ => self.editor.pointer_down(p),
+                }
             }
             UiEvent::PointerUp { x, y, button: Button::Primary } => {
                 let p = self.page_point(x, y);
@@ -1217,6 +1278,11 @@ impl Session {
                 KeyName::Redo => Key::Redo,
                 KeyName::Enter => Key::Enter,
             }),
+            UiEvent::Tool { tool } if tool.starts_with("place-linked:") => {
+                if let Ok(id) = tool["place-linked:".len()..].parse() {
+                    self.plan_equipment(EquipmentSource::Linked { device: DeviceId(id) });
+                }
+            }
             UiEvent::Tool { tool } => self.editor.set_tool(match tool.as_str() {
                 "select" => Tool::Select,
                 "wire" => Tool::Wire,
@@ -1369,6 +1435,16 @@ impl Session {
                 }
             }
             UiEvent::LayoutOp { op, args } => self.layout_op(&op, &args),
+            UiEvent::AddMachineOverview => self.add_machine_overview(),
+            UiEvent::AddEquipmentRow { kind, description, quantity, section } => {
+                self.add_equipment_row(kind, &description, quantity, section);
+            }
+            UiEvent::EditEquipmentRow { id, description, quantity } => {
+                self.edit_equipment_row(id, &description, quantity);
+            }
+            UiEvent::PlanEquipment { source } => self.plan_equipment(source),
+            UiEvent::PlanCablePath => self.start_planned_path(),
+            UiEvent::RemovePlannedCablePath { id } => self.remove_planned_path(id),
             UiEvent::OpenModuleLibrary { path } => self.open_module_library(&path),
             UiEvent::CadOp { op, args } => self.cad_op(&op, &args),
             UiEvent::CadSettings { settings } => {
@@ -1409,6 +1485,17 @@ impl Session {
             UiEvent::SubtitlePage { text } => {
                 let r = self.editor.subtitle_page(&text);
                 self.report(r);
+            }
+            UiEvent::ApplyPageDetails { page, name, description, subtitle } => {
+                if self.editor.page() != page {
+                    self.message = Some("The displayed page changed. Apply the details on the original page.".into());
+                } else {
+                    let result = self.editor.apply_page_details(page, &name, &description, &subtitle);
+                    self.message = Some(match result {
+                        Ok(()) => "Page details applied. Save to keep the changes.".into(),
+                        Err(error) => error.to_string(),
+                    });
+                }
             }
             UiEvent::ProjectInfo { name, info } => {
                 let r = self.editor.set_project_info(&name, info);
@@ -1898,12 +1985,26 @@ impl Session {
         let page = self.editor.page();
         let panel = project.panels.get(&page)?;
         let fmt = |v: f64| format!("{}", (v * 10.0).round() / 10.0).replace('.', ",");
+        let mut unplaced = project.unplaced_devices();
+        if panel.kind == ecad_model::LayoutKind::Machine {
+            let present: std::collections::BTreeSet<_> = unplaced.iter().copied().collect();
+            unplaced.extend(
+                project
+                    .requirements
+                    .device_links
+                    .keys()
+                    .copied()
+                    .filter(|id| !present.contains(id) && project.panel_item_of(*id).is_none()),
+            );
+        }
+        let (planned_paths, unplaced_locations) = self.machine_plan_rows(page);
         Some(LayoutInfo {
+            planned_paths,
+            unplaced_locations,
             width: panel.width,
             height: panel.height,
             scale: project.panel_frame(page).map_or(1.0, |f| f.scale),
-            unplaced: project
-                .unplaced_devices()
+            unplaced: unplaced
                 .into_iter()
                 .filter_map(|id| {
                     let d = project.device(id).ok()?;
@@ -1915,6 +2016,8 @@ impl Session {
                         .unwrap_or_default();
                     Some(UnplacedDevice {
                         id: id.0.to_string(),
+                        linked_equipment: panel.kind == ecad_model::LayoutKind::Machine
+                            && project.requirements.device_links.contains_key(&id),
                         tag: project.device_selector(id),
                         description: d.description.clone(),
                         size: if known { format!("{} x {}", fmt(w), fmt(h)) } else { String::new() },
@@ -1981,7 +2084,18 @@ impl Session {
                             Some((w, h)) => (format!("{} x {} mm", fmt(w), fmt(h)), w, h),
                             None => ("unknown: give the location an enclosure product with a size".into(), 0.0, 0.0),
                         };
-                        ("location", project.location_designation(*location), String::new(), w, h, size)
+                        let loc = project.structure.locations.get(location)?;
+                        let name = match loc.kind {
+                            ecad_model::structure::LocationKind::Cabinet => "Cabinet",
+                            ecad_model::structure::LocationKind::JunctionBox => "Junction box",
+                            _ => "Location",
+                        };
+                        let description = if loc.description.is_empty() || loc.description == name {
+                            name.to_owned()
+                        } else {
+                            format!("{name}: {}", loc.description)
+                        };
+                        ("location", project.location_designation(*location), description, w, h, size)
                     }
                 };
                 Some(SelectionInfo::PanelItem {
@@ -2212,6 +2326,9 @@ impl Session {
                 Tool::Box => "box".into(),
                 Tool::Place(s) => s.0.clone(),
                 Tool::PlaceFor { symbol, .. } => format!("contact:{}", symbol.0),
+                Tool::PlanEquipment(_) => "plan-equipment".into(),
+                Tool::PlanPath { from: None, .. } => "plan-path-start".into(),
+                Tool::PlanPath { from: Some(_), .. } => "plan-path-end".into(),
                 Tool::PlaceOnPanel(d) => format!("place-on-panel:{}", d.0),
                 Tool::Rail => "rail".into(),
                 Tool::Duct => "duct".into(),
@@ -2923,6 +3040,75 @@ mod tests {
         assert!(f.status.ends_with("-K2:A1 is not connected"), "{}", f.status);
         s.handle(UiEvent::Key { key: KeyName::Undo });
         assert_eq!(s.frame(None, [0, 0, 0]).checks.len(), before);
+    }
+
+    #[test]
+    fn schematic_context_selects_the_clicked_object_without_editing() {
+        let (_dir, mut s) = session();
+        let fingerprint = s.editor().project().content_hash().unwrap();
+        let page = s.editor().page();
+        let device = s.editor().project().functions_on(page).next().unwrap();
+        let device_id = device.id;
+        let (x, y) = s.view.to_screen(device.position);
+        s.handle(UiEvent::SelectSchematicContext { x, y });
+        assert_eq!(s.editor().selection(), Some(Selected::Function(device_id)));
+
+        let connection = s.editor().project().connections_on(page).next().unwrap();
+        let id = connection.id;
+        let route = s.editor().project().route(connection).unwrap();
+        let [a, b] = route
+            .windows(2)
+            .max_by(|a, b| {
+                let length = |p: &[Point]| (p[0].x - p[1].x).hypot(p[0].y - p[1].y);
+                length(a).total_cmp(&length(b))
+            })
+            .unwrap()
+        else {
+            panic!("expected a wire segment")
+        };
+        let (x, y) = s.view.to_screen(Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0));
+        s.handle(UiEvent::SelectSchematicContext { x, y });
+        assert_eq!(s.editor().selection(), Some(Selected::Connection(id)));
+        s.handle(UiEvent::SelectSchematicContext { x: -1000.0, y: -1000.0 });
+        assert_eq!(s.editor().selection(), None);
+        assert_eq!(s.editor().project().content_hash().unwrap(), fingerprint);
+        assert!(!s.frame(None, [0, 0, 0]).dirty);
+    }
+
+    #[test]
+    fn applying_page_details_is_atomic_undoable_and_saved() {
+        let (dir, mut s) = session();
+        let initial = s.frame(None, [0, 0, 0]);
+        s.handle(UiEvent::AddPage);
+        let before = s.frame(None, [0, 0, 0]);
+        let page = before.page;
+        let edit = |page, name: &str| UiEvent::ApplyPageDetails {
+            page,
+            name: name.into(),
+            description: "Motor supply".into(),
+            subtitle: "Alimentazione motore".into(),
+        };
+
+        s.handle(edit(initial.page, "3"));
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+        s.handle(edit(page, "1"));
+        assert_eq!(s.frame(None, [0, 0, 0]).status, "page `1` already exists");
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+
+        s.handle(edit(page, "2a"));
+        let after = s.frame(None, [0, 0, 0]);
+        let updated = after.pages.iter().find(|p| p.id == page).unwrap();
+        assert_eq!(updated.name, "2a");
+        assert_eq!(updated.description, "Motor supply");
+        assert_eq!(updated.subtitle, "Alimentazione motore");
+        assert_eq!(after.status, "Page details applied. Save to keep the changes.");
+        s.handle(UiEvent::Key { key: KeyName::Undo });
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, before.pages);
+        s.handle(UiEvent::Key { key: KeyName::Redo });
+        assert_eq!(s.frame(None, [0, 0, 0]).pages, after.pages);
+        s.handle(UiEvent::Save);
+        let reopened = Session::open(dir.path()).unwrap();
+        assert_eq!(reopened.frame(None, [0, 0, 0]).pages, after.pages);
     }
 
     #[test]

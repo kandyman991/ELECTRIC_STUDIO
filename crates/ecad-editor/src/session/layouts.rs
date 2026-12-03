@@ -3,9 +3,12 @@
 //! global change), and cross-probing between a device's schematic drawings and its place on a
 //! layout. Nothing here decides anything the registry and model don't.
 
-use super::Session;
-use crate::Selected;
+use super::{MachineLocationRow, PlannedPathRow, Session};
 use crate::registry;
+use crate::{Hit, Selected, Tool};
+use ecad_model::panel::{LayoutKind, MAX_PLAN_WAYPOINTS, PANEL_GRID};
+use ecad_model::structure::LocationKind;
+use ecad_model::{Command, PageId, PanelItemId, PanelItemKind, PlannedCablePath, PlannedPathId, Point};
 
 /// The layout operations the app sends by name.
 const OPS: &[&str] = &[
@@ -108,6 +111,128 @@ impl Session {
                 Err(e) => self.message = Some(e.to_string()),
             },
             None => self.message = Some(format!("{} is not drawn on a schematic", project.full_designation(device))),
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn machine_plan_rows(&self, page: PageId) -> (Vec<PlannedPathRow>, Vec<MachineLocationRow>) {
+        let project = self.editor.project();
+        if project.panels.get(&page).map(|p| p.kind) != Some(LayoutKind::Machine) {
+            return Default::default();
+        }
+        let name = |id| {
+            project.panel_items.get(&id).map(|item| match item.kind {
+                PanelItemKind::Device { device } => project.device_selector(device),
+                PanelItemKind::Location { location } => project.location_designation(location),
+                _ => String::new(),
+            })
+        };
+        let paths = project
+            .planned_paths_on(page)
+            .filter_map(|path| Some(PlannedPathRow { id: path.id, from: name(path.from)?, to: name(path.to)? }))
+            .collect();
+        let already_placed: std::collections::BTreeSet<_> = project
+            .panel_items_on(page)
+            .into_iter()
+            .filter_map(|item| match item.kind {
+                PanelItemKind::Location { location } => Some(location),
+                _ => None,
+            })
+            .collect();
+        let locations = project
+            .locations_in_order()
+            .into_iter()
+            .filter(|(_, location)| {
+                matches!(location.kind, LocationKind::Cabinet | LocationKind::JunctionBox)
+                    && !already_placed.contains(&location.id)
+            })
+            .map(|(_, location)| MachineLocationRow {
+                id: location.id,
+                kind: location.kind,
+                designation: project.location_designation(location.id),
+            })
+            .collect();
+        (paths, locations)
+    }
+
+    pub(super) fn start_planned_path(&mut self) {
+        let page = self.editor.page();
+        let project = self.editor.project();
+        if project.panels.get(&page).map(|p| p.kind) != Some(LayoutKind::Machine) {
+            self.message = Some("Open a machine layout first.".into());
+            return;
+        }
+        if project
+            .panel_items_on(page)
+            .iter()
+            .filter(|item| matches!(item.kind, PanelItemKind::Device { .. } | PanelItemKind::Location { .. }))
+            .take(2)
+            .count()
+            < 2
+        {
+            self.message = Some("Place at least two blocks first.".into());
+            return;
+        }
+        self.editor.set_tool(Tool::PlanPath { from: None, waypoints: Vec::new() });
+        self.message = Some("Click the first block for the planned cable path.".into());
+    }
+
+    pub(super) fn plan_path_click(&mut self, from: Option<PanelItemId>, mut waypoints: Vec<Point>, point: Point) {
+        let project = self.editor.project();
+        let page = self.editor.page();
+        let Some(panel) = project.panels.get(&page).filter(|p| p.kind == LayoutKind::Machine) else { return };
+        let Some(frame) = project.panel_frame(page) else { return };
+        let hit = match self.editor.panel_hit(point) {
+            Some(Hit::PanelItem(id)) if project.planned_path_anchor(page, id).is_some() => Some(id),
+            _ => None,
+        };
+        match (from, hit) {
+            (None, Some(from)) => {
+                self.editor.set_tool(Tool::PlanPath { from: Some(from), waypoints });
+                self.message =
+                    Some("Click the destination block, or click blank space to add a corner. Esc cancels.".into());
+            }
+            (Some(from), Some(to)) if from != to => {
+                let path = PlannedCablePath { id: PlannedPathId::new(), page, from, to, waypoints };
+                match self.editor.run("Add planned cable path", vec![Command::AddPlannedPath(path)]) {
+                    Ok(()) => {
+                        self.editor.set_tool(Tool::Select);
+                        self.message = Some("Planned cable path added. No wiring changed.".into());
+                    }
+                    Err(e) => self.message = Some(e.to_string()),
+                }
+            }
+            (Some(from), None) => {
+                let point = frame.to_plate(point);
+                let snap = |v: f64| (v / PANEL_GRID).round() * PANEL_GRID;
+                let corner = Point::new(snap(point.x), snap(point.y));
+                if panel.contains_plan_point(point)
+                    && panel.contains_plan_point(corner)
+                    && waypoints.len() < MAX_PLAN_WAYPOINTS
+                    && waypoints.last() != Some(&corner)
+                {
+                    waypoints.push(corner);
+                    self.editor.set_tool(Tool::PlanPath { from: Some(from), waypoints });
+                    self.message = Some("Corner added. Click another corner or the destination block.".into());
+                } else {
+                    self.message = Some("Choose a new corner inside the machine outline, or finish at a block.".into());
+                }
+            }
+            (Some(_), Some(_)) => self.message = Some("Choose a different destination block.".into()),
+            (None, None) => self.message = Some("Start the path by clicking a block.".into()),
+        }
+    }
+
+    pub(super) fn remove_planned_path(&mut self, id: PlannedPathId) {
+        let page = self.editor.page();
+        if self.editor.project().planned_paths.get(&id).is_some_and(|p| p.page == page) {
+            self.editor.set_tool(Tool::Select);
+            let result = self.editor.run("Remove planned cable path", vec![Command::RemovePlannedPath(id)]);
+            self.report(result);
+            if self.message.is_none() {
+                self.message = Some("Planned cable path removed.".into());
+            }
         }
     }
 }

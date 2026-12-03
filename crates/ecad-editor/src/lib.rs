@@ -15,8 +15,8 @@ use ecad_model::{
 pub use ecad_model::{Naming, Part, PartRef, ProductId, ProjectInfo, Revision, WireLengthSettings, WireNumbering};
 pub use ecad_view::{Primitive, Shape};
 pub use session::{
-    Button, CableInfo, Choice, DevicePart, Frame, KeyName, LayoutInfo, PageInfo, PaletteItem, RenumberScope,
-    RenumberingInfo, SelectionInfo, Session, SheetGrid, UiEvent, UnplacedDevice,
+    Button, CableInfo, Choice, DevicePart, EquipmentSource, Frame, KeyName, LayoutInfo, PageInfo, PaletteItem,
+    RenumberScope, RenumberingInfo, SelectionInfo, Session, SheetGrid, UiEvent, UnplacedDevice,
 };
 pub use view::Viewport;
 
@@ -59,6 +59,13 @@ pub enum Tool {
     Box,
     /// On a layout page: click to put this device's footprint on the plate.
     PlaceOnPanel(ecad_model::DeviceId),
+    /// On a machine layout: click once to place equipment from the schedule or create a row.
+    PlanEquipment(session::EquipmentSource),
+    /// On a machine layout, choose two blocks with optional intermediate corners.
+    PlanPath {
+        from: Option<ecad_model::PanelItemId>,
+        waypoints: Vec<Point>,
+    },
     /// On a layout page: drag along the plate to draw a DIN rail.
     Rail,
     /// On a layout page: drag along the plate to draw a cable duct.
@@ -432,8 +439,9 @@ impl Editor {
             self.panel_start = None;
             self.cad_reset();
             self.cad.selection.clear();
-            if matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
-                != self.project.panels.contains_key(&page)
+            if matches!(self.tool, Tool::PlanEquipment(_) | Tool::PlanPath { .. })
+                || matches!(self.tool, Tool::Rail | Tool::Duct | Tool::PlaceOnPanel(_))
+                    != self.project.panels.contains_key(&page)
             {
                 self.tool = Tool::Select;
             }
@@ -537,6 +545,31 @@ impl Editor {
             &format!("Page {name} subtitle"),
             Command::SetPageSubtitle { id: self.page, subtitle: subtitle.to_owned() },
         )
+    }
+
+    /// Apply edited page details together so a failed rename never applies either title line.
+    pub fn apply_page_details(
+        &mut self,
+        id: PageId,
+        name: &str,
+        description: &str,
+        subtitle: &str,
+    ) -> Result<(), ModelError> {
+        let page = self.project.page(id)?;
+        let mut commands = Vec::new();
+        if name.trim() != page.name {
+            commands.push(Command::RenamePage { id, name: name.to_owned() });
+        }
+        if description.trim() != page.description {
+            commands.push(Command::DescribePage { id, description: description.to_owned() });
+        }
+        if subtitle.trim() != page.subtitle {
+            commands.push(Command::SetPageSubtitle { id, subtitle: subtitle.to_owned() });
+        }
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.execute("Edit page details", Command::Batch(commands))
     }
 
     /// Set the project name and title-block fields.
@@ -907,6 +940,21 @@ impl Editor {
         self.hover = self.hit(p);
     }
 
+    /// Select what a schematic context click targets without starting a drag or placing anything.
+    pub fn select_schematic_context(&mut self, point: Point) {
+        if self.on_layout_page() || !matches!(self.tool, Tool::Select) {
+            return;
+        }
+        let hit = self.hit(point);
+        self.selection = match &hit {
+            Some(Hit::Function(id) | Hit::Point(ConnectionRef { function: id, .. })) => Some(Selected::Function(*id)),
+            Some(Hit::Connection(id)) => Some(Selected::Connection(*id)),
+            Some(Hit::Box(id)) => Some(Selected::Box(*id)),
+            Some(Hit::PanelItem(_)) | None => None,
+        };
+        self.hover = hit;
+    }
+
     pub fn pointer_down(&mut self, p: Point) {
         self.cursor = p;
         self.status.clear();
@@ -957,7 +1005,12 @@ impl Editor {
             Tool::PlaceFor { symbol, device } => self.place_for(&symbol, device, snap(p, self.grid)),
             Tool::Wire => self.wire_click(hit),
             // Only on layout pages, handled above; CAD tools by `cad_pointer_down`.
-            Tool::PlaceOnPanel(_) | Tool::Rail | Tool::Duct | Tool::Cad(_) => {}
+            Tool::PlaceOnPanel(_)
+            | Tool::PlanEquipment(_)
+            | Tool::PlanPath { .. }
+            | Tool::Rail
+            | Tool::Duct
+            | Tool::Cad(_) => {}
         }
     }
 

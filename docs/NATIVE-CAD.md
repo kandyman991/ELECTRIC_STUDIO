@@ -83,8 +83,10 @@ don't turn on their own (inside a turned block they turn with it).
 
 ## In the app
 
-**CAD** in the toolbar opens the CAD window (C1). Every committed gesture is one undo step;
-pointer movements, previews and unfinished gestures change nothing.
+The **CAD icon strip** above the drawing starts common tools directly. Hover for names and
+shortcuts; the active tool is highlighted. The **CAD** menu button opens the full CAD window
+(C1) for advanced tools and settings. Every committed gesture is one undo step; pointer
+movements, previews and unfinished gestures change nothing.
 
 **Tools.** Select, Line (L), Polyline (P), Rectangle, Circle (C), Arc, Text (T), Hatch, Image,
 the six dimensions (D for aligned), Insert block, and with a selection Move (M), Copy, Rotate (R)

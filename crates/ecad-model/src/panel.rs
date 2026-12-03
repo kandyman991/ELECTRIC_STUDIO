@@ -341,6 +341,112 @@ impl Project {
     }
 }
 
+/// Maximum number of interior corners on one planning path.
+pub const MAX_PLAN_WAYPOINTS: usize = 64;
+
+/// An intended cable path between two placed blocks. Not a real cable or wire. Endpoint
+/// coordinates are derived from the blocks, so a move does not disconnect the path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedCablePath {
+    pub id: crate::PlannedPathId,
+    pub page: PageId,
+    pub from: PanelItemId,
+    pub to: PanelItemId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waypoints: Vec<Point>,
+}
+
+impl Panel {
+    pub fn contains_plan_point(&self, point: Point) -> bool {
+        point.x >= 0.0 && point.x <= self.width && point.y >= 0.0 && point.y <= self.height
+    }
+}
+
+impl Project {
+    pub fn planned_paths_on(&self, page: PageId) -> impl Iterator<Item = &PlannedCablePath> {
+        self.planned_paths.values().filter(move |r| r.page == page)
+    }
+
+    pub fn planned_path_anchor(&self, page: PageId, item: PanelItemId) -> Option<(Point, Point)> {
+        self.panel_items
+            .get(&item)
+            .filter(|i| {
+                i.page == page && matches!(i.kind, PanelItemKind::Device { .. } | PanelItemKind::Location { .. })
+            })
+            .map(|i| self.panel_item_rect(i))
+    }
+
+    pub(crate) fn check_planned_path(&self, path: &PlannedCablePath) -> crate::Result<()> {
+        self.check_plan_shape(path)?;
+        if self.planned_paths.contains_key(&path.id)
+            || self
+                .planned_paths_on(path.page)
+                .any(|p| (p.from, p.to) == (path.from, path.to) || (p.from, p.to) == (path.to, path.from))
+        {
+            return Err(crate::ModelError::Layout(
+                "A planned path already joins these blocks or uses that identity.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check canonical output as well as command admission.
+    pub fn validate_planned_paths(&self) -> crate::Result<()> {
+        let mut endpoints = std::collections::BTreeSet::new();
+        for (id, path) in &self.planned_paths {
+            self.check_plan_shape(path)?;
+            if *id != path.id || !endpoints.insert((path.page, path.from.min(path.to), path.from.max(path.to))) {
+                return Err(crate::ModelError::Layout("Invalid or duplicate planned cable path.".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_plan_shape(&self, path: &PlannedCablePath) -> crate::Result<()> {
+        let invalid = |message: &str| crate::ModelError::Layout(message.into());
+        let Some(panel) = self.panels.get(&path.page).filter(|p| p.kind == LayoutKind::Machine) else {
+            return Err(invalid("Planned cable paths belong on a machine layout."));
+        };
+        if path.id.0.is_nil()
+            || path.from == path.to
+            || self.planned_path_anchor(path.page, path.from).is_none()
+            || self.planned_path_anchor(path.page, path.to).is_none()
+        {
+            return Err(invalid("Choose two different blocks on this machine layout."));
+        }
+        if path.waypoints.len() > MAX_PLAN_WAYPOINTS
+            || !path.waypoints.iter().all(|&p| panel.contains_plan_point(p))
+            || path.waypoints.windows(2).any(|p| p[0] == p[1])
+        {
+            return Err(invalid(
+                "Planned cable path corners must be finite and inside the layout, with no repeated adjacent corners.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The drawn path in layout millimetres. Ends stop at the edge facing the next corner.
+    pub fn planned_path_points(&self, path: &PlannedCablePath) -> Option<Vec<Point>> {
+        let from = self.planned_path_anchor(path.page, path.from)?;
+        let to = self.planned_path_anchor(path.page, path.to)?;
+        let centre = |(min, max): (Point, Point)| Point::new(min.x / 2.0 + max.x / 2.0, min.y / 2.0 + max.y / 2.0);
+        let edge = |bounds, towards: Point| {
+            let at = centre(bounds);
+            let (min, max) = bounds;
+            let (dx, dy) = (towards.x - at.x, towards.y - at.y);
+            let scale = ((max.x - min.x) / (2.0 * dx.abs())).min((max.y - min.y) / (2.0 * dy.abs()));
+            let fraction = scale.min(1.0);
+            Point::new(at.x + dx * fraction, at.y + dy * fraction)
+        };
+        let mut points = Vec::with_capacity(path.waypoints.len() + 2);
+        points.push(edge(from, path.waypoints.first().copied().unwrap_or_else(|| centre(to))));
+        points.extend(path.waypoints.iter().copied());
+        points.push(edge(to, path.waypoints.last().copied().unwrap_or_else(|| centre(from))));
+        Some(points)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
